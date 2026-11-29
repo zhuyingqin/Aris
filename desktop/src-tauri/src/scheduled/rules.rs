@@ -151,7 +151,7 @@ pub(crate) fn format_local(value: NaiveDateTime) -> String {
     value.format("%Y-%m-%dT%H:%M").to_string()
 }
 
-fn truncate_to_minute(value: NaiveDateTime) -> NaiveDateTime {
+pub(crate) fn truncate_to_minute(value: NaiveDateTime) -> NaiveDateTime {
     use chrono::Timelike;
     value
         .with_second(0)

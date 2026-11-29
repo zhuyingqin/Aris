@@ -1,168 +1,107 @@
 ---
 name: research-review
-description: Get a deep critical review of research via `LlmReview` and, when requested, produce a standardized LaTeX review report. Use when user says "review my research", "help me review", "get external review", "审稿报告", "LaTeX review report", or wants critical feedback on research ideas, papers, experimental results, or manuscript submissions.
+description: "Deep critical review of research via `LlmReview`, optionally as a standardized LaTeX review report. Use for \"review my research\", \"get external review\", \"审稿报告\", \"LaTeX review report\"."
 argument-hint: [topic-or-scope]
 allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, LlmReview, Agent
 ---
 
 # Research Review via `LlmReview`
 
-Run a multi-round critical review of research work with an external high-reasoning reviewer. For formal manuscript reviews, produce the final report from the bundled LaTeX template so every report uses the same structure, scoring language, issue taxonomy, and appendix layout.
-
-## Constants
-
-- `REVIEWER_MODEL = configured reviewer` - Model used via `LlmReview`. Set in SomniQ Settings; omit the `model` field when calling.
-- `REVIEWER_BACKEND = LlmReview` - SomniQ's built-in reviewer, routed to the model configured in Settings. See `../shared-references/reviewer-routing.md`.
-- `LATEX_REPORT_TEMPLATE = templates/research_review_report.tex` - Canonical formal review report template.
-- `LATEX_REPORT_ENGINE = xelatex` - Required for Chinese/English mixed reports. Prefer `latexmk -xelatex` when available.
-- `DEFAULT_REPORT_DIR = .aris/reviews/<paper-slug>/` - Use when the user does not specify an output directory.
+Run a multi-round critical review of research work with the independent reviewer. Formal manuscript reviews use the bundled LaTeX template so every report has the same structure, scoring language, issue taxonomy, and appendix layout.
 
 ## Context: $ARGUMENTS
 
+## Constants
+
+- `REVIEWER = LlmReview` — configured in SomniQ Settings; omit `model`. Call mechanics (fresh call per round, paths not narrative, reviewer instructions, raw-response saving, tracing, failure handling) follow the **Review Round Protocol** in `../auto-review-loop/SKILL.md`.
+- `LATEX_REPORT_TEMPLATE = templates/research_review_report.tex`
+- `LATEX_REPORT_ENGINE = xelatex` (prefer `latexmk -xelatex`) — required for mixed Chinese/English.
+- `DEFAULT_REPORT_DIR = .aris/reviews/<paper-slug>/`
+
 ## Output Modes
 
-- **Quick critical review**: Return concise Markdown and save reviewer traces when external review is used.
-- **Formal manuscript review report**: Create a `.tex` report from `templates/research_review_report.tex`; compile to PDF when a LaTeX engine is available.
-- **Template or format maintenance**: If the user asks to standardize review reports, update this skill and the bundled template rather than creating an ad hoc report file.
-
-## Prerequisites
-
-- If `LlmReview` is unavailable, run the same review loop locally and preserve the same deliverable structure.
-- For LaTeX reports, use UTF-8 source and `xelatex`. If no LaTeX engine is available, still save the `.tex` source and state that compilation was not run.
+- **Quick critical review** — Markdown review document.
+- **Formal manuscript review report** — `.tex` from the template, compiled to PDF when a LaTeX engine exists; otherwise save the source and say compilation was not run.
+- **Template maintenance** — when the user asks to change the report format, edit this skill and the template, not an ad hoc report. Don't mix template changes with report content unless asked.
+- **Composed** (`— composed: <report-path>`, for orchestrators that keep one canonical report) — do not write a standalone review file; fold the conclusions (consensus, claims matrix, prioritized TODOs) into that report and cite the trace path. Never infer composed mode from a file merely existing.
 
 ## Workflow
 
-### Step 1: Gather Research Context
+### Step 1: Gather Context
 
-Before calling the external reviewer, compile a comprehensive briefing:
+Read the narrative docs (`STORY.md`, `README.md`, drafts, rebuttals, supplements), notes and experiment history, and result logs. Identify the core claims, method, evidence, known weaknesses, target venue, and review questions. For manuscript reports also locate the LaTeX/PDF source, code/data availability, the cited-paper list, and any literature-search artifacts.
 
-1. Read project narrative documents, such as `STORY.md`, `README.md`, paper drafts, rebuttals, supplements, code notes, and result logs.
-2. Read memory/notes files for key findings and experiment history.
-3. Identify the core claims, method, evidence, known weaknesses, target venue, and review questions.
-4. For manuscript reports, also identify the LaTeX/PDF source, code/data availability, cited-paper list, and any literature-search artifacts.
+Write `RESEARCH_REVIEW_REQUEST.md`: the review questions, venue, and the paths of the primary artifacts and raw results the reviewer should read. It points to evidence; it does not summarize it.
 
 ### Step 2: Initial Review
 
-Send a detailed prompt
-
-```yaml
+```
 LlmReview:
   prompt: |
-    [Full research context + specific questions]
-    Please act as a senior ML reviewer (NeurIPS/ICML level unless a venue is specified). Identify:
+    Read the review brief at RESEARCH_REVIEW_REQUEST.md and the files it lists.
+    Act as a senior reviewer for [venue; default NeurIPS/ICML]. Identify:
     1. Logical gaps or unjustified claims
     2. Missing experiments that would strengthen the story
     3. Narrative weaknesses
-    4. Whether the contribution is sufficient for the target venue
-    Please be brutally honest and actionable.
+    4. Whether the contribution is sufficient for the venue
+    Start from the assumption that the work is broken somewhere and find where.
+    Verify claims against the files yourself; executor notes are not evidence.
+    For each problem, propose the minimum fix (experiment, analysis, rewrite,
+    or citation). Say plainly when something is correct; do not manufacture
+    findings. If, after genuinely trying to break it, the work holds up, say so.
 ```
 
 ### Step 3: Iterative Dialogue
 
-To go deeper, send another `LlmReview` call that quotes the previous answer and asks the follow-up.
-
-For each round:
-
-1. Respond to criticisms with evidence or counterarguments.
-2. Ask targeted follow-ups on the most actionable points.
-3. Request specific deliverables: experiment designs, claims matrices, paper outlines, or mock venue reviews.
-
-Useful follow-up prompts:
+Each follow-up is a new `LlmReview` call that quotes the earlier answer (or points to an updated brief such as `RESEARCH_REVIEW_ROUND_2.md`) and asks one targeted question. Respond to criticisms with evidence or counterarguments; accept valid ones. Useful follow-ups:
 
 - "If we reframe X as Y, does that change your assessment?"
 - "What is the minimum experiment to satisfy concern Z?"
-- "Please design the minimal additional experiment package with the highest acceptance lift per GPU week."
-- "Please write a mock NeurIPS/ICML/NCAA review with scores."
-- "Give me a results-to-claims matrix for possible experimental outcomes."
+- "Design the minimal additional experiment package with the highest acceptance lift per GPU week. Our compute: [...]. Give configurations, datasets, metrics, and how to read success/failure."
+- "Turn this into a paper outline with section-by-section claims, figure/table plan, and where each claim is supported."
+- "Give a results-to-claims matrix: what claim is allowed under each outcome of experiments X and Y?"
+- "Write a mock [venue] review: Summary, Strengths, Weaknesses, Questions, Score, Confidence, What Would Move Toward Accept."
 
 ### Step 4: Converge
 
-Stop iterating when:
-
-- The core claims and their evidence requirements are clear.
-- A concrete experiment or revision plan is established.
-- The narrative structure and likely reviewer objections are settled.
+Stop when the core claims and their evidence requirements are clear, a concrete experiment or revision plan exists, and the narrative and likely objections are settled.
 
 ### Step 5: Document
 
-For quick reviews, save a self-contained Markdown review document with:
+**Quick review** — a self-contained Markdown document: round-by-round criticisms and responses, final consensus, claims matrix, prioritized TODOs with compute estimates, and the outline if discussed. Update project notes with the conclusions.
 
-- Round-by-round summary of criticisms and responses
-- Final consensus on claims, narrative, and experiments
-- Claims matrix
-- Prioritized TODO list with estimated compute costs
-- Paper outline if discussed
+**Formal LaTeX report:**
 
-For formal LaTeX reports:
-
-1. Copy `templates/research_review_report.tex` to `.aris/reviews/<paper-slug>/<YYYY-MM-DD>_review_report.tex` unless the user specifies another path.
-2. Fill the metadata commands at the top: title, short name, venue, manuscript id, reviewer name, date, recommendation, score, confidence, and review scope.
-3. Fill the required sections below in order. Omit a section only when it truly does not apply, and leave a one-sentence "not evaluated" note when evidence is unavailable.
-4. Keep every evidence-bearing criticism traceable to manuscript sections, equations, tables, figures, experiments, cited papers, or external-review trace excerpts.
-5. Compile with `latexmk -xelatex -interaction=nonstopmode -halt-on-error <report>.tex` when available. Fallback to two `xelatex -interaction=nonstopmode -halt-on-error <report>.tex` passes.
-
-Update project memory/notes with key review conclusions when the project uses memory files.
+1. Copy the template to `.aris/reviews/<paper-slug>/<YYYY-MM-DD>_review_report.tex` unless the user names another path.
+2. Fill the metadata commands: title, short name, venue, manuscript id, reviewer name, date, recommendation, score, confidence, review scope.
+3. Fill the sections below in order. Omit one only when it truly does not apply; when evidence is missing, leave a one-sentence "not evaluated" note.
+4. Tie every criticism to a manuscript section, equation, table, figure, experiment, cited paper, or trace excerpt.
+5. Compile with `latexmk -xelatex -interaction=nonstopmode -halt-on-error <report>.tex`, or two `xelatex` passes.
 
 ## Required LaTeX Report Sections
 
-Use this plan for formal paper-review reports. Keep section names stable unless the user requests a venue-specific format.
+Keep section names stable unless the user asks for a venue-specific format.
 
-1. **摘要与审稿结论** - State the manuscript, review scope, top evidence, final recommendation, confidence, and 3-5 decisive reasons.
-2. **稿件信息与审查范围** - Record paper title, venue, manuscript id, reviewed files, code/data/supplement availability, literature-search sources, external reviewer backend, and known limitations.
-3. **文献检索与创新性审查** - Describe search strategy, date, databases, query families, screening rules, number of hits/selected papers, and closest prior work. Do not claim novelty without verified citations.
-4. **论文主张与创新点评估** - Convert author-stated contributions into a claims table with evidence, overlap with prior work, support level, and required fixes.
-5. **方法与逻辑审查** - Check problem formulation, assumptions, method pipeline, loss/objective consistency, ablations implied by the method, and chapter-to-chapter reasoning.
-6. **理论与数学审查** - Check definitions, notation, theorem/proposition validity, proof gaps, optimization claims, complexity, convergence, and unsupported theoretical language.
-7. **实验与实证严谨性审查** - Check datasets, splits, baselines, metrics, statistical testing, sensitivity studies, compute budget, reproducibility, and whether results support each claim.
-8. **写作、图表与可读性审查** - Check structure, language, terminology consistency, figure/table quality, missing explanations, and venue-style issues.
-9. **外部 LLM 审查摘要** - Include only if an external reviewer was used. Summarize the reviewer model/backend, strongest independent criticisms, disagreements, and how they affected the final decision.
-10. **综合评价与修改清单** - Provide strengths, major issues, moderate issues, minor issues, required revisions by priority, final recommendation, and review limitations.
-11. **附录 A: 文献检索记录** - Include queries, selected references, bibliographic keys, and verification notes.
-12. **附录 B: 证据矩阵** - Map every major criticism to source evidence and required author action.
-13. **附录 C: 外部审查追踪摘要** - Include trace path and concise excerpts or summaries; do not paste unbounded raw transcripts into the report body.
+1. **摘要与审稿结论** — manuscript, scope, top evidence, recommendation, confidence, 3–5 decisive reasons.
+2. **稿件信息与审查范围** — title, venue, manuscript id, reviewed files, code/data/supplement availability, literature sources, reviewer backend, known limitations.
+3. **文献检索与创新性审查** — search strategy, date, databases, query families, screening rules, hit/selected counts, closest prior work. No novelty claim without verified citations.
+4. **论文主张与创新点评估** — claims table: evidence, overlap with prior work, support level, required fixes.
+5. **方法与逻辑审查** — formulation, assumptions, pipeline, loss/objective consistency, implied ablations, chapter-to-chapter reasoning.
+6. **理论与数学审查** — definitions, notation, theorem validity, proof gaps, optimization/complexity/convergence claims.
+7. **实验与实证严谨性审查** — datasets, splits, baselines, metrics, statistics, sensitivity, compute, reproducibility, claim support.
+8. **写作、图表与可读性审查** — structure, language, terminology, figure/table quality, missing explanations, venue style.
+9. **外部 LLM 审查摘要** — only if `LlmReview` was used: reviewer model, strongest independent criticisms, disagreements, effect on the decision.
+10. **综合评价与修改清单** — strengths; major/moderate/minor issues; prioritized revisions; recommendation; review limitations.
+11. **附录 A: 文献检索记录** — queries, selected references, bib keys, verification notes.
+12. **附录 B: 证据矩阵** — each major criticism → source evidence → required author action.
+13. **附录 C: 外部审查追踪摘要** — trace path and short excerpts; no unbounded raw transcripts.
 
 ## Issue Taxonomy
 
-Each reported issue should include:
-
-- **Severity**: Major, Moderate, or Minor
-- **Evidence**: manuscript location, experiment/table/figure/equation, citation, or trace reference
-- **Impact**: why it affects acceptance, correctness, novelty, reproducibility, or readability
-- **Required action**: minimum author response or experiment needed to resolve it
-- **Confidence**: High, Medium, or Low
+Each issue carries: **Severity** (Major / Moderate / Minor), **Evidence** (location or trace reference), **Impact** (on acceptance, correctness, novelty, reproducibility, or readability), **Required action** (minimum response or experiment), **Confidence** (High / Medium / Low).
 
 ## Key Rules
 
-- Always use a high-reasoning reviewer model for external reviews.
-- Send comprehensive context in Round 1; the external model cannot read local files.
-- Be honest about weaknesses. Push back on criticisms you disagree with, but accept valid ones.
-- Focus on actionable feedback: ask what experiment, analysis, rewrite, or citation would fix the problem.
-- Make review documents self-contained.
-- Do not mix template/preamble changes with report-content changes unless the user asked to modify the format.
-- Do not fabricate literature-search counts, citations, DOI metadata, reviewer traces, or experiment results. Mark missing evidence explicitly.
-
-## Prompt Templates
-
-### Initial review
-
-"I'm going to present a complete ML research project for your critical review. Please act as a senior reviewer for [venue]. Identify logical gaps, unsupported claims, missing experiments, narrative weaknesses, and whether the contribution is sufficient. Be specific and actionable."
-
-### Experiment design
-
-"Please design the minimal additional experiment package that gives the highest acceptance lift per GPU week. Our compute: [describe]. Be specific about configurations, datasets, metrics, and success/failure interpretations."
-
-### Paper structure
-
-"Please turn this into a concrete paper outline with section-by-section claims, figure/table plan, and where each claim is supported."
-
-### Claims matrix
-
-"Please give me a results-to-claims matrix: what claim is allowed under each possible outcome of experiments X and Y?"
-
-### Mock review
-
-"Please write a mock [venue] review with Summary, Strengths, Weaknesses, Questions for Authors, Score, Confidence, and What Would Move Toward Accept."
-
-## Review Tracing
-
-After each `LlmReview` reviewer call, save the trace following `../shared-references/review-tracing.md` (Policy C - forensic; never silently skip). Use `save_trace.sh` resolved per `../shared-references/integration-contract.md` section 2, or write files directly to `.aris/traces/research-review/<date>_run<NN>/`. Respect the `--- trace:` parameter, defaulting to `full`.
+- If `LlmReview` is unavailable, stop and say so. Run a self-review only if the user explicitly accepts one, and label it as not independent.
+- Focus on actionable feedback: which experiment, analysis, rewrite, or citation fixes the problem.
+- Do not fabricate literature-search counts, citations, DOI metadata, reviewer traces, or results; mark missing evidence.

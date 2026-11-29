@@ -723,6 +723,12 @@ FigureSpec JSON Schema:
 # ============================================================
 
 def main():
+    # Status lines use emoji; a GBK/cp1252 console must not crash after the SVG is written.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     parser = argparse.ArgumentParser(description="ARIS FigureSpec → SVG Renderer")
     subparsers = parser.add_subparsers(dest="command")
 

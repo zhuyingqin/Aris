@@ -448,6 +448,10 @@ enum RunOutcome {
         review: Option<super::model::WorkTaskReviewState>,
     },
     Failed(String),
+    /// The turn ran out of its iteration or time budget before finishing. The
+    /// checkout and the conversation are kept, uncommitted, and the task waits
+    /// to be resumed from where it stopped rather than being reviewed as done.
+    BudgetLimited { summary: String },
     /// The turn deliberately ended after persisting a question. No execution
     /// remains alive; the answer will queue the next turn.
     AwaitingInput,
@@ -455,6 +459,10 @@ enum RunOutcome {
     /// that happens next — chiefly whether the checkout is kept.
     Stopped(WorkTaskStopReason),
 }
+
+/// Shown on a card whose run ran out of its turn budget before finishing.
+const BUDGET_LIMITED_MESSAGE: &str =
+    "This run used up its turn budget before finishing. Its work is kept; resume to continue from where it stopped.";
 
 /// How often a run stamps `last_heartbeat_at` while a turn is in flight.
 ///
@@ -616,6 +624,7 @@ async fn run(app: &AppHandle, project_id: &str, project_path: &Path, task: WorkT
 
     // ── Run: one unattended turn inside the worktree ────────────────────────
     let heartbeat = start_heartbeat(app, project_id, &task.id, run_seq);
+    crate::engine::take_delivery_checkpoint(&session_id);
     let turn = crate::engine::run_work_task_turn(
         app.clone(),
         session_id.clone(),
@@ -647,6 +656,12 @@ async fn run(app: &AppHandle, project_id: &str, project_path: &Path, task: WorkT
         Err(error) if error == AWAITING_INPUT_OUTCOME => return RunOutcome::AwaitingInput,
         Err(error) => return RunOutcome::Failed(error),
     };
+    // Out of budget is not finished: keep everything and let the user resume.
+    // Sending it to review used to strand it there, because a reviewed task
+    // can only be accepted or thrown away.
+    if crate::engine::take_delivery_checkpoint(&session_id) {
+        return RunOutcome::BudgetLimited { summary };
+    }
 
     // ── Settle: commit whatever it produced, and measure it ─────────────────
     set_phase(
@@ -1179,8 +1194,8 @@ const OUTPUT_POLICY: &str = "Two kinds of output, two destinations. Changes to t
      reviewed as a diff. A standalone deliverable that is not part of the project's files — a \
      report, a deck, an exported figure, anything the user asked you to produce rather than to \
      change — goes in `.somniq/task-output/`, which is never committed and is handed to the user \
-     directly. If you are unsure, ask which of the two the request is and answer it yourself: \
-     \"would this belong in the repository forever?\"";
+     directly. When unsure which of the two a request is, ask yourself: \"would this belong in \
+     the repository forever?\"";
 
 /// The instruction a resumed run receives.
 ///
@@ -1217,10 +1232,68 @@ fn resume_prompt(task: &WorkTask, branch: &str) -> String {
          continue from the actual state on disk rather than from what you remember intending. \
          Then carry on to the end of the task. The same rules still apply: nobody is watching, so \
          make the call and note the assumption rather than waiting; do not commit, push, or switch \
-         branches.\n\n{OUTPUT_POLICY}\n\nFinish with a short summary of what you changed and \
-         anything you deliberately left undone."
+         branches; standalone deliverables still go in `.somniq/task-output/`. Finish with a short \
+         summary of what you changed and anything you deliberately left undone."
     ));
     prompt
+}
+
+/// Notify the conversation's plugin-updates bar when a plugin-proposed work
+/// task reaches Review, Done, Failed, or Canceled — even if the plugin's page
+/// is currently unmounted. Best-effort; silently skips panels without
+/// `chat.events`.
+pub(crate) fn notify_plugin_task_event(app: &AppHandle, project_id: &str, task: &WorkTask) {
+    let Some(origin) = task.origin.as_ref() else {
+        return;
+    };
+    let (label, detail) = match task.status {
+        WorkTaskStatus::Review => (
+            "ready for acceptance",
+            task.result_summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!("Finished in worktree (accept/merge on the Tasks board before checking workspace files): {s}"))
+                .unwrap_or_else(|| "Finished in worktree; review and accept/merge it on the Tasks board before checking workspace files.".to_string()),
+        ),
+        WorkTaskStatus::Done => (
+            "completed",
+            task.result_summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!("Accepted and merged: {s}"))
+                .unwrap_or_else(|| "Accepted and merged into the project workspace.".to_string()),
+        ),
+        WorkTaskStatus::Failed => (
+            "failed",
+            task.last_error
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Background task failed.")
+                .to_string(),
+        ),
+        WorkTaskStatus::Canceled => (
+            "canceled",
+            "Background task was canceled.".to_string(),
+        ),
+        _ => return,
+    };
+    let Some(project_path) = crate::projects::project_path_for_registered_id(project_id) else {
+        return;
+    };
+    let store = runtime::plugins::PluginStore::for_workspace(&project_path);
+    let title: String = format!("{}: {label}", task.title).chars().take(120).collect();
+    let text: String = detail.chars().take(1800).collect();
+    let data = serde_json::json!({
+        "taskId": task.id,
+        "status": task.status,
+        "merged": task.merge_commit.is_some(),
+    });
+    if store
+        .post_plugin_event(&origin.plugin_name, &origin.panel_id, Some(title), &text, Some(data))
+        .is_ok()
+    {
+        crate::plugins::emit_plugin_events_changed(app, &project_path.to_string_lossy());
+    }
 }
 
 /// Write the outcome, but only if this generation still owns the task.
@@ -1243,39 +1316,52 @@ fn settle(app: &AppHandle, project_id: &str, task_id: &str, run_seq: u32, outcom
             task.last_heartbeat_at = None;
             return Ok(());
         }
-        // Whatever else the run was doing, it is not doing it any more.
-        task.clear_run_state();
-        match &outcome {
-            RunOutcome::Review {
-                summary,
-                snapshot,
-                review,
-            } => {
-                task.status = WorkTaskStatus::Review;
-                task.result_summary = Some(summary.clone());
-                task.changes = Some(snapshot.changes());
-                task.review_snapshot = Some(snapshot.clone());
-                task.review_state = review.clone();
-                task.last_error = None;
-            }
-            RunOutcome::Failed(error) => {
-                task.status = WorkTaskStatus::Failed;
-                task.last_error = Some(error.clone());
-            }
-            RunOutcome::AwaitingInput => unreachable!("handled above"),
-            RunOutcome::Stopped(reason) => {
-                task.stop_reason = Some(*reason);
-                task.status = match reason {
-                    WorkTaskStopReason::Cancel => WorkTaskStatus::Canceled,
-                    WorkTaskStopReason::Pause => WorkTaskStatus::Paused,
-                    WorkTaskStopReason::Shutdown => WorkTaskStatus::Interrupted,
-                };
-            }
-        }
+        apply_settled_outcome(task, &outcome);
         Ok(())
     });
-    if result.is_ok() {
+    if let Ok(task) = result {
+        notify_plugin_task_event(app, project_id, &task);
         emit_changed(app, project_id);
+    }
+}
+
+/// What a finished run leaves on the card, for every outcome but a pending
+/// question (which the question tool already persisted).
+fn apply_settled_outcome(task: &mut WorkTask, outcome: &RunOutcome) {
+    // Whatever else the run was doing, it is not doing it any more.
+    task.clear_run_state();
+    match outcome {
+        RunOutcome::Review {
+            summary,
+            snapshot,
+            review,
+        } => {
+            task.status = WorkTaskStatus::Review;
+            task.result_summary = Some(summary.clone());
+            task.changes = Some(snapshot.changes());
+            task.review_snapshot = Some(snapshot.clone());
+            task.review_state = review.clone();
+            task.last_error = None;
+        }
+        RunOutcome::Failed(error) => {
+            task.status = WorkTaskStatus::Failed;
+            task.last_error = Some(error.clone());
+        }
+        RunOutcome::BudgetLimited { summary } => {
+            task.status = WorkTaskStatus::Paused;
+            task.result_summary = Some(summary.clone());
+            task.progress_message = Some(BUDGET_LIMITED_MESSAGE.to_string());
+            task.last_error = None;
+        }
+        RunOutcome::AwaitingInput => unreachable!("a pending question is settled by `settle`"),
+        RunOutcome::Stopped(reason) => {
+            task.stop_reason = Some(*reason);
+            task.status = match reason {
+                WorkTaskStopReason::Cancel => WorkTaskStatus::Canceled,
+                WorkTaskStopReason::Pause => WorkTaskStatus::Paused,
+                WorkTaskStopReason::Shutdown => WorkTaskStatus::Interrupted,
+            };
+        }
     }
 }
 
@@ -1920,6 +2006,26 @@ mod tests {
         // The engine owns committing; a model that commits itself would break
         // the base_sha..HEAD diff the review reads.
         assert!(prompt.contains("Do not commit"));
+    }
+
+    /// A run that ran out of its turn budget is not finished: it waits to be
+    /// resumed with its checkout and conversation, instead of going to review,
+    /// where it could only be accepted or thrown away.
+    #[test]
+    fn a_run_out_of_budget_pauses_for_resume_instead_of_going_to_review() {
+        let mut task = WorkTask::new("t3".into(), "Fill 300 rows".into(), String::new(), 0);
+        task.status = WorkTaskStatus::Running;
+        apply_settled_outcome(
+            &mut task,
+            &RunOutcome::BudgetLimited {
+                summary: "Filled 120 of 300 rows.".into(),
+            },
+        );
+        assert_eq!(task.status, WorkTaskStatus::Paused);
+        assert!(task.status.is_resumable());
+        assert_eq!(task.result_summary.as_deref(), Some("Filled 120 of 300 rows."));
+        assert_eq!(task.progress_message.as_deref(), Some(BUDGET_LIMITED_MESSAGE));
+        assert!(task.last_error.is_none());
     }
 
     /// A task with no prompt body still gets a usable instruction — the board

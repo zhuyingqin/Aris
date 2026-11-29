@@ -20,6 +20,7 @@ export const CHAT_COPY: Record<Language, {
   unread: string;
   running: string;
   messagePlaceholder: string;
+  queuePlaceholder: string;
   configurePlaceholder: string;
   slashMenu: string;
   files: string;
@@ -54,6 +55,9 @@ export const CHAT_COPY: Record<Language, {
   emptyResponse: string;
   waitingForModel: string;
   modelWaitHint: string;
+  modelWaitStalledHint: string;
+  compactingContext: string;
+  compactionHint: string;
   toolRunning: string;
   toolFailed: string;
   toolSucceeded: string;
@@ -97,6 +101,7 @@ export const CHAT_COPY: Record<Language, {
     unread: "未读",
     running: "运行中",
     messagePlaceholder: "给 SomniQ 发送消息",
+    queuePlaceholder: "正在回答…输入下一条，回车排队，本轮结束后自动发送",
     configurePlaceholder: "配置 API Key，或输入 /help",
     slashMenu: "斜杠菜单",
     files: "文件",
@@ -136,6 +141,9 @@ export const CHAT_COPY: Record<Language, {
     emptyResponse: "模型返回了空回复。",
     waitingForModel: "等待模型响应 ·",
     modelWaitHint: "深度推理可能需要几分钟，可随时停止。",
+    modelWaitStalledHint: "已超过默认的 10 分钟等待上限，模型可能卡住了，可以停止后重试。",
+    compactingContext: "正在压缩上下文 ·",
+    compactionHint: "对话较长，需要先总结较早的历史，可随时停止。",
     toolRunning: "运行中",
     toolFailed: "失败",
     toolSucceeded: "已完成",
@@ -178,6 +186,7 @@ export const CHAT_COPY: Record<Language, {
     unread: "Unread",
     running: "Running",
     messagePlaceholder: "Message SomniQ",
+    queuePlaceholder: "Answering… type your next message; Enter queues it for after this turn",
     configurePlaceholder: "Configure an API key, or type /help",
     slashMenu: "Slash menu",
     files: "Files",
@@ -217,6 +226,9 @@ export const CHAT_COPY: Record<Language, {
     emptyResponse: "Model returned an empty response.",
     waitingForModel: "Waiting for the model ·",
     modelWaitHint: "Deep reasoning may take a few minutes. You can stop at any time.",
+    modelWaitStalledHint: "This is past the default 10-minute wait limit. The model may be stuck; you can stop and retry.",
+    compactingContext: "Compacting context ·",
+    compactionHint: "This conversation is long, so earlier history is being summarized first. You can stop at any time.",
     toolRunning: "Running",
     toolFailed: "Failed",
     toolSucceeded: "Succeeded",
@@ -259,6 +271,7 @@ export const CHAT_COPY: Record<Language, {
     unread: "No leído",
     running: "En ejecución",
     messagePlaceholder: "Escribe a SomniQ",
+    queuePlaceholder: "Respondiendo… escribe el siguiente mensaje; Enter lo pone en cola para después de este turno",
     configurePlaceholder: "Configura una clave de API o escribe /help",
     slashMenu: "Menú de barra",
     files: "Archivos",
@@ -298,6 +311,9 @@ export const CHAT_COPY: Record<Language, {
     emptyResponse: "El modelo devolvió una respuesta vacía.",
     waitingForModel: "Esperando al modelo ·",
     modelWaitHint: "El razonamiento profundo puede tardar unos minutos. Puedes detenerlo en cualquier momento.",
+    modelWaitStalledHint: "Se superó el límite de espera predeterminado de 10 minutos. Puede que el modelo esté bloqueado; puedes detenerlo y reintentar.",
+    compactingContext: "Compactando el contexto ·",
+    compactionHint: "La conversación es larga, así que primero se resume el historial anterior. Puedes detenerlo en cualquier momento.",
     toolRunning: "En ejecución",
     toolFailed: "Falló",
     toolSucceeded: "Completado",

@@ -45,6 +45,13 @@ fn allowed_external_url(url: &str) -> bool {
     )
 }
 
+/// What every app window is built with: new windows go to the system browser.
+pub fn harden_app_webview<R: tauri::Runtime>(
+    builder: tauri::WebviewWindowBuilder<'_, R, tauri::AppHandle<R>>,
+) -> tauri::WebviewWindowBuilder<'_, R, tauri::AppHandle<R>> {
+    route_new_windows_to_browser(builder)
+}
+
 /// Every new-window request of an app webview (`target="_blank"`,
 /// `window.open`, from the app or from a frame it embeds, such as a plugin's
 /// web panel) goes to the system browser; the webview itself never opens a

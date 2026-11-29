@@ -107,6 +107,8 @@ pub async fn work_task_create(
     Ok(created)
 }
 
+/// Test shorthand: every production caller passes an origin.
+#[cfg(test)]
 pub(crate) fn create_core(
     project_id: &str,
     title: String,
@@ -554,6 +556,9 @@ pub async fn work_task_cancel(
         cancel_core(&project_id, &project_path, &task_id)
     })
     .await?;
+    if task.status == WorkTaskStatus::Canceled {
+        engine::notify_plugin_task_event(&app, &emit_project, &task);
+    }
     engine::emit_changed(&app, &emit_project);
     Ok(task)
 }
@@ -692,6 +697,9 @@ pub async fn work_task_accept(
             repair
         }
     };
+    if task.status == WorkTaskStatus::Done {
+        engine::notify_plugin_task_event(&app, &emit_project, &task);
+    }
     engine::emit_changed(&app, &emit_project);
     Ok(task)
 }

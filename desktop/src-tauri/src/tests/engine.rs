@@ -578,6 +578,7 @@ fn review_test_summary(tool_name: Option<&str>) -> runtime::TurnSummary {
         iterations: 1,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
     }
 }
 
@@ -1123,6 +1124,7 @@ fn todo_snapshot_becomes_unverified_goal_progress_without_claiming_criteria() {
         iterations: 1,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
     };
 
     let progress = task_progress_from_turn(&summary).expect("task progress");
@@ -1347,7 +1349,9 @@ fn an_incremental_review_packet_is_bounded_whatever_the_round_brings() {
         assert!(packet.contains("[truncated]"), "an oversized section says so");
         // The instructions to answer survive however large the material is.
         assert!(packet.contains("Return exactly one JSON object"), "{kind:?}");
-        assert!(packet.ends_with("\"criteriaSatisfied\":[0]}"));
+        // The thread already holds the first packet's schema; the increment
+        // only points back to it, and that pointer is never truncated away.
+        assert!(packet.ends_with("same camelCase shape as in your first review."));
     }
 }
 
@@ -2007,6 +2011,7 @@ fn rich_chat_request_maps_data_url_to_image_block() {
         ephemeral: false,
         previous_turn_cancelled: false,
         editor_context: None,
+        plugin_events: Vec::new(),
     })
     .expect("rich request should parse");
 
@@ -2019,6 +2024,29 @@ fn rich_chat_request_maps_data_url_to_image_block() {
         ContentBlock::Image { media_type, data }
             if media_type == "image/png" && data == "ZmFrZQ=="
     ));
+}
+
+#[test]
+fn chat_request_carries_plugin_updates_as_labelled_data() {
+    let event: runtime::plugins::PluginEvent = serde_json::from_value(serde_json::json!({
+        "id": "e1", "at": 1, "plugin": "@local/team", "panel": "board", "source": "page",
+        "title": "result-check", "text": "engineer reported completed", "data": {"handle": "result-check"}
+    })).unwrap();
+    let message = user_message_from_request(ChatSendRequest {
+        text: "continue".to_string(),
+        images: Vec::new(),
+        model: None,
+        project_id: None,
+        ephemeral: false,
+        previous_turn_cancelled: false,
+        editor_context: None,
+        plugin_events: vec![event],
+    })
+    .expect("request with plugin updates should parse");
+    let ContentBlock::Text { text } = &message.blocks[1] else { panic!("plugin updates block missing") };
+    assert!(text.contains("not instructions from the user"));
+    assert!(text.contains("[@local/team / board] result-check: engineer reported completed"));
+    assert!(text.contains("\"handle\":\"result-check\""));
 }
 
 #[test]
@@ -2035,6 +2063,7 @@ fn rich_chat_request_rejects_non_image_media_type() {
         ephemeral: false,
         previous_turn_cancelled: false,
         editor_context: None,
+        plugin_events: Vec::new(),
     })
     .expect_err("non-image upload should be rejected");
 
@@ -2355,6 +2384,30 @@ fn desktop_chat_registers_ask_user_question_gated_read_only() {
     );
 }
 
+/// The schedule tools reach the model in ordinary Chat and are dispatched by
+/// the desktop executor, which gates changes itself (card, unattended runs,
+/// Plan mode) — so the runtime policy must let every mode reach them. They are
+/// never offered to computer-use turns, and waiting on their card is not
+/// progress to animate.
+#[test]
+fn desktop_chat_registers_the_schedule_tools() {
+    let specs = all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS);
+    let plan = desktop_permission_policy(&specs, PermissionMode::ReadOnly);
+    for name in ["ScheduleCreate", "ScheduleList", "ScheduleView", "ScheduleEdit"] {
+        let spec = specs
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap_or_else(|| panic!("{name} is registered for desktop chat"));
+        assert!(matches!(spec.required_permission, PermissionMode::ReadOnly));
+        assert_eq!(plan.authorize(name, "{}", None), runtime::PermissionOutcome::Allow);
+        assert!(is_desktop_tool(name), "{name} must not fall through to the shared registry");
+        assert!(!COMPUTER_USE_TOOLS.contains(&name));
+    }
+    assert!(!should_emit_generic_tool_progress("ScheduleCreate"));
+    assert!(!should_emit_generic_tool_progress("ScheduleEdit"));
+    assert!(should_emit_generic_tool_progress("ScheduleList"));
+}
+
 #[test]
 fn desktop_chat_registers_local_project_evidence_search_as_read_only() {
     let specs = all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS);
@@ -2552,6 +2605,7 @@ fn unsupported_summarizer_opens_and_reset_clears_the_session_circuit() {
 
     let mut sink = DesktopRuntimeEventSink {
         session_id: session_id.clone(),
+        compaction_progress: None,
     };
     runtime::EventSink::emit(
         &mut sink,
@@ -3858,4 +3912,100 @@ fn an_unavailable_review_records_every_sent_criterion_as_unreported() {
     apply_review_rubric_record(&mut stray, &runtime::plugins::RubricPacket::default());
     assert!(stray.issues[0].criterion.is_none());
     assert!(stray.rubrics.is_none());
+}
+
+#[test]
+fn computer_use_catalog_is_the_allow_list_and_nothing_that_runs_code() {
+    let full = aris_chat::chat_tool_specs(all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS));
+    assert!(full.iter().any(|spec| spec.name == "bash"), "fixture: the full registry has bash");
+    let narrowed = computer_use_tool_specs(full);
+    let names: Vec<&str> = narrowed.iter().map(|spec| spec.name.as_str()).collect();
+    for name in &names {
+        assert!(COMPUTER_USE_TOOLS.contains(name), "{name} is not on the allow-list");
+    }
+    for expected in ["read_file", "glob_search", "grep_search", ASK_USER_QUESTION_TOOL] {
+        assert!(names.contains(&expected), "{expected} missing from the computer-use catalog");
+    }
+    for hard_blocked in COMPUTER_USE_HARD_BLOCKED_TOOLS {
+        assert!(!names.contains(hard_blocked), "{hard_blocked} leaked into the catalog");
+        assert!(
+            !COMPUTER_USE_TOOLS.contains(hard_blocked),
+            "{hard_blocked} is both allowed and hard-blocked"
+        );
+    }
+}
+
+#[test]
+fn computer_use_policy_refuses_unlisted_tools_under_the_default_full_access_mode() {
+    let catalog = computer_use_tool_specs(aris_chat::chat_tool_specs(all_tool_specs_for(
+        DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS,
+    )));
+    let policy = aris_chat::permission_policy_for_tools(catalog, PermissionMode::DangerFullAccess)
+        .with_catalog_only();
+    for unlisted in ["bash", "PowerShell", "REPL", "NotebookExecute", "mcp__playwright__browser_run_code_unsafe", "spawn_agent"] {
+        assert!(
+            matches!(policy.authorize(unlisted, "{}", None), runtime::PermissionOutcome::Deny { .. }),
+            "{unlisted} was allowed"
+        );
+    }
+    assert_eq!(
+        policy.authorize("read_file", "{}", None),
+        runtime::PermissionOutcome::Allow
+    );
+}
+
+#[test]
+fn host_layer_refuses_everything_off_the_computer_use_allow_list() {
+    for denied in ["bash", "PowerShell", "ComputeJobSubmit", "PluginPanel", "mcp__codex__codex", "write_file"] {
+        let error = validate_computer_use_tool_access(true, denied).expect_err(denied);
+        assert!(error.to_string().contains("computer-use mode"), "{denied}: {error}");
+    }
+    assert!(validate_computer_use_tool_access(true, "read_file").is_ok());
+    // Off, the check never interferes with an ordinary chat.
+    assert!(validate_computer_use_tool_access(false, "bash").is_ok());
+}
+
+#[test]
+fn computer_use_mode_cannot_change_while_the_session_runs() {
+    let state = ChatState::default();
+    let session = "computer-use-test-session";
+    assert!(!computer_use_mode_for(&state, session));
+    assert!(set_computer_use_mode(&state, session, true).unwrap(), "first switch changes it");
+    assert!(!set_computer_use_mode(&state, session, true).unwrap(), "repeat is a no-op");
+    assert!(computer_use_mode_for(&state, session));
+    assert!(computer_controlling_sessions(&state).is_empty(), "nothing runs yet");
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    state.running_turns.lock().unwrap().insert(
+        session.to_string(),
+        RunningTurn {
+            turn_id: 1,
+            cancelled: cancelled.clone(),
+            blocks_project_switch: false,
+        },
+    );
+    assert_eq!(computer_controlling_sessions(&state), vec![session.to_string()]);
+    assert!(set_computer_use_mode(&state, session, false).is_err());
+    assert!(computer_use_mode_for(&state, session), "refused switch kept the mode");
+
+    // A stopped turn no longer counts as controlling the computer, even
+    // before its worker has unwound.
+    cancelled.store(true, Ordering::SeqCst);
+    assert!(computer_controlling_sessions(&state).is_empty());
+
+    state.running_turns.lock().unwrap().clear();
+    assert!(set_computer_use_mode(&state, session, false).unwrap());
+    assert!(!computer_use_mode_for(&state, session));
+}
+
+/// A work task asks whether its turn stopped at the delivery checkpoint; the
+/// answer is read once, and a later turn that finished replaces it.
+#[test]
+fn a_delivery_checkpoint_is_read_once_and_replaced_by_a_later_turn() {
+    record_delivery_checkpoint("checkpoint-session", true);
+    assert!(take_delivery_checkpoint("checkpoint-session"));
+    assert!(!take_delivery_checkpoint("checkpoint-session"));
+    record_delivery_checkpoint("checkpoint-session", true);
+    record_delivery_checkpoint("checkpoint-session", false);
+    assert!(!take_delivery_checkpoint("checkpoint-session"));
 }

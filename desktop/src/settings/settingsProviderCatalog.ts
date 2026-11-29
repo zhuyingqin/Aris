@@ -201,15 +201,6 @@ export function normalizeReviewerProvider(provider: string | null | undefined): 
   return current in REVIEWER_PROVIDERS ? current : "custom";
 }
 
-export function detectProtocol(url: string): string {
-  if (!url.trim()) return "anthropic";
-  const lower = url.toLowerCase();
-  if (lower.includes("anthropic.com") || lower.includes("newcli.com") || lower.includes("modelscope.cn") || lower.includes("/anthropic")) {
-    return "anthropic-compat";
-  }
-  return "openai";
-}
-
 export function isManagedModelServerUrl(value: string | null | undefined): boolean {
   if (isLegacyManagedNewApiUrl(value)) return true;
   const normalized = (value ?? "").trim().replace(/\/+$/, "").toLowerCase();

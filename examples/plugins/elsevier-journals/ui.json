@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 3,
+  "panels": [
+    {
+      "id": "journals",
+      "slot": "nav.page",
+      "title": {
+        "en": "Elsevier journals",
+        "cn": "Elsevier 期刊",
+        "es": "Revistas Elsevier"
+      },
+      "icon": "library",
+      "order": 40,
+      "scope": "project",
+      "page": "./page/index.html",
+      "tools": [
+        {
+          "name": "elsevier_journal_search",
+          "auto": true
+        },
+        {
+          "name": "elsevier_journal_fields",
+          "auto": true
+        },
+        {
+          "name": "elsevier_journal_lookup",
+          "auto": true
+        },
+        "elsevier_catalog_sync",
+        "elsevier_journal_record",
+        "elsevier_journal_remove"
+      ],
+      "widgets": []
+    }
+  ]
+}
