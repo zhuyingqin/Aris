@@ -958,6 +958,7 @@ pub fn chat_import_attachment_data(
     import_chat_attachment_bytes_at(&workspace_root()?, &source_name, &bytes)
 }
 
+#[cfg(test)]
 fn import_typeset_image_bytes_at(
     workspace: &Path,
     source_name: &str,

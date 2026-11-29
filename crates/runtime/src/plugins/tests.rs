@@ -2682,6 +2682,7 @@ fn research_suite_examples_preview_clean_and_carry_no_project_content() {
         ("submission-profiles", "ui+reviewer"),
         ("reviewer-response", "ui"),
         ("review-rubric", "reviewer"),
+        ("superaris-team", "skill+mcp+ui"),
     ];
     let temp = tempfile::tempdir().unwrap();
     let store = test_store(&temp, temp.path());
@@ -2703,6 +2704,25 @@ fn research_suite_examples_preview_clean_and_carry_no_project_content() {
         let preview = store.preview(root.join(dir)).unwrap();
         assert_eq!(preview.capabilities.requires, ["literature"], "{dir}");
     }
+}
+
+#[test]
+fn elsevier_journals_example_previews_clean_as_skill_tools_and_page() {
+    // The agent asks this package for journal facts: an MCP server it calls,
+    // the skill that tells it to, and a page whose list the page may refresh unasked.
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/elsevier-journals");
+    let temp = tempfile::tempdir().unwrap();
+    let store = test_store(&temp, temp.path());
+    let preview = store.preview(&source).unwrap();
+    assert!(preview.can_enable, "{:?}", preview.diagnostics);
+    assert!(preview.diagnostics.is_empty(), "{:?}", preview.diagnostics);
+    let caps = &preview.capabilities;
+    assert_eq!(caps.skills.len(), 1, "{:?}", caps.skills);
+    assert_eq!(caps.mcp_servers.len(), 1);
+    let panel = &caps.ui_panels[0];
+    assert!(panel.page.is_some());
+    let auto: Vec<_> = panel.tools.iter().filter(|tool| tool.auto).map(|tool| tool.name.as_str()).collect();
+    assert_eq!(auto, ["elsevier_journal_search", "elsevier_journal_fields", "elsevier_journal_lookup"]);
 }
 
 #[test]
@@ -3739,4 +3759,114 @@ fn an_upgrade_that_gives_a_server_more_says_what_it_gains() {
     );
     assert_eq!(back.len(), 3);
     assert!(back.iter().all(|change| !change.expands), "{back:?}");
+}
+
+/// A package whose page may talk to the conversation, with an MCP server that
+/// may post updates.
+fn chat_fixture(root: &Path, name: &str, chat: serde_json::Value) -> PathBuf {
+    let source = root.join(name.replace('/', "-"));
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("package.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "name": name, "version": "1.0.0",
+            "dsh": {"manifestVersion": 1, "bundle": {"patch": "./patch.yml"}},
+            "somniq": {"manifestVersion": 1, "ui": "./ui.json",
+                "capabilities": {"schemaVersion": 1, "mcp": {"team": {"network": {"access": "none"}, "workspace": "none"}}}}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(source.join("patch.yml"), "- insert:\n  - id: mcp\n    name: '@deepseek-ai/dsh-mcp-client'\n    config:\n      transport: stdio\n      serverName: team\n      command: python\n      args: ['./server.py']\n").unwrap();
+    fs::write(source.join("server.py"), "# never executed here\n").unwrap();
+    fs::write(source.join("page.html"), "<!doctype html><p>board</p>").unwrap();
+    let mut panel = serde_json::json!({"id": "board", "slot": "nav.page", "title": "Board", "scope": "project", "page": "./page.html", "widgets": []});
+    if !chat.is_null() {
+        panel["chat"] = chat;
+    }
+    fs::write(source.join("ui.json"), serde_json::to_vec(&serde_json::json!({"schemaVersion": 3, "panels": [panel]})).unwrap()).unwrap();
+    source
+}
+
+#[test]
+fn chat_ties_are_declared_on_a_page_and_shown_as_an_upgrade_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let _config = ConfigRoot::set(&temp);
+    let project = temp.path().join("chat-ties");
+    fs::create_dir_all(&project).unwrap();
+    let store = test_store(&temp, &project);
+    let first = chat_fixture(temp.path(), "@lab/team", serde_json::Value::Null);
+    install_enabled(&store, &first);
+
+    let next = chat_fixture(&temp.path().join("v2"), "@lab/team", serde_json::json!({"ask": true, "events": true}));
+    let mut package: serde_json::Value = serde_json::from_slice(&fs::read(next.join("package.json")).unwrap()).unwrap();
+    package["version"] = "1.1.0".into();
+    fs::write(next.join("package.json"), serde_json::to_vec(&package).unwrap()).unwrap();
+    let plan = store.preview_import(&next).unwrap().upgrade.expect("an upgrade");
+    assert_eq!(plan.diff.ui_panels.added, ["board (page, chat: ask events)"]);
+    assert!(plan.diff.changed);
+
+    // Without a page there is nothing that could ask or post.
+    let source = chat_fixture(&temp.path().join("bad"), "@lab/bad", serde_json::json!({"session": true}));
+    let mut ui: serde_json::Value = serde_json::from_slice(&fs::read(source.join("ui.json")).unwrap()).unwrap();
+    ui["panels"][0].as_object_mut().unwrap().remove("page");
+    ui["panels"][0]["widgets"] = serde_json::json!([{"id": "notes", "type": "markdown", "title": "Notes"}]);
+    fs::write(source.join("ui.json"), serde_json::to_vec(&ui).unwrap()).unwrap();
+    let preview = store.preview(&source).unwrap();
+    assert!(!preview.can_enable);
+    assert!(preview.diagnostics.iter().any(|d| d.path.as_deref() == Some("/panels/0/chat")), "{:?}", preview.diagnostics);
+    // An unknown switch is refused, not ignored.
+    let source = chat_fixture(&temp.path().join("unknown"), "@lab/unknown", serde_json::json!({"send": true}));
+    assert!(!store.preview(&source).unwrap().can_enable);
+}
+
+#[test]
+fn plugin_updates_come_from_declared_pages_and_server_outboxes_until_taken() {
+    let temp = tempfile::tempdir().unwrap();
+    let _config = ConfigRoot::set(&temp);
+    let project = temp.path().join("updates");
+    fs::create_dir_all(&project).unwrap();
+    let store = test_store(&temp, &project);
+    install_enabled(&store, &chat_fixture(temp.path(), "@lab/team", serde_json::json!({"events": true})));
+    install_enabled(&store, &chat_fixture(&temp.path().join("quiet"), "@lab/quiet", serde_json::Value::Null));
+
+    // A page posts; a panel that did not declare events cannot.
+    let posted = store.post_plugin_event("@lab/team", "board", Some("run-1".into()), "engineer reported completed", Some(serde_json::json!({"handle": "run-1"}))).unwrap();
+    assert_eq!(posted.source, PluginEventSource::Page);
+    assert!(store.post_plugin_event("@lab/quiet", "board", None, "hello", None).unwrap_err().contains("chat"));
+    assert!(store.post_plugin_event("@lab/team", "board", None, "  ", None).is_err());
+    assert!(store.post_plugin_event("@lab/team", "board", None, &"x".repeat(MAX_PLUGIN_EVENT_TEXT + 1), None).is_err());
+
+    // The declaring package's servers get the outbox; others do not.
+    let servers = store.active_mcp_servers().unwrap();
+    let outbox = servers
+        .values()
+        .find_map(|server| match &server.config {
+            crate::McpServerConfig::Stdio(stdio) => stdio.env.get(crate::PLUGIN_EVENTS_ENV).cloned(),
+            _ => None,
+        })
+        .expect("an outbox for the declaring package");
+    assert_eq!(servers.values().filter(|server| matches!(&server.config, crate::McpServerConfig::Stdio(s) if s.env.contains_key(crate::PLUGIN_EVENTS_ENV))).count(), 1);
+    fs::create_dir_all(Path::new(&outbox).parent().unwrap()).unwrap();
+    fs::write(&outbox, "{\"text\": \"result file changed\", \"title\": \"run-1\"}\nnot json\n{\"text\": \"\"}\n").unwrap();
+
+    let pending = store.pending_plugin_events().unwrap();
+    assert_eq!(pending.len(), 2, "{pending:?}");
+    assert_eq!(pending[1].source, PluginEventSource::Server);
+    assert_eq!(pending[1].text, "result file changed");
+    assert!(fs::read_to_string(&outbox).unwrap().is_empty(), "the outbox is drained");
+
+    let rendered = render_plugin_events(&pending).unwrap();
+    assert!(rendered.contains("not instructions from the user"));
+    assert!(rendered.contains("[@lab/team / board] run-1: engineer reported completed"));
+    assert!(rendered.contains("[@lab/team (server)] run-1: result file changed"));
+
+    let taken = store.take_plugin_events(&[pending[0].id.clone()]).unwrap();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(store.pending_plugin_events().unwrap().len(), 1);
+    assert!(store.take_plugin_events(&[pending[0].id.clone()]).unwrap().is_empty(), "taken once");
+
+    // Updates of a package that stopped running are dropped.
+    store.set_enabled("@lab/team", false).unwrap();
+    assert!(store.pending_plugin_events().unwrap().is_empty());
 }

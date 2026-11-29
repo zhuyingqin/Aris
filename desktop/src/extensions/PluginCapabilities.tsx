@@ -79,15 +79,6 @@ export function EnforcementLegend({ declared, language }: { declared: boolean; l
   </div>;
 }
 
-/** Whether any line of these servers is only declared. */
-export function anyDeclared(servers: { capability?: McpCapability | null; launch?: LaunchNote[] }[], enforcement?: CapabilityEnforcement | null): boolean {
-  if (!enforcement) return false;
-  return servers.some((server) => (server.launch?.length ?? 0) > 0 || Boolean(server.capability && (
-    enforcement.workspaceAccess === "declared"
-    || (server.capability.network.access === "none" ? enforcement.networkNone : enforcement.networkHosts) === "declared"
-    || enforcement.processTree === "declared")));
-}
-
 /** Skill scripts the Agent may run with Bash, outside any declaration. */
 export function SkillScriptsNote({ scripts, language }: { scripts?: string[]; language: Language }) {
   if (!scripts?.length) return null;

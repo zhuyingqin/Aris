@@ -1,5 +1,7 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { ChatBlock, ChatTurn, NoticeRetryState } from "../types";
+import ContextMenu, { type ContextMenuEntry } from "../ui/ContextMenu";
+import { detectFilePath } from "./useChatComposer";
 import { chatChangeRevert } from "../api/tauri";
 import { chatPluginApprovalRespond, type PluginApprovalCard } from "../api/plugins";
 import PluginUpgradeReview from "../extensions/PluginUpgradeReview";
@@ -10,6 +12,8 @@ import { CapabilityChanges, EnforcementLegend, ServerCapabilities, SkillScriptsN
 import { SvgIcon } from "../SvgIcon";
 import ChatImagePreview, { isDirectImageSource } from "./ChatImagePreview";
 import ChatImageReference from "./ChatImageReference";
+import ScheduleApprovalCall, { hasScheduleApproval } from "./ScheduleApprovalCard";
+import JobApprovalCall, { hasJobApproval } from "./JobApprovalCard";
 import { imagePreviewKey, normalizeImagePreviewSource, type ImagePreviewScope, type ToolImagePreviews } from "./imagePreviewIdentity";
 import MarkdownContent, { markdownImageSources, ThinkBlock, type MarkdownEvidenceSource } from "./MarkdownContent";
 import IndependentReviewBadge from "./IndependentReviewBadge";
@@ -22,6 +26,7 @@ import { retryNoticeView } from "./modelRetryNotice";
 import { textFromTurn } from "./model";
 import { useStore, type Language } from "../store";
 import { tr } from "../language";
+import { pluginAskSource } from "./pluginChatBridge";
 import { useDisclosure } from "./disclosureState";
 import { useOpenChatFile } from "./openChatFile";
 import { displayLocalFilePath } from "./localFileLinks";
@@ -1374,6 +1379,12 @@ function renderSingleBlock(
   if (hasPluginApproval(block)) {
     return <PluginApprovalCall key={block.id ?? index} block={block} active={Boolean(turn.streaming)} />;
   }
+  if (hasScheduleApproval(block)) {
+    return <ScheduleApprovalCall key={block.id ?? index} block={block} active={Boolean(turn.streaming)} />;
+  }
+  if (hasJobApproval(block)) {
+    return <JobApprovalCall key={block.id ?? index} block={block} active={Boolean(turn.streaming)} />;
+  }
   if (block.kind === "tool" && block.name === "AskUserQuestion") {
     return (
       <QuestionCall
@@ -1512,6 +1523,8 @@ function renderBlocks(
       block.kind === "tool"
       && !(compactTools && INSPECTION_TOOLS.has(block.name))
       && !hasPluginApproval(block)
+      && !hasScheduleApproval(block)
+      && !hasJobApproval(block)
       && block.name !== "TodoWrite"
       && block.name !== "AskUserQuestion"
       && block.name !== "ProjectEvidenceSearch"
@@ -1520,7 +1533,7 @@ function renderBlocks(
       let j = i + 1;
       while (j < blocks.length) {
         const next = blocks[j];
-        if (next.kind !== "tool" || next.name !== block.name || hasPluginApproval(next)) break;
+        if (next.kind !== "tool" || next.name !== block.name || hasPluginApproval(next) || hasScheduleApproval(next) || hasJobApproval(next)) break;
         j += 1;
       }
       if (j - i > 1) {
@@ -1582,9 +1595,42 @@ interface Props {
   onEdit: (turn: ChatTurn) => void;
   onRetry: (turn: ChatTurn) => void;
   onContinue: () => void;
+  onQuote?: (text: string) => void;
   onPermissionRespond?: (promptId: string, allow: boolean) => void;
   onQuestionRespond?: (toolUseId: string, answer: string) => Promise<void>;
   onOpenIndependentReview?: () => void;
+}
+
+function isEditableContextTarget(node: HTMLElement | null): boolean {
+  if (!node) return false;
+  return Boolean(node.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']"));
+}
+
+function isFileOrImageContextTarget(target: HTMLElement | null, boundary: HTMLElement): boolean {
+  if (!target) return false;
+  if (target.closest("[data-image-path]")) return true;
+  const semanticTarget = target.closest("a, code") as HTMLElement | null;
+  if (semanticTarget && detectFilePath(semanticTarget)) return true;
+  let current: HTMLElement | null = target;
+  while (current) {
+    if (detectFilePath(current)) return true;
+    if (current === boundary) break;
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function selectedTextWithin(boundary: HTMLElement): string {
+  const selection = window.getSelection?.();
+  if (!selection || selection.isCollapsed) return "";
+  const selected = selection.toString().trim();
+  if (!selected) return "";
+  const anchor = selection.anchorNode;
+  const focus = selection.focusNode;
+  if (anchor && boundary.contains(anchor) && focus && boundary.contains(focus)) {
+    return selected;
+  }
+  return "";
 }
 
 function ChatMessage({
@@ -1593,6 +1639,7 @@ function ChatMessage({
   onEdit,
   onRetry,
   onContinue,
+  onQuote,
   onPermissionRespond = () => undefined,
   onQuestionRespond = async () => undefined,
   onOpenIndependentReview = () => undefined,
@@ -1604,6 +1651,8 @@ function ChatMessage({
   const compactTools = useStore((state) => state.tab === "typeset");
   const text = textFromTurn(turn);
   const hasContent = hasRenderableContent(turn);
+  const [messageMenu, setMessageMenu] = useState<{ x: number; y: number; selection: string } | null>(null);
+  const [markerExpanded, setMarkerExpanded] = useState(false);
   const blockNodes = renderBlocks(
     turn,
     imagePreviews,
@@ -1614,15 +1663,104 @@ function ChatMessage({
   );
   // The app, not the user, started this turn: show it as a marker.
   if (turn.role === "user" && turn.origin) {
+    const longAsk = turn.origin === "plugin-ask" && text.length > 600;
+    const shown = longAsk && !markerExpanded ? `${text.slice(0, 600)}…` : text;
     return (
       <article className="chat-turn chat-system-marker" role="note" data-origin={turn.origin}>
-        <SvgIcon name="sparkle" size={13} />
-        <span>{text}</span>
+        <SvgIcon name={turn.origin === "plugin-ask" ? "box" : "sparkle"} size={13} />
+        {turn.origin === "plugin-ask" && turn.originPlugin && <strong className="chat-system-marker-source">{pluginAskSource(turn.originPlugin.panelTitle, language)}</strong>}
+        <span>{shown}</span>
+        {longAsk && (
+          <button
+            type="button"
+            className="chat-system-marker-toggle"
+            onClick={() => setMarkerExpanded((value) => !value)}
+          >
+            {markerExpanded ? tr(language, "收起", "Show less", "Mostrar menos") : tr(language, "展开完整内容", "Show full prompt", "Mostrar completo")}
+          </button>
+        )}
       </article>
     );
   }
+  const canEditTurn = turn.role === "user" && !turn.readOnly && !turn.streaming;
+  const canRetryTurn = turn.role === "assistant" && (canRetry || Boolean(turn.error)) && !turn.streaming;
+  const canContinueTurn = turn.role === "assistant" && Boolean(turn.stopped);
+
+  const handleMessageContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
+    if (event.defaultPrevented) return;
+    const target = event.target as HTMLElement | null;
+    if (isEditableContextTarget(target)) return;
+    // Let FilePathMenu on the parent Chat surface handle file paths and images.
+    if (isFileOrImageContextTarget(target, event.currentTarget)) return;
+    const selection = selectedTextWithin(event.currentTarget);
+    if (!selection && !text && !canEditTurn && !canRetryTurn && !canContinueTurn) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setMessageMenu({ x: event.clientX, y: event.clientY, selection });
+  };
+
+  const menuItems: ContextMenuEntry[] = [];
+  if (messageMenu) {
+    if (messageMenu.selection) {
+      menuItems.push({
+        id: "copy-selection",
+        label: tr(language, "复制选中内容", "Copy selection", "Copiar selección"),
+        onSelect: () => { void navigator.clipboard.writeText(messageMenu.selection).catch(() => undefined); },
+      });
+      if (onQuote) {
+        menuItems.push({
+          id: "quote-selection",
+          label: tr(language, "引用选中内容", "Quote selection", "Citar selección"),
+          onSelect: () => onQuote(messageMenu.selection),
+        });
+      }
+      if (text) menuItems.push({ kind: "divider", id: "div-selection" });
+    }
+    if (text) {
+      menuItems.push({
+        id: "copy-message",
+        label: tr(language, "复制消息", "Copy message", "Copiar mensaje"),
+        onSelect: () => { void navigator.clipboard.writeText(text).catch(() => undefined); },
+      });
+      if (onQuote) {
+        menuItems.push({
+          id: "quote-message",
+          label: tr(language, "引用回复", "Quote reply", "Citar respuesta"),
+          onSelect: () => onQuote(text),
+        });
+      }
+    }
+    if (canEditTurn || canRetryTurn || canContinueTurn) {
+      if (menuItems.length > 0) menuItems.push({ kind: "divider", id: "div-actions" });
+      if (canEditTurn) {
+        menuItems.push({
+          id: "edit",
+          label: copy.editAndResend,
+          onSelect: () => onEdit(turn),
+        });
+      }
+      if (canRetryTurn) {
+        menuItems.push({
+          id: "retry",
+          label: copy.retry,
+          onSelect: () => onRetry(turn),
+        });
+      }
+      if (canContinueTurn) {
+        menuItems.push({
+          id: "continue",
+          label: copy.continue,
+          onSelect: () => onContinue(),
+        });
+      }
+    }
+  }
+
   return (
-    <article className={`chat-turn chat-${turn.role}${turn.error ? " chat-turn-error" : ""}`}>
+    <article
+      className={`chat-turn chat-${turn.role}${turn.error ? " chat-turn-error" : ""}`}
+      onContextMenu={handleMessageContextMenu}
+    >
       {turn.role === "user" && turn.attachments && turn.attachments.length > 0 && (
         <div className="chat-message-attachments">
           {turn.attachments.map((attachment) => renderAttachment(attachment, copy.image, copy.file))}
@@ -1649,10 +1787,19 @@ function ChatMessage({
       )}
       <div className="chat-message-actions">
         {text && <CopyButton text={text} />}
-        {turn.role === "user" && !turn.readOnly && !turn.streaming && <button onClick={() => onEdit(turn)}>{copy.editAndResend}</button>}
+        {canEditTurn && <button onClick={() => onEdit(turn)}>{copy.editAndResend}</button>}
         {turn.role === "assistant" && canRetry && !turn.streaming && !turn.error && <button onClick={() => onRetry(turn)}>{copy.retry}</button>}
-        {turn.role === "assistant" && turn.stopped && <button onClick={onContinue}>{copy.continue}</button>}
+        {canContinueTurn && <button onClick={onContinue}>{copy.continue}</button>}
       </div>
+      {messageMenu && menuItems.length > 0 && (
+        <ContextMenu
+          x={messageMenu.x}
+          y={messageMenu.y}
+          label={tr(language, "消息选项", "Message options", "Opciones del mensaje")}
+          items={menuItems}
+          onClose={() => setMessageMenu(null)}
+        />
+      )}
     </article>
   );
 }

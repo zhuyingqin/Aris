@@ -262,6 +262,58 @@ pub async fn plugins_ui_state_get(
     off_main_thread(move || store.ui_state_get(&name, &panel_id, &session_id)).await
 }
 
+/// Tells the app that a project's pending plugin updates changed.
+pub(crate) const PLUGIN_EVENTS_CHANGED_EVENT: &str = "plugin-events-changed";
+
+pub(crate) fn emit_plugin_events_changed(app: &AppHandle, project_path: &str) {
+    let _ = app.emit(PLUGIN_EVENTS_CHANGED_EVENT, json!({ "projectPath": project_path }));
+}
+
+/// The plugin updates waiting for a turn, after collecting what the
+/// packages' servers wrote to their outboxes.
+#[tauri::command]
+pub async fn plugins_events_pending(
+    projects: State<'_, ProjectState>,
+    project_path: String,
+) -> Result<Vec<runtime::plugins::PluginEvent>, String> {
+    let store = bound_store(&current_project_path(&projects)?, &project_path)?;
+    off_main_thread(move || store.pending_plugin_events()).await
+}
+
+/// A page posts an update (`somniq.notify`); its panel must declare `chat.events`.
+#[tauri::command]
+pub async fn plugins_events_post(
+    app: AppHandle,
+    projects: State<'_, ProjectState>,
+    project_path: String,
+    name: String,
+    panel_id: String,
+    title: Option<String>,
+    text: String,
+    data: Option<Value>,
+) -> Result<runtime::plugins::PluginEvent, String> {
+    let store = bound_store(&current_project_path(&projects)?, &project_path)?;
+    let event = off_main_thread(move || store.post_plugin_event(&name, &panel_id, title, &text, data)).await?;
+    emit_plugin_events_changed(&app, &project_path);
+    Ok(event)
+}
+
+/// Remove updates: handed to a turn, or dismissed by the user. Returns them.
+#[tauri::command]
+pub async fn plugins_events_take(
+    app: AppHandle,
+    projects: State<'_, ProjectState>,
+    project_path: String,
+    ids: Vec<String>,
+) -> Result<Vec<runtime::plugins::PluginEvent>, String> {
+    let store = bound_store(&current_project_path(&projects)?, &project_path)?;
+    let taken = off_main_thread(move || store.take_plugin_events(&ids)).await?;
+    if !taken.is_empty() {
+        emit_plugin_events_changed(&app, &project_path);
+    }
+    Ok(taken)
+}
+
 #[tauri::command]
 pub async fn plugins_ui_state_update(
     projects: State<'_, ProjectState>,
@@ -536,6 +588,11 @@ pub async fn plugins_ui_run_tool(
         "cancelled": outcome.cancelled,
         "error": outcome.error,
     });
+    let outbox_has_events = store
+        .plugin_event_outbox(&name)
+        .metadata()
+        .map(|meta| meta.len() > 0)
+        .unwrap_or(false);
     let recorded = off_main_thread(move || store.record_tool_run(&record)).await;
     if let Err(error) = recorded {
         eprintln!("SomniQ desktop: could not record a panel tool run: {error}");
@@ -547,8 +604,14 @@ pub async fn plugins_ui_run_tool(
             &PanelChange {
                 plugin: name,
                 panel: panel_id,
+                widget: None,
+                session: String::new(),
+                effect: PanelEffect::Changed,
             },
         );
+    }
+    if outbox_has_events {
+        emit_plugin_events_changed(&app, &workspace.to_string_lossy());
     }
     Ok(outcome)
 }
@@ -837,6 +900,35 @@ fn start_warm_reaper() {
     });
 }
 
+/// Whether a web panel's local address answers, before the host frames it:
+/// a stopped local service then shows the host's own empty state instead of
+/// the browser's "refused to connect" page, and the frame loads once it is up.
+/// Only localhost / 127.0.0.1 / [::1] are probed; any HTTP response counts.
+#[tauri::command]
+pub async fn plugins_web_probe(url: String) -> Result<bool, String> {
+    let target = local_probe_url(&url)?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        // A local service often serves https with a certificate of its own.
+        .danger_accept_invalid_certs(true)
+        .build()
+        .map_err(|error| error.to_string())?;
+    Ok(client.get(target).send().await.is_ok())
+}
+
+/// The address a web panel probe may reach: http(s) on this computer only.
+fn local_probe_url(url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "not a URL".to_string())?;
+    let local = matches!(parsed.scheme(), "http" | "https")
+        && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if !local {
+        return Err("only a localhost / 127.0.0.1 / [::1] address is probed".to_string());
+    }
+    Ok(parsed)
+}
+
 /// Stops a run a view started; a run that already ended is not an error.
 #[tauri::command]
 pub async fn plugins_ui_cancel_tool(run_id: String) -> Result<(), String> {
@@ -933,6 +1025,10 @@ pub(crate) fn plugin_manager_tool_spec() -> tools::ToolSpec {
                 "replace": {
                     "type": "boolean",
                     "description": "For checkout: when the draft directory already holds other edits, move it aside and write the installed version instead. Default false: report it and write nothing."
+                },
+                "render": {
+                    "type": "boolean",
+                    "description": "For preview: also draw every panel of the draft that has a page, as the user will see it (at the widths of its place, with the project's data, nothing saved or run), and return the screenshots with each page's console errors and refused calls."
                 }
             },
             "required": ["action"],
@@ -960,6 +1056,8 @@ struct PluginManagerInput {
     name: Option<String>,
     #[serde(default)]
     replace: bool,
+    #[serde(default)]
+    render: bool,
 }
 
 /// What a card asks the user to allow. The digest is the exact version they
@@ -1057,6 +1155,11 @@ pub(crate) struct PluginToolCall<'a> {
     pub show_card: &'a (dyn Fn(Value) + Sync),
     /// The project's plugin state changed.
     pub changed: &'a (dyn Fn() + Sync),
+    /// Draw a draft's pages (`preview` with `render`): source, digest, jobs.
+    /// None where no window can be opened.
+    pub render: Option<&'a (dyn Fn(&str, &str, &[crate::plugin_render::RenderJob]) -> Vec<crate::plugin_render::RenderShot> + Sync)>,
+    /// Where the pictures a call took go, beside its text.
+    pub media: Option<&'a Mutex<Vec<runtime::ToolMedia>>>,
 }
 
 /// Run one `PluginManager` call.
@@ -1104,7 +1207,13 @@ pub(crate) fn run_plugin_manager_tool(
         "preview" => {
             let source = draft_source(call, required(&input.source, "preview", "source")?)?;
             match store.preview_import(&source) {
-                Ok(preview) => preview_output(&source, &preview),
+                Ok(preview) => {
+                    let mut output = preview_output(&source, &preview);
+                    if input.render {
+                        output["render"] = render_pages(call, &source, &preview);
+                    }
+                    output
+                }
                 Err(error) => json!({
                     "action": "preview",
                     "source": source.to_string_lossy(),
@@ -1780,6 +1889,9 @@ fn capabilities_view(capabilities: &runtime::plugins::PluginCapabilities, rubric
             "dataPanel": panel.data_panel,
             // The page may propose background work tasks; each needs the user's click.
             "proposeTasks": panel.propose_tasks,
+            // The page's ties to the conversation: ask (send a turn after a
+            // click), session (read the plan and last reply), events (post updates).
+            "chat": panel.chat,
             // MCP tools of the package the panel runs with no conversation;
             // `auto` ones its page may run without the user's click.
             "tools": panel.tools,
@@ -1814,6 +1926,43 @@ fn capabilities_view(capabilities: &runtime::plugins::PluginCapabilities, rubric
         // Official plugins it needs; it does not run while one is off.
         "requires": capabilities.requires,
     })
+}
+
+/// Draw the draft's pages for the agent; the pictures go to `call.media`.
+fn render_pages(call: &PluginToolCall<'_>, source: &Path, preview: &PluginImportPreview) -> Value {
+    let jobs: Vec<_> = preview
+        .package
+        .capabilities
+        .ui_panels
+        .iter()
+        .filter(|panel| panel.page.is_some())
+        .flat_map(|panel| crate::plugin_render::jobs_for(&panel.id, panel_slot(&panel.slot)))
+        .collect();
+    if jobs.is_empty() {
+        return json!({ "note": "No panel of this draft has a page; panels drawn from declared widgets are drawn by SomniQ itself." });
+    }
+    let (Some(render), Some(media)) = (call.render, call.media) else {
+        return json!({ "note": "Pages cannot be drawn in this run (no window to draw in)." });
+    };
+    let shots = render(&source.to_string_lossy(), &preview.package.digest, &jobs);
+    let mut sink = media.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for shot in &shots {
+        if let Some(png) = &shot.png {
+            sink.push(runtime::ToolMedia::Image { media_type: "image/png".to_string(), data: png.clone() });
+        }
+    }
+    json!({
+        "pictures": shots.iter().map(crate::plugin_render::shot_summary).collect::<Vec<_>>(),
+        "note": "The attached images are, in order, each picture listed here with \"image\": true. Look at them: is this what the user asked for? Change the draft and preview with render again until it is, then install or upgrade.",
+    })
+}
+
+fn panel_slot(slot: &str) -> &'static str {
+    match slot {
+        "nav.page" => "nav.page",
+        "chat.brief" => "chat.brief",
+        _ => "chat.sidebar",
+    }
 }
 
 fn preview_output(source: &Path, preview: &PluginImportPreview) -> Value {
@@ -1868,40 +2017,136 @@ pub(crate) const PLUGIN_PANEL_TOOL: &str = "PluginPanel";
 /// Tells open panels that an agent wrote one of them.
 pub(crate) const PLUGIN_PANEL_CHANGED_EVENT: &str = "plugin-panel-changed";
 
+/// Asks the app to show a panel (`PluginPanel open`).
+pub(crate) const PLUGIN_PANEL_OPEN_EVENT: &str = "plugin-panel-open";
+/// An event for an open page (`PluginPanel send`), delivered to `somniq.onEvent`.
+pub(crate) const PLUGIN_PAGE_EVENT: &str = "plugin-page-event";
+
 pub(crate) fn emit_plugin_panel_changed(app: &AppHandle, plugin_root: &Path, change: &PanelChange) {
-    let _ = app.emit(
-        PLUGIN_PANEL_CHANGED_EVENT,
-        json!({
-            "projectPath": plugin_root.to_string_lossy(),
-            "pluginName": change.plugin,
-            "panelId": change.panel,
-        }),
-    );
+    let project = plugin_root.to_string_lossy();
+    let _ = match &change.effect {
+        PanelEffect::Changed => app.emit(
+            PLUGIN_PANEL_CHANGED_EVENT,
+            json!({
+                "projectPath": project,
+                "pluginName": change.plugin,
+                "panelId": change.panel,
+                "widgetId": change.widget,
+            }),
+        ),
+        PanelEffect::Open => app.emit(
+            PLUGIN_PANEL_OPEN_EVENT,
+            json!({
+                "projectPath": project,
+                "pluginName": change.plugin,
+                "panelId": change.panel,
+                "sessionId": change.session,
+            }),
+        ),
+        PanelEffect::Event { name, data } => app.emit(
+            PLUGIN_PAGE_EVENT,
+            json!({
+                "projectPath": project,
+                "pluginName": change.plugin,
+                "panelId": change.panel,
+                "sessionId": change.session,
+                "name": name,
+                "data": data,
+            }),
+        ),
+    };
 }
 
-/// The panel a `PluginPanel` write changed.
+/// What a `PluginPanel` call did to a panel, for the open views.
 pub(crate) struct PanelChange {
     pub plugin: String,
     pub panel: String,
+    /// The widget a write or patch changed.
+    pub widget: Option<String>,
+    /// The conversation the call ran in ("" outside one).
+    pub session: String,
+    pub effect: PanelEffect,
+}
+
+pub(crate) enum PanelEffect {
+    /// A widget's value changed.
+    Changed,
+    /// Show the panel.
+    Open,
+    /// Deliver an event to the panel's open page.
+    Event { name: String, data: Value },
+}
+
+/// An event name a page can switch on.
+fn valid_page_event_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+}
+const MAX_PAGE_EVENT_BYTES: usize = 64 * 1024;
+/// What `patch` may add to a list in one call.
+const MAX_PATCH_ITEMS: usize = 200;
+
+/// `patch`: the widget's new value from its current one. Lists and text are
+/// appended to; an object takes the given keys (`merge`, null removes one)
+/// or also appends to its list-valued keys (`append`); anything else is replaced.
+pub(crate) fn patched_value(current: &Value, patch: Value, mode: Option<&str>) -> Result<Value, String> {
+    fn append(current: &Value, patch: Value) -> Result<Value, String> {
+        Ok(match (current, patch) {
+            (Value::Array(items), Value::Array(more)) => {
+                if more.len() > MAX_PATCH_ITEMS {
+                    return Err(format!("patch appends at most {MAX_PATCH_ITEMS} items at a time"));
+                }
+                Value::Array(items.iter().cloned().chain(more).collect())
+            }
+            (Value::String(text), Value::String(more)) if !text.is_empty() => {
+                Value::String(format!("{text}\n{more}"))
+            }
+            (_, other) => other,
+        })
+    }
+    if let Some(other) = mode.filter(|mode| *mode != "merge" && *mode != "append") {
+        return Err(format!("unknown patch mode {other}; use merge or append"));
+    }
+    match (current, patch) {
+        (Value::Object(fields), Value::Object(changes)) => {
+            let mut next = fields.clone();
+            for (key, value) in changes {
+                if value.is_null() {
+                    next.remove(&key);
+                } else if mode == Some("append") {
+                    let merged = append(next.get(&key).unwrap_or(&Value::Null), value)?;
+                    next.insert(key, merged);
+                } else {
+                    next.insert(key, value);
+                }
+            }
+            Ok(Value::Object(next))
+        }
+        (current, patch) => append(current, patch),
+    }
 }
 
 pub(crate) fn plugin_panel_tool_spec() -> tools::ToolSpec {
     tools::ToolSpec {
         name: PLUGIN_PANEL_TOOL,
-        description: "Read and fill the panels that enabled plugins add to this project: tabs in the Chat sidebar and pages in the navigation rail (`slot`). `list` returns every panel with its scope and widgets: each widget's type, title, who fills it, and for a widget you can write, `value`: the exact JSON shape it takes. `read` returns what a panel holds now. `write` replaces the whole value of one widget (a table's rows, metric tiles, a list, Markdown, a progress bar, a chart's series, a to-do list, notes); to change part of it, read first and write the full new value. A session-scoped panel belongs to this conversation; a project-scoped panel is one board every conversation of the project shares. Writes are data only: they never install, enable or run anything, and the user sees them in the panel at once. Use it when the user asks to update, fill or refresh a plugin panel, or when a panel's button or form sent you here.",
+        description: "Read and fill the panels that enabled plugins add to this project: tabs in the Chat sidebar and pages in the navigation rail (`slot`). `list` returns every panel with its scope and widgets: each widget's type, title, who fills it, and for a widget you can write, `value`: the exact JSON shape it takes. `read` returns what a panel holds now. `write` replaces the whole value of one widget (a table's rows, metric tiles, a list, Markdown, a progress bar, a chart's series, a to-do list, notes). `patch` changes part of one: it appends list items or text, or merges object keys (`mode: append` also appends to an object's list keys, e.g. new table rows). `open` shows a panel to the user. `send` delivers an event `{event, data}` to a panel's open page (not stored). A session-scoped panel belongs to this conversation; a project-scoped panel is one board every conversation of the project shares. These are data only: they never install, enable or run anything. Use it when the user asks to update, fill or show a plugin panel, or when a panel's button, form or page sent you here.",
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["list", "read", "write"] },
+                "action": { "type": "string", "enum": ["list", "read", "write", "patch", "open", "send"] },
                 "plugin": {
                     "type": "string",
-                    "description": "For read and write: the package name from list, e.g. @local/experiment-board."
+                    "description": "For read, write, patch, open, and send: the package name from list, e.g. @local/experiment-board."
                 },
-                "panel": { "type": "string", "description": "For read and write: the panel id from list." },
-                "widget": { "type": "string", "description": "For write: the widget id from list." },
+                "panel": { "type": "string", "description": "For read, write, patch, open, and send: the panel id from list." },
+                "widget": { "type": "string", "description": "For write and patch: the widget id from list." },
                 "value": {
-                    "description": "For write: the widget's new value, as JSON in the shape list gives for it (not a JSON-encoded string)."
-                }
+                    "description": "For write: the widget's new value, as JSON in the shape list gives for it (not a JSON-encoded string). For patch: items or text to append, or the object keys to change (null removes a key)."
+                },
+                "mode": { "type": "string", "enum": ["merge", "append"], "description": "For patch on an object value: merge replaces the given keys (default); append also appends to its list-valued keys, such as a table's rows." },
+                "event": { "type": "string", "description": "For send: the event name the page listens for." },
+                "data": { "description": "For send: JSON delivered with the event (at most 64 KB)." }
             },
             "required": ["action"],
             "additionalProperties": false
@@ -1923,6 +2168,26 @@ struct PluginPanelInput {
     widget: Option<String>,
     #[serde(default)]
     value: Option<Value>,
+    /// For patch: merge (default for objects) or append.
+    #[serde(default)]
+    mode: Option<String>,
+    /// For send: the event name the page switches on.
+    #[serde(default)]
+    event: Option<String>,
+    /// For send: what comes with the event.
+    #[serde(default)]
+    data: Option<Value>,
+}
+
+/// What one widget holds now, as `read` returns it.
+fn widget_value(state: &runtime::plugins::UiPanelState, id: &str) -> Value {
+    state
+        .todo_lists
+        .get(id)
+        .map(|todos| json!(todos))
+        .or_else(|| state.notes.get(id).map(|text| json!(text)))
+        .or_else(|| state.data.get(id).cloned())
+        .unwrap_or(Value::Null)
 }
 
 fn panel_widgets(panel: &runtime::plugins::UiPanel) -> Vec<Value> {
@@ -1997,17 +2262,7 @@ pub(crate) fn run_plugin_panel_tool(
                 .widgets
                 .iter()
                 .filter(|widget| widget.data_shape().is_some())
-                .map(|widget| {
-                    let id = widget.id();
-                    let value = state
-                        .todo_lists
-                        .get(id)
-                        .map(|todos| json!(todos))
-                        .or_else(|| state.notes.get(id).map(|text| json!(text)))
-                        .or_else(|| state.data.get(id).cloned())
-                        .unwrap_or(Value::Null);
-                    (id.to_string(), value)
-                })
+                .map(|widget| (widget.id().to_string(), widget_value(&state, widget.id())))
                 .collect();
             json!({
                 "action": "read",
@@ -2043,6 +2298,9 @@ pub(crate) fn run_plugin_panel_tool(
             change = Some(PanelChange {
                 plugin: plugin.to_string(),
                 panel: panel_id.to_string(),
+                widget: Some(widget.to_string()),
+                session: session_id.to_string(),
+                effect: PanelEffect::Changed,
             });
             json!({
                 "action": "write",
@@ -2053,9 +2311,103 @@ pub(crate) fn run_plugin_panel_tool(
                 "shown": "The panel shows the new value now.",
             })
         }
+        "patch" => {
+            if permission_mode == PermissionMode::ReadOnly {
+                return Err(ToolError::new(
+                    "PluginPanel patch changes what a panel shows, which read-only (Plan) mode does not allow.",
+                ));
+            }
+            let plugin = required(&input.plugin, "patch", "plugin")?;
+            let panel_id = required(&input.panel, "patch", "panel")?;
+            let widget = required(&input.widget, "patch", "widget")?;
+            let patch = input
+                .value
+                .clone()
+                .ok_or_else(|| ToolError::new("patch requires `value`"))?;
+            let mode = input.mode.as_deref();
+            let state = store
+                .ui_widget_patch(plugin, panel_id, session_id, widget, |current| {
+                    patched_value(current, patch, mode)
+                })
+                .map_err(|error| {
+                    ToolError::new(format!(
+                        "{error}. Call PluginPanel list for this project's panels, widget ids and value shapes."
+                    ))
+                })?;
+            change = Some(PanelChange {
+                plugin: plugin.to_string(),
+                panel: panel_id.to_string(),
+                widget: Some(widget.to_string()),
+                session: session_id.to_string(),
+                effect: PanelEffect::Changed,
+            });
+            json!({
+                "action": "patch",
+                "plugin": plugin,
+                "panel": panel_id,
+                "widget": widget,
+                "revision": state.revision,
+                "value": widget_value(&state, widget),
+            })
+        }
+        "open" => {
+            let plugin = required(&input.plugin, "open", "plugin")?;
+            let panel_id = required(&input.panel, "open", "panel")?;
+            let panel = store.ui_panel(plugin, panel_id).map_err(ToolError::new)?;
+            change = Some(PanelChange {
+                plugin: plugin.to_string(),
+                panel: panel_id.to_string(),
+                widget: None,
+                session: session_id.to_string(),
+                effect: PanelEffect::Open,
+            });
+            json!({
+                "action": "open",
+                "plugin": plugin,
+                "panel": panel_id,
+                "slot": panel.slot,
+                "shown": "Asked the app to show the panel in the window that has this conversation.",
+            })
+        }
+        "send" => {
+            let plugin = required(&input.plugin, "send", "plugin")?;
+            let panel_id = required(&input.panel, "send", "panel")?;
+            let name = required(&input.event, "send", "event")?;
+            if !valid_page_event_name(name) {
+                return Err(ToolError::new(
+                    "send: `event` must be 1..64 characters of letters, digits, _ - . :",
+                ));
+            }
+            let panel = store.ui_panel(plugin, panel_id).map_err(ToolError::new)?;
+            if panel.page.is_none() {
+                return Err(ToolError::new(
+                    "send delivers events to a panel's own page; this panel has no page. Use write or patch for its widgets",
+                ));
+            }
+            let data = input.data.clone().unwrap_or(Value::Null);
+            if serde_json::to_vec(&data).map_or(usize::MAX, |bytes| bytes.len()) > MAX_PAGE_EVENT_BYTES {
+                return Err(ToolError::new(format!(
+                    "send: `data` takes at most {MAX_PAGE_EVENT_BYTES} bytes of JSON"
+                )));
+            }
+            change = Some(PanelChange {
+                plugin: plugin.to_string(),
+                panel: panel_id.to_string(),
+                widget: None,
+                session: session_id.to_string(),
+                effect: PanelEffect::Event { name: name.to_string(), data },
+            });
+            json!({
+                "action": "send",
+                "plugin": plugin,
+                "panel": panel_id,
+                "event": name,
+                "delivered": "Only to the page if it is open now; events are not stored. Keep what the page must show later in its widgets.",
+            })
+        }
         other => {
             return Err(ToolError::new(format!(
-                "unknown PluginPanel action {other}; use list, read or write"
+                "unknown PluginPanel action {other}; use list, read, write, patch, open or send"
             )))
         }
     };
@@ -2066,6 +2418,37 @@ pub(crate) fn run_plugin_panel_tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patch_appends_lists_and_text_and_merges_objects() {
+        assert_eq!(patched_value(&json!([1]), json!([2, 3]), None).unwrap(), json!([1, 2, 3]));
+        assert_eq!(patched_value(&Value::Null, json!([2]), None).unwrap(), json!([2]));
+        assert_eq!(patched_value(&json!("a"), json!("b"), None).unwrap(), json!("a\nb"));
+        assert_eq!(patched_value(&json!(""), json!("b"), None).unwrap(), json!("b"));
+        let table = json!({"columns": ["run"], "rows": [["a"]]});
+        assert_eq!(
+            patched_value(&table, json!({"rows": [["b"]]}), Some("append")).unwrap(),
+            json!({"columns": ["run"], "rows": [["a"], ["b"]]})
+        );
+        assert_eq!(
+            patched_value(&table, json!({"rows": [["b"]], "columns": null}), None).unwrap(),
+            json!({"rows": [["b"]]})
+        );
+        assert!(patched_value(&json!([]), json!(vec![0; MAX_PATCH_ITEMS + 1]), None).is_err());
+        assert!(patched_value(&table, json!({}), Some("replace")).is_err());
+        assert!(valid_page_event_name("focus") && valid_page_event_name("run:1.done"));
+        assert!(!valid_page_event_name("") && !valid_page_event_name("a b"));
+    }
+
+    #[test]
+    fn web_probe_reaches_only_this_computer() {
+        for url in ["http://localhost:3007/", "https://127.0.0.1/x", "http://[::1]:8080"] {
+            assert!(local_probe_url(url).is_ok(), "{url}");
+        }
+        for url in ["https://example.com", "http://ipc.localhost/", "http://10.0.0.2:3007", "file:///C:/x", "ftp://localhost/"] {
+            assert!(local_probe_url(url).is_err(), "{url}");
+        }
+    }
 
     #[test]
     fn the_model_counts_reviewer_criteria_but_never_reads_them() {
@@ -2134,6 +2517,8 @@ mod tests {
                 cancelled: &self.cancelled,
                 show_card: &show_card,
                 changed: &changed,
+                render: None,
+                media: None,
             };
             run_plugin_manager_tool(&call, &input.to_string())
                 .map(|text| serde_json::from_str(&text).unwrap())

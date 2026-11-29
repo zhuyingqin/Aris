@@ -194,4 +194,24 @@ describe("Code module navigation in the app shell", () => {
     await waitFor(() => expect(useStore.getState().tab).toBe("settings"));
     expect(screen.getByText("Settings workspace").closest("[hidden]")).toBeNull();
   });
+
+  it("keeps the unified navigation rail and footer Settings across non-Code workspaces without dead nav arrows", async () => {
+    const user = userEvent.setup();
+    useStore.setState({ tab: "chat" });
+    const view = render(<App />);
+    const navigation = screen.getByRole("navigation", { name: "SomniQ 功能" });
+    const settingsBtn = within(navigation).getByRole("button", { name: "设置" });
+    expect(settingsBtn.closest(".app-rail-footer")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "后退" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "前进" })).toBeNull();
+
+    await user.click(within(navigation).getByRole("button", { name: "文献" }));
+    await waitFor(() => expect(useStore.getState().tab).toBe("literature"));
+    expect(view.container.querySelector(".app-navigation-shell")).not.toBeNull();
+    expect(within(navigation).getByRole("button", { name: "设置" })).toBeTruthy();
+
+    await user.click(within(navigation).getByRole("button", { name: "LaTeX" }));
+    await waitFor(() => expect(useStore.getState().tab).toBe("typeset"));
+    expect(view.container.querySelector(".app-navigation-shell")).not.toBeNull();
+  });
 });

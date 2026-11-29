@@ -38,6 +38,8 @@ mod official_plugins;
 mod oracle_web;
 mod platform;
 mod plugins;
+mod plugin_render;
+mod plugin_render_capture;
 mod playwright_pdf;
 mod ppt_master;
 mod process;
@@ -983,7 +985,6 @@ pub fn run() {
             figures::raster::figures_raster_document,
             figures::raster::figures_select_raster,
             figures::raster::figures_edit_image,
-            figures::raster::figures_export_raster,
             figures::raster_result::figures_edit_result_document,
             figures::raster_result::figures_resolve_edit_result,
             figures::figures_cancel,
@@ -1023,6 +1024,11 @@ pub fn run() {
             scheduled::scheduled_task_preview,
             scheduled::scheduled_task_history,
             scheduled::scheduled_task_run_now,
+            scheduled::agent_tools::chat_schedule_approval_respond,
+            engine::bulk_jobs::bulk_job_approval_respond,
+            engine::bulk_jobs::bulk_jobs_list,
+            engine::bulk_jobs::bulk_job_items,
+            engine::bulk_jobs::bulk_job_control,
             mcp::mcp_config_get,
             official_plugins::official_plugins_list,
             official_plugins::official_plugins_set,
@@ -1042,9 +1048,13 @@ pub fn run() {
             plugins::plugins_ui_list,
             plugins::plugins_ui_state_get,
             plugins::plugins_ui_state_update,
+            plugins::plugins_events_pending,
+            plugins::plugins_events_post,
+            plugins::plugins_events_take,
             plugins::plugins_ui_page,
             plugins::plugins_ui_run_tool,
             plugins::plugins_ui_cancel_tool,
+            plugins::plugins_web_probe,
             mcp::mcp_config_set,
             mcp::mcp_config_test,
             oracle_web::oracle_web_status,

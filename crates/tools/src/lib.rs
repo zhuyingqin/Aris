@@ -292,13 +292,11 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
             name: "bash",
             description: concat!(
                 "Execute a POSIX shell command in the current workspace for shell semantics, package managers, build/test runners, scripts, and process control. Requires Bash/sh; never falls back to cmd.exe or PowerShell. On Windows prefer the PowerShell tool unless POSIX syntax is required. ",
-                "Word/WPS COM automation and editor process termination are blocked to protect open documents; use read_docx/read_file on saved files or copies. ",
-                "Prefer dedicated tools when they fit: read_file for known-path reads, glob_search for file discovery, grep_search for content search, and write_file/append_file/edit_file/multi_edit for file changes. ",
-                "Do not use shell redirection, heredocs, sed/awk in-place edits, or ad hoc scripts to modify files unless a justified bulk mechanical rewrite is safer than edit_file. ",
+                "Edit files with the file tools rather than shell redirection, heredocs or sed/awk in-place edits, unless a bulk mechanical rewrite is safer. ",
                 "When a command does change workspace files, the result lists them under `changes`, and each entry carries the `revision` the file now has: pass that value as expected_revision for your next file-tool edit of that path instead of re-reading or inventing one. ",
                 "Foreground commands default to a 120000 ms timeout; pass a larger timeout for legitimately long work. ",
-                "Use run_in_background for long-running services and watchers (dev servers, file watchers) instead of a shell `&`: it returns immediately with a pid, keeps the process visible and stoppable in the project summary, and captures its stdout/stderr to the log file reported in persistedOutputPath, which you can read with read_file to confirm the service came up. An identical running service in the same project and on the same port is reused automatically. ",
-                "Run independent read-only investigations as separate parallel tool calls instead of chaining them with separators; chain commands only when they genuinely depend on each other."
+                "Use run_in_background for long-running services and watchers instead of a shell `&`: it returns a pid, keeps the process stoppable in the project summary, and writes stdout/stderr to persistedOutputPath. An identical running service on the same port is reused. ",
+                "Chain commands only when they depend on each other."
             ),
             input_schema: json!({
                 "type": "object",
@@ -526,12 +524,9 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "write_file",
             description: concat!(
-                "Write a complete text file in the workspace. Use write_file for new files, full replacements, or generated content with little continuity from an existing file; read the target first before overwriting an existing path. ",
-                "For incremental edits to existing files, prefer edit_file; do not use write_file, append_file, shell redirection, heredocs, or scripts for small localized changes. ",
-                "Preserve a user-specified destination and update an existing artifact in place. Put project-owned source, tests, configuration, documentation, and other build inputs in the visible project tree at their conventional path. For a new standalone paper, report, slide deck, poster, export, or similar user-facing deliverable, use a destination explicitly supplied by the user; if neither that nor a clear visible project convention exists, ask where to export it before writing. Never default a user-facing deliverable to .somniq/. ",
-                ".somniq/ is reserved for application-owned indexes, library attachments, execution records, caches, and temporary intermediates. Only the work-task runtime may use .somniq/task-output/ as temporary deliverable staging; ordinary chat and other workflows must not use it. ",
-                "When the user asks to modify an existing/current artifact, reuse the existing path and update it in place; do not create sibling version files such as _v2, _new, _final, or timestamped copies unless explicitly requested. ",
-                "Pass expected_revision=`absent` for a new path, or the exact revision returned by read_file for an existing path. A mismatch rejects the write without changing the file. Complete valid payloads are accepted up to the byte safety limit; there is no estimated-token rejection. If the complete content cannot fit in one model tool call, use begin_large_write → append_write_chunk → commit_large_write so the destination remains unchanged until one atomic commit."
+                "Write a complete text file in the workspace: a new file, a full replacement, or generated content. Read an existing target first; for localized changes use edit_file. ",
+                "Update an existing artifact in place (no _v2/_new/_final or timestamped siblings unless asked) and keep project source, tests, configuration and docs in the visible project tree. For a new user-facing deliverable with no destination given and no clear project convention, ask where to export it. Never default a user-facing deliverable to .somniq/ (application state). Only the work-task runtime may stage output in .somniq/task-output/. ",
+                "Pass expected_revision=`absent` for a new path, or the exact revision returned by read_file; a mismatch rejects the write. Complete valid payloads are accepted up to the byte safety limit; if the content cannot fit in one tool call, use begin_large_write → append_write_chunk → commit_large_write."
             ),
             input_schema: json!({
                 "type": "object",
@@ -577,8 +572,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
             description: concat!(
                 "Append a modest text suffix to a workspace file without returning the full file; do not use it to assemble a long generated artifact at its final path. Use the staged large-write transaction for that. ",
                 "The target must already exist: appending to a missing path fails rather than creating it, so a mistyped path surfaces immediately instead of quietly producing a second file that later chunks keep filling. Set create_if_missing=true only when the file may legitimately not exist yet. ",
-                "For existing/current artifacts, append only to the identified existing path and do not create a new versioned sibling unless explicitly requested. ",
-                "Keep project-owned files in the visible project tree. Never create a new user-facing paper, report, deck, poster, export, or other standalone deliverable under .somniq/; preserve an explicit destination, or ask where to export it when no clear visible project convention exists. .somniq/ is only for application-owned data and temporary runtime state. ",
+                "Keep project-owned files in the visible project tree. Never put a user-facing deliverable under .somniq/, which holds application state. ",
                 "Pass the exact read_file revision, or `absent` only with create_if_missing=true. The read/check/append sequence is serialized and the completed result is atomically replaced."
             ),
             input_schema: json!({
@@ -649,20 +643,20 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "edit_file",
             description: concat!(
-                "Replace text directly in a workspace file. Use edit_file for small and medium edits to existing/current artifacts instead of write_file, append_file, new version files, shell redirection, sed/awk in-place edits, or generated helper scripts. ",
-                "Read the target file first and take old_string from the current file contents, not stale memory; old_string should be unique — if it matches multiple locations the call fails unless replace_all is set. ",
+                "Replace text directly in a workspace file; use it for small and medium edits to existing artifacts. ",
+                "Take old_string from the current file contents; it must be unique unless replace_all is set. ",
                 "CRLF/LF line-ending differences are matched automatically and the file's existing endings are preserved on write. ",
                 "For two or more known replacements in the same file, prefer one multi_edit call; keep edit_file for a single replacement or when the next edit genuinely depends on inspecting a result. ",
-                "Never issue two mutations of the same path in one response: the first one to land invalidates the revision the second is carrying, so the second is rejected as stale no matter how the edits are ordered. Same-file edits must go in one multi_edit, or in separate sequential responses. ",
-                "Prefer the shortest stable unique span; avoid copying an entire long table or section when a smaller anchor is sufficient, and never submit text containing the Unicode replacement character `�`. ",
-                "Pass the revision returned by the source read. The entire read/check/edit/write sequence is locked and a stale revision is rejected. By default the result contains only success/change metadata and a numeric diff summary, never the full file or diff text. Set include_content=true only when the complete updated file is genuinely needed in the tool result."
+                "Two mutations of the same path in one response conflict (the second carries a stale revision), so put same-file edits in one multi_edit. ",
+                "Prefer the shortest stable unique span over copying a whole table or section. ",
+                "Pass the revision returned by the source read; a stale revision is rejected. The result carries change metadata and a numeric diff summary; set include_content=true only when the complete updated file is needed."
             ),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
-                    "old_string": { "type": "string", "description": "Exact current text to replace. Use the shortest stable unique span and do not include the Unicode replacement character `�`." },
-                    "new_string": { "type": "string", "description": "Replacement text. Do not include the Unicode replacement character `�` unless it already exists in the matched source and is intentionally being preserved." },
+                    "old_string": { "type": "string", "description": "Exact current text to replace, without the Unicode replacement character `�`." },
+                    "new_string": { "type": "string", "description": "Replacement text." },
                     "replace_all": { "type": "boolean" },
                     "include_content": { "type": "boolean", "description": "Opt in to returning the complete updated file content. Defaults to false." },
                     "expected_revision": { "type": "string", "description": concat!("Exact current sha256 revision of the file. ", expected_revision_source_doc!()) }
@@ -678,8 +672,8 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                 "Apply 1-64 ordered old_string/new_string replacements to one existing workspace file in a single tool call. ",
                 "Use this when two or more edits to the same file are already known. Each edit sees the result of the previous edit, all edits are validated in memory before the file is written, and a validation failure leaves the file unchanged. ",
                 "old_string must be unique unless replace_all is true. The batch is written once and recorded as one auditable change. ",
-                "Use short stable unique spans rather than one whole long table/section replacement; split independent rows or paragraphs into separate edits. Never submit old_string or new_string containing the Unicode replacement character `�` because it normally signals lossy decoding. ",
-                "Parameter errors are aggregated across the entire batch (including every damaged U+FFFD field), while ordered source-match errors stop safely with applied=0. Pass the exact revision returned by read_file. The result includes a bounded diff and five-line context windows; do not re-read only to confirm the literal replacements."
+                "Use short stable unique spans; split independent rows or paragraphs into separate edits. Text containing the Unicode replacement character `�` (a sign of lossy decoding) is rejected. ",
+                "Pass the exact revision returned by read_file. The result includes a bounded diff with context, so there is no need to re-read to confirm the replacements."
             ),
             input_schema: json!({
                 "type": "object",
@@ -693,8 +687,8 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "old_string": { "type": "string", "description": "Exact current text to replace. Use the shortest stable unique span and do not include the Unicode replacement character `�`." },
-                                "new_string": { "type": "string", "description": "Replacement text. Do not include the Unicode replacement character `�` unless it already exists in the matched source and is intentionally being preserved." },
+                                "old_string": { "type": "string", "description": "Exact current text to replace." },
+                                "new_string": { "type": "string", "description": "Replacement text." },
                                 "replace_all": { "type": "boolean" }
                             },
                             "required": ["old_string", "new_string"],
@@ -901,7 +895,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "WebSearch",
-            description: "Run one bounded, auditable general-web search. Desktop auto/all uses DeepSeek through New API with the signed-in SomniQ model API token. Each successful request with results costs 1 credit, using monthly allowance first; Go, Plus, Pro and 千研 are supported. One DeepSeek batch sends one query and one POST, without automatic paid query expansion or retries. Repeating an unchanged request can reuse a short-lived account-scoped cache. DeepSeek returns a ranked result window without pagination or an exhaustive total: never claim complete web coverage, and reformulate explicitly when more evidence is needed. Choose maxResults from 1 to 50 for this batch; this is not a total search cap. Review retrievalControl for relevance, authority, recency, diversity and corroboration. For academic paper discovery or identification, call LiteratureSearch before WebSearch unless the user explicitly requests web/search-engine/site search; use WebSearch for missing scholarly coverage or official/full-text entry points. Explicit legacy providers and headless auto retain their query variants, pagination and fallback; zhihu is a Chinese community supplement whose results require separate corroboration for primary or academic claims. Account access, rate-limit and quota errors are reported directly.",
+            description: "Run one bounded, auditable general-web search (Desktop auto/all: account-billed DeepSeek, one query per call; see `providers`). It returns a ranked result window without pagination or an exhaustive total, so reformulate explicitly when more evidence is needed. Choose maxResults from 1 to 50 for this batch; this is not a total search cap. Review retrievalControl for relevance, authority, recency, diversity and corroboration. For academic paper discovery or identification, call LiteratureSearch before WebSearch unless the user explicitly requests web/search-engine/site search; use WebSearch for missing scholarly coverage or official/full-text entry points. Explicit legacy providers and headless auto retain their query variants, pagination and fallback; zhihu is a Chinese community supplement whose results require separate corroboration for primary or academic claims. Account access, rate-limit and quota errors are reported directly.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -955,7 +949,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "RetrievalPlan",
-            description: "Lock the candidate-identification clue plan exactly once before external retrieval. Extract 4-6 concise, independently testable clues from the user's question; mark which clues are required. After this, run a broad first-pass metadata search across materially different query formulations and all allowed sources. Do not screen candidates or fetch individual papers until RetrievalCorpusSeal freezes that first-pass candidate set. Do not name a dataset, corpus, author, or paper that the user did not name: keep such entities as search hypotheses. This is ephemeral Executor state, not a search and not an independent review.",
+            description: "Lock the candidate-identification clue plan exactly once before external retrieval. Extract 4-6 concise, independently testable clues from the user's question; mark which clues are required. After this, run a broad first-pass metadata search across materially different query formulations and all allowed sources. Screening and per-paper fetches open after RetrievalCorpusSeal freezes that candidate set. Keep a dataset, corpus, author or paper the user did not name as a search hypothesis, not a clue. This is Executor state, not a search.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -985,7 +979,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "RetrievalCorpusSeal",
-            description: "Finish the broad first-pass discovery stage and freeze its candidate set before target-based screening. Call this only after running the planned, materially different metadata queries across every allowed source that is reasonably available. The runtime requires at least two discovery attempts. After sealing, LiteratureSearch, WebSearch, and network-capable shell/code searches are blocked; WebFetch/PDF verification is limited to candidates already in the frozen set. Do not reopen discovery merely because screening is inconclusive: report uncertainty from the frozen set instead.",
+            description: "Finish the broad first-pass discovery stage and freeze its candidate set before target-based screening. Call it after the planned, materially different metadata queries across the available sources (at least two discovery attempts). After sealing, discovery searches are closed and verification is limited to the frozen set; report inconclusive screening as uncertainty rather than reopening discovery.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1003,7 +997,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "RetrievalEvidence",
-            description: "Record the Executor's auditable judgment for one frozen candidate/stable-clue cell after RetrievalCorpusSeal. Every decisive judgment must include a short verbatim quote that the runtime can locate inside the cited candidate-bound WebFetch/snapshot window. Use supports only when that quote explicitly supports the clue; semantic resemblance, topic overlap, or a plausible explanation must be recorded as inconclusive. Ranking only prioritizes which candidates to verify. This is Executor state, not independent review.",
+            description: "Record the Executor's auditable judgment for one frozen candidate/stable-clue cell after RetrievalCorpusSeal. Every decisive judgment must include a short verbatim quote that the runtime can locate inside the cited candidate-bound WebFetch/snapshot window. supports needs a quote that states the clue explicitly; resemblance or topic overlap is inconclusive. This is Executor state, not independent review.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1415,7 +1409,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "NotebookSweep",
-            description: "Run a parameter sweep of a notebook locally: expand seeds × the cartesian product of params (each name→array of values) into one run per grid point, execute each sequentially with the values injected, and record every run in experiments/runs.json (executed notebooks land under experiments/runs/<id>/). Source notebooks should live under notebooks/. Use for multi-seed / small grids on the local kernel; for heavy grids prefer handing off to the GPU via /experiment-queue. seeds is injected as `seed`; provide either seeds, params, or both.",
+            description: "Run a parameter sweep of a notebook locally: expand seeds × the cartesian product of params (each name→array of values) into one run per grid point, execute each sequentially with the values injected, and record every run in experiments/runs.json (executed notebooks land under experiments/runs/<id>/). Source notebooks should live under notebooks/. Use for multi-seed / small grids on the local kernel; for heavy grids hand off to a GPU server with /run-experiment (its Batches section). seeds is injected as `seed`; provide either seeds, params, or both.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1592,8 +1586,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
             name: "REPL",
             description: concat!(
                 "Execute code in a REPL-like subprocess for computation, data wrangling, and text/byte-level analysis (counting characters, inspecting encodings, transforming structured data). ",
-                "Word/WPS COM automation and editor process termination are blocked; parse saved files or copies instead. ",
-                "Do not use this as a workaround for running external build tools, compilers, or CLI programs — use bash/PowerShell for that, and use LaTeXCompile specifically to compile a LaTeX `.tex` file to PDF instead of shelling out to pdflatex/latexmk here. ",
+                "Run external build tools and CLI programs with bash/PowerShell, and compile LaTeX with LaTeXCompile. ",
                 "stdout/stderr are decoded as UTF-8 with a GB18030/GBK fallback for Windows console output; still prefer ASCII-safe prints when the exact byte layout matters."
             ),
             input_schema: json!({
@@ -1611,13 +1604,11 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "PowerShell",
             description: concat!(
-                "Execute a PowerShell command using pwsh or Windows PowerShell, never cmd.exe. Preferred shell tool on Windows. Use PowerShell syntax, not CMD or Bash syntax; avoid &&/|| for Windows PowerShell compatibility and check exit codes explicitly for dependent commands. ",
-                "Word/WPS COM automation and editor process termination are blocked to protect open documents; use read_docx/read_file on saved files or copies. ",
-                "Prefer dedicated tools when they fit: read_file for known-path reads, glob_search for file discovery, grep_search for content search, and write_file/append_file/edit_file/multi_edit for file changes. ",
-                "Do not use shell redirection, here-strings, ad hoc scripts, or Set-Content/Add-Content for file edits unless a justified bulk mechanical rewrite is safer than edit_file. ",
+                "Execute a PowerShell command using pwsh or Windows PowerShell, never cmd.exe. Preferred shell tool on Windows. Use PowerShell syntax; avoid &&/|| for Windows PowerShell compatibility and check exit codes explicitly for dependent commands. ",
+                "Edit files with the file tools rather than redirection, here-strings or Set-Content/Add-Content, unless a bulk mechanical rewrite is safer. ",
                 "Foreground commands default to a 120000 ms timeout; pass a larger timeout for legitimately long work. ",
-                "Use run_in_background for long-running services and watchers (dev servers, file watchers) instead of a shell `&`: it returns immediately with a pid, keeps the process visible and stoppable in the project summary, and captures its stdout/stderr to the log file reported in persistedOutputPath, which you can read with read_file to confirm the service came up. An identical running service in the same project and on the same port is reused automatically. ",
-                "Run independent read-only investigations as separate parallel tool calls instead of chaining them with separators; chain commands only when they genuinely depend on each other."
+                "Use run_in_background for long-running services and watchers instead of a shell `&`: it returns a pid, keeps the process stoppable in the project summary, and writes stdout/stderr to persistedOutputPath. An identical running service on the same port is reused. ",
+                "Chain commands only when they depend on each other."
             ),
             input_schema: json!({
                 "type": "object",

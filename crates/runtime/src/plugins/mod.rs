@@ -21,6 +21,7 @@ mod builtin;
 mod capabilities;
 mod collect;
 mod dsh;
+mod events;
 mod global;
 mod lifecycle;
 mod reviewer;
@@ -34,6 +35,7 @@ pub use authoring::*;
 pub use builtin::*;
 pub use capabilities::*;
 pub use collect::*;
+pub use events::*;
 pub use global::*;
 pub use lifecycle::*;
 pub use reviewer::*;
@@ -1330,6 +1332,9 @@ fn mcp_entries(store: &PluginStore, package: &PluginPreview) -> Vec<McpEntry> {
             let mut env = server.env.clone();
             env.insert(crate::PLUGIN_ROOT_ENV.into(), snapshot.to_string_lossy().into_owned());
             env.insert(crate::PLUGIN_DATA_ENV.into(), data.to_string_lossy().into_owned());
+            if package.capabilities.ui_panels.iter().any(|panel| panel.chat.events) {
+                env.insert(crate::PLUGIN_EVENTS_ENV.into(), data.join(PLUGIN_EVENT_OUTBOX).to_string_lossy().into_owned());
+            }
             // What it declared, for the launcher to apply (and nothing more:
             // a server without a declaration does not get this far).
             if let Some(capability) = &server.capability {

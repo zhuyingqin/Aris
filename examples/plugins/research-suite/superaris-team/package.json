@@ -1,0 +1,28 @@
+{
+  "name": "@somniq/superaris-team",
+  "version": "0.1.0",
+  "description": "SuperARIS for SomniQ: this conversation is the main agent of a persistent research team (main, engineer, Research & Writing). Register delegated work before dispatching it, receive reports and result-file changes as plugin updates, check the evidence, then close the wait and record decisions in project notes. A team board shows roles, waits, reports and the conversation's plan. Standard-library Python MCP server; it reads and writes only the project's .aris/team/ ledger and notes files you name.",
+  "license": "MIT",
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "somniq": {
+    "manifestVersion": 1,
+    "ui": "./ui.json",
+    "capabilities": {
+      "schemaVersion": 1,
+      "mcp": {
+        "superaris-team": {
+          "network": {
+            "access": "none"
+          },
+          "workspace": "write",
+          "env": []
+        }
+      }
+    }
+  }
+}

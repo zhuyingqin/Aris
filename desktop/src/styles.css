@@ -169,6 +169,11 @@ textarea {
   padding: 5px 8px;
 }
 
+:where(button, input, select, textarea, a, summary, [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* ── App shell ── */
 .app {
   display: grid;
@@ -13547,22 +13552,48 @@ button.chat-project-toggle:hover {
 
 /* error toast */
 .toast {
-  position: absolute;
+  position: fixed;
   right: 16px;
-  top: 16px;
-  max-width: 420px;
-  background: #3a1718;
-  border: 1px solid var(--red);
-  color: #ffd7d4;
-  border-radius: 8px;
+  top: calc(var(--app-titlebar-height, 36px) + var(--app-header-height, 44px) + 12px);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: min(440px, calc(100vw - 32px));
+  background: color-mix(in srgb, var(--red) 16%, var(--bg-1));
+  border: 1px solid color-mix(in srgb, var(--red) 55%, var(--border));
+  color: var(--text);
+  border-radius: 10px;
   padding: 10px 12px;
-  font-size: 12px;
-  z-index: 50;
+  font-size: 12.5px;
+  line-height: 1.5;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  z-index: 15000;
+}
+
+:root[data-theme="light"] .toast {
+  background: color-mix(in srgb, var(--red) 9%, var(--bg-1));
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+}
+
+.toast-message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .toast button {
-  margin-left: 8px;
-  padding: 2px 8px;
+  flex: 0 0 auto;
+  margin-left: 4px;
+  padding: 3px 10px;
+  font-size: 12px;
+  border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+  background: color-mix(in srgb, var(--bg-2) 85%, transparent);
+  color: var(--text);
+}
+
+.toast button:hover {
+  border-color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, var(--bg-2));
 }
 
 .onboarding-backdrop {
@@ -16222,6 +16253,15 @@ button.chat-project-toggle:hover {
   color: var(--text);
 }
 
+.file-path-menu button.danger {
+  color: var(--danger, #e05);
+}
+
+.file-path-menu button.danger:hover {
+  background: color-mix(in srgb, var(--danger, #e05) 14%, transparent);
+  color: var(--danger, #e05);
+}
+
 .file-path-menu-divider {
   margin: 3px 4px;
   border-top: 1px solid var(--border);
@@ -16260,6 +16300,31 @@ button.chat-project-toggle:hover {
   border: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
   border-radius: 9px;
   box-shadow: 0 16px 38px rgba(0, 0, 0, 0.35);
+}
+
+/* Invisible hover bridge so moving the pointer across the 4px gap never closes the submenu. */
+.file-path-menu-sub::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  left: -8px;
+  width: 8px;
+}
+
+.file-path-menu-sub.align-left {
+  left: auto;
+  right: calc(100% + 4px);
+}
+
+.file-path-menu-sub.align-left::before {
+  left: auto;
+  right: -8px;
+}
+
+.file-path-menu-sub.align-up {
+  top: auto;
+  bottom: 0;
 }
 
 :root[data-theme="light"] .chat-session-menu,
@@ -16686,13 +16751,45 @@ body.somniq-resizing-col {
   margin-inline: auto;
 }
 
-.side-task-panel .chat-starters {
-  max-width: 420px;
+/* One full-width row per starter: half-width cards at panel widths wrapped
+   each hint onto three lines and left the third card alone on its row. */
+.side-task-panel .side-task-chat .chat-starters {
+  width: min(100%, 520px);
+  max-width: none;
   margin-inline: auto;
+  grid-template-columns: 1fr;
+  gap: 8px;
 }
 
-.side-task-panel .chat-starter {
-  padding: 8px 10px;
+.side-task-panel .side-task-chat .chat-starter {
+  grid-template-columns: 32px minmax(0, 1fr) 14px;
+  gap: 10px;
+  min-height: 54px;
+  padding: 9px 12px;
+  border-radius: 11px;
+}
+
+.side-task-panel .side-task-chat .chat-starter-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+}
+
+.side-task-panel .side-task-chat .chat-starter-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A fixed permission (side tasks are read-only) is a label, not a menu. */
+.chat-pill.chat-perm-static {
+  gap: 4px;
+  cursor: default;
+}
+
+.chat-pill.chat-perm-static:hover {
+  background: var(--chat-pill-bg);
+  color: var(--text-dim);
 }
 
 /* ── Image node workflow ─────────────────────────────────────────────────── */
@@ -18190,6 +18287,16 @@ body.somniq-resizing-col {
 
   .side-panel-resizer {
     display: none;
+  }
+}
+
+/* From 1025px to 1120px the conversation sidebar is an overlay rather than a
+   grid column, so the open side panel needs two columns here as well. The
+   wide three-column rule put the conversation into the sidebar's 218px
+   column and left the last column empty. */
+@media (min-width: 1025px) and (max-width: 1120px) {
+  .chat-root.side-task-open {
+    grid-template-columns: minmax(320px, 1fr) var(--side-panel-w, minmax(360px, 1fr));
   }
 }
 

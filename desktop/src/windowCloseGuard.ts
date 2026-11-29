@@ -70,9 +70,15 @@ export function desktopCloseConfirmationMessage(
   return "Discard the unsaved LaTeX changes and close SomniQ Studio?";
 }
 
-export function shouldPreventDesktopClose(
+export function hasDesktopCloseHazards(
   { hasUnsavedChanges, runningConversationCount, runningFigureCount = 0 }: DesktopCloseHazards,
+): boolean {
+  return hasUnsavedChanges || runningConversationCount > 0 || runningFigureCount > 0;
+}
+
+export function shouldPreventDesktopClose(
+  hazards: DesktopCloseHazards,
   confirmClose: () => boolean,
 ): boolean {
-  return (hasUnsavedChanges || runningConversationCount > 0 || runningFigureCount > 0) && !confirmClose();
+  return hasDesktopCloseHazards(hazards) && !confirmClose();
 }

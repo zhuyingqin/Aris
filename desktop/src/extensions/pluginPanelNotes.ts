@@ -1,6 +1,6 @@
 // What each UI panel of a package can do, as the approval cards tell the user:
 // the Chat card and the Plugins page say the same thing in the same words.
-import type { UiPanelTool, UiText } from "../api/plugins";
+import type { UiPanelChat, UiPanelTool, UiText } from "../api/plugins";
 import { tr } from "../language";
 import type { Language } from "../store";
 import { uiText } from "./useChatPluginPanels";
@@ -11,27 +11,22 @@ export interface PanelCapability {
   page?: boolean | string;
   web?: string | null;
   proposeTasks?: boolean;
+  chat?: UiPanelChat;
   tools?: UiPanelTool[];
 }
 
-/** Each panel's title with what it runs, embeds or may ask for. A page runs
- *  sandboxed without a network of its own, but frames in one window can always
- *  message each other: when the package also embeds a site, its page can hand
- *  panel data to that site, so the card names the address. */
+/** Each panel's title with what it runs, embeds or may ask for. A page may
+ *  use the network like any web page: the card says it can send what it sees
+ *  (its panel's data, its tools' output) elsewhere, and that code it loads
+ *  from the network is not part of what the user reviews. */
 export function panelCapabilityNotes(panels: PanelCapability[], language: Language): string[] {
-  const sites = [...new Set(panels.flatMap((panel) => panel.web ? [panel.web] : []))];
   return panels.map((panel) => {
     let note = uiText(panel.title, language);
     if (panel.page) {
-      note += sites.length
-        ? tr(language,
-          `（自绘页面：运行插件自带的页面代码，在沙箱内，不能直接联网；但它能把面板数据交给本插件嵌入的网页 ${sites.join("、")}）`,
-          ` (own page: runs the package's page code, sandboxed, no direct network access; but it can hand panel data to the web page this package embeds: ${sites.join(", ")})`,
-          ` (página propia: ejecuta el código de página del paquete, en un sandbox y sin acceso directo a la red; pero puede pasar los datos del panel a la página web que incrusta este paquete: ${sites.join(", ")})`)
-        : tr(language,
-          "（自绘页面：运行插件自带的页面代码，在沙箱内，不能直接联网）",
-          " (own page: runs the package's page code, sandboxed, no direct network access)",
-          " (página propia: ejecuta el código de página del paquete, en un sandbox y sin acceso directo a la red)");
+      note += tr(language,
+        "（自绘页面：运行插件自带的页面代码，可以联网，能把本面板的数据和本插件工具的输出发到外部；它从网上加载的代码不在本次审阅范围内）",
+        " (own page: runs the package's page code; it can use the network and send this panel's data and the package's tool output elsewhere; code it loads from the network is not part of this review)",
+        " (página propia: ejecuta el código de página del paquete; puede usar la red y enviar a otro lugar los datos de este panel y la salida de las herramientas del paquete; el código que cargue de la red no forma parte de esta revisión)");
     }
     if (panel.web) {
       note += tr(language, `（嵌入网页：${panel.web}）`, ` (embeds the web page ${panel.web})`, ` (incrusta la página web ${panel.web})`);
@@ -41,6 +36,26 @@ export function panelCapabilityNotes(panels: PanelCapability[], language: Langua
         "（可提议后台任务，每次都需你确认）",
         " (may propose background tasks; you confirm each one)",
         " (puede proponer tareas en segundo plano; confirmas cada una)");
+    }
+    // What the page may do with the conversation: each switch, in words.
+    const chat = panel.chat ?? {};
+    if (chat.ask) {
+      note += tr(language,
+        "（点击后可向当前对话发消息并读取回复）",
+        " (after your click, may send a message to the current conversation and read the reply)",
+        " (tras tu clic, puede enviar un mensaje a la conversación actual y leer la respuesta)");
+    }
+    if (chat.session) {
+      note += tr(language,
+        "（可读取当前对话的任务计划和最后一条回复）",
+        " (may read the current conversation's task plan and last reply)",
+        " (puede leer el plan de tareas y la última respuesta de la conversación actual)");
+    }
+    if (chat.events) {
+      note += tr(language,
+        "（可推送插件更新，你会看到，下一轮对话会把它作为数据读入）",
+        " (may post plugin updates, which you see and the next turn reads as data)",
+        " (puede publicar actualizaciones del plugin, que ves y el siguiente turno lee como datos)");
     }
     const tools = panel.tools ?? [];
     if (tools.length) {

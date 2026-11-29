@@ -168,14 +168,6 @@ pub struct ResearchMemoryStats {
     pub dead_letter_count: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-pub struct ResearchMemoryLegacyPurge {
-    pub atoms: u64,
-    pub cards: u64,
-    pub profiles: u64,
-    pub outbox: u64,
-}
-
 /// Delivery state for a final assistant response that has a durable Session
 /// index. Settings uses this to compare the authoritative Session projection
 /// with the derived-memory outbox without treating a pending retry as absent.
@@ -281,42 +273,6 @@ impl ResearchMemoryStore {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    /// Permanently removes the retired v1 derived projection while preserving
-    /// Session JSONL and the separate v2 store. The v1 outbox is derived input,
-    /// not R0 authority, so it is removed as well to prevent an old worker or
-    /// future compatibility path from recreating the deleted noise.
-    pub fn purge_legacy_derived(&self) -> Result<ResearchMemoryLegacyPurge, String> {
-        let mut connection = self.open()?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| error.to_string())?;
-        let summary = ResearchMemoryLegacyPurge {
-            atoms: row_count(&transaction, "research_memory_atoms")?,
-            cards: row_count(&transaction, "research_memory_cards")?,
-            profiles: row_count(&transaction, "research_memory_profiles")?,
-            outbox: row_count(&transaction, "research_memory_outbox")?,
-        };
-        transaction
-            .execute_batch(
-                "DELETE FROM research_memory_atoms_fts;
-                 DELETE FROM research_memory_cards_fts;
-                 DELETE FROM research_memory_sources;
-                 DELETE FROM research_memory_relations;
-                 DELETE FROM research_memory_atom_terms;
-                 DELETE FROM research_memory_atoms;
-                 DELETE FROM research_memory_cards;
-                 DELETE FROM research_memory_profiles;
-                 DELETE FROM research_memory_outbox;
-                 DELETE FROM research_memory_legacy_marks;
-                 INSERT INTO research_memory_metadata(key, value)
-                   VALUES ('derived_projection_status', 'purged_v2_active')
-                   ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
-            )
-            .map_err(|error| error.to_string())?;
-        transaction.commit().map_err(|error| error.to_string())?;
-        Ok(summary)
     }
 
     pub fn enqueue_capture(&self, capture: &ResearchMemoryCapture) -> Result<bool, String> {
@@ -1035,13 +991,6 @@ fn research_memory_session_sql(column: &str) -> String {
         .map(|prefix| format!("{column} NOT LIKE '{}%'", prefix.replace('\'', "''")))
         .collect::<Vec<_>>()
         .join(" AND ")
-}
-
-fn row_count(transaction: &Transaction<'_>, table: &str) -> Result<u64, String> {
-    let sql = format!("SELECT COUNT(*) FROM {table}");
-    transaction
-        .query_row(&sql, [], |row| row.get::<_, u64>(0))
-        .map_err(|error| error.to_string())
 }
 
 fn ensure_schema(connection: &Connection) -> Result<(), String> {

@@ -3937,9 +3937,24 @@ describe("Typeset start page", () => {
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "Copy path",
       "Duplicate",
+      "Open with system app",
       "Show in folder",
       "Rename",
       "Delete",
+    ]);
+
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Open with system app" }));
+    expect(mocks.fileOpen).toHaveBeenCalledWith("sections/notes.md");
+
+    const rootButton = tree!.querySelector<HTMLButtonElement>(".typeset-tree-root");
+    expect(rootButton).toBeTruthy();
+    fireEvent.contextMenu(rootButton!);
+    const rootMenu = await screen.findByRole("menu", { name: "File actions" });
+    expect(within(rootMenu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "New file",
+      "New folder",
+      "Import from disk…",
+      "Show in folder",
     ]);
   });
 

@@ -2221,6 +2221,36 @@ impl ApiClient for OpenAIRuntimeClient {
         self.active_tool_names = tool_names.cloned();
     }
 
+    fn clone_for_parallel(&self) -> Option<Box<dyn ApiClient + Send>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let observer: Box<dyn StreamObserver> = match self.observer.cancel_probe() {
+            Some(probe) => Box::new(crate::CancelProbeObserver(probe)),
+            None => Box::new(crate::NoopStreamObserver),
+        };
+        Some(Box::new(Self {
+            runtime,
+            http: self.http.clone(),
+            api_key: self.api_key.clone(),
+            base_url: self.base_url.clone(),
+            session_id: self.session_id.clone(),
+            model: self.model.clone(),
+            enable_tools: self.enable_tools,
+            tool_specs: self.tool_specs.clone(),
+            active_tool_names: self.active_tool_names.clone(),
+            observer,
+            trace_sink: self.trace_sink.clone(),
+            transport: self.transport,
+            wait_policy: self.wait_policy,
+            single_request: self.single_request,
+            max_output_tokens: self.max_output_tokens,
+            send_routing_session_header: self.send_routing_session_header,
+            reasoning_level: self.reasoning_level.clone(),
+        }))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
         let active_tool_specs =

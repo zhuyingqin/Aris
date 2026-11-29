@@ -11,14 +11,19 @@ import type { Language } from "../store";
 import { tr } from "../language";
 import ChatPluginPanel from "./ChatPluginPanel";
 import PluginEditButton from "./PluginEditButton";
-import PluginPageFrame from "./PluginPageFrame";
+import PluginPageFrame, { type PluginPageReport } from "./PluginPageFrame";
 import PluginWebFrame, { PluginWebControls, useWebPanelReload } from "./PluginWebFrame";
 import PluginPanelIcon from "./PluginPanelIcon";
+import { SvgIcon } from "../SvgIcon";
 import { uiText, type PluginPageAction } from "./useChatPluginPanels";
 import "./PluginPage.css";
 
-/** The share of the page the panel's own page or widgets take beside a site. */
+/** The share of the page the panel's own page or widgets take beside a site,
+ *  until the user moves the divider; above a site, the page's own height
+ *  (between SPLIT_CONTENT_MIN px and SPLIT_CONTENT_MAX %) comes first. */
 const SPLIT_DEFAULT = 40;
+const SPLIT_CONTENT_MIN = 48;
+const SPLIT_CONTENT_MAX = 60;
 const SPLIT_MIN = 15;
 const SPLIT_MAX = 85;
 const SPLIT_STEP = 5;
@@ -31,12 +36,25 @@ function clampSplit(value: number) {
   return Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, Math.round(value)));
 }
 
-function storedSplit(panel: ActiveUiPanel) {
+/** The divider the user left, or null when they never moved it. */
+function storedSplit(panel: ActiveUiPanel): number | null {
   try {
     const stored = Number(window.localStorage?.getItem(splitKey(panel)));
-    return Number.isFinite(stored) && stored > 0 ? clampSplit(stored) : SPLIT_DEFAULT;
+    return Number.isFinite(stored) && stored > 0 ? clampSplit(stored) : null;
   } catch {
-    return SPLIT_DEFAULT;
+    return null;
+  }
+}
+
+function collapseKey(panel: ActiveUiPanel) {
+  return `somniq-plugin-split-collapsed:${panel.pluginName}:${panel.id}`;
+}
+
+function storedCollapsed(panel: ActiveUiPanel) {
+  try {
+    return window.localStorage?.getItem(collapseKey(panel)) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -45,16 +63,20 @@ function sharesPageWithWeb(panel: ActiveUiPanel) {
   return Boolean(panel.web) && (Boolean(panel.page) || panel.widgets.length > 0);
 }
 
-export default function PluginPage({ panel, store, projectPath, language, onAction }: {
+/** A draft drawn for a preview (nothing saved, nothing run), and what its page ran into. */
+export interface PluginPagePreview { draft: { source: string; digest: string }; onReport?: (report: PluginPageReport) => void }
+
+export default function PluginPage({ panel, store, projectPath, language, onAction, preview }: {
   panel: ActiveUiPanel;
   /** The panel named by `dataPanel`, whose widgets the page reads and writes. */
   store?: ActiveUiPanel;
   projectPath: string; language: Language; onAction: (action: PluginPageAction) => void;
+  preview?: PluginPagePreview;
 }) {
   const title = uiText(panel.title, language);
   const web = useWebPanelReload();
   const edit = <PluginEditButton panel={panel} language={language} onPrompt={(text) => onAction({ type: "prompt", text, send: false })} />;
-  if (sharesPageWithWeb(panel)) return <SplitPage key={`${panel.pluginName}:${panel.id}`} panel={panel} store={store} projectPath={projectPath} language={language} onAction={onAction} />;
+  if (sharesPageWithWeb(panel)) return <SplitPage key={`${panel.pluginName}:${panel.id}`} panel={panel} store={store} projectPath={projectPath} language={language} onAction={onAction} preview={preview} />;
   // The host's header stays above a page that draws itself, so the user can
   // always tell which package is on screen, and above an embedded site, so
   // they can always tell which address it is.
@@ -75,7 +97,7 @@ export default function PluginPage({ panel, store, projectPath, language, onActi
       <span className="plugin-page-source" title={panel.pluginName}>{tr(language, "插件页面", "Plugin page", "Página del plugin")} · {panel.pluginName}</span>
       {edit}
     </header>
-    <PluginPageFrame panel={panel} store={store} projectPath={projectPath} language={language} onAction={onAction} />
+    <PluginPageFrame key={`${projectPath}:${panel.pluginName}:${panel.id}:${panel.packageDigest}`} panel={panel} store={store} projectPath={projectPath} language={language} onAction={onAction} draft={preview?.draft} onReport={preview?.onReport} />
   </div>;
   return <div className="plugin-page" aria-label={title}>
     <header className="plugin-page-head">
@@ -103,30 +125,66 @@ function PanelWidgets({ panel, projectPath, language, onAction }: {
 
 /** The panel's page or widgets and its site, in two regions. They stay two
  *  frames: the bridge goes only to the package's page, never to the site. */
-function SplitPage({ panel, store, projectPath, language, onAction }: {
+function SplitPage({ panel, store, projectPath, language, onAction, preview }: {
   panel: ActiveUiPanel; store?: ActiveUiPanel; projectPath: string; language: Language; onAction: (action: PluginPageAction) => void;
+  preview?: PluginPagePreview;
 }) {
   const title = uiText(panel.title, language);
   const web = useWebPanelReload();
   const layout = panel.webLayout === "right" ? "right" : "below";
   const key = splitKey(panel);
-  const [split, setSplit] = useState(() => storedSplit(panel));
+  // The divider the user chose; until then, above a site, the page's own height.
+  const [chosen, setChosen] = useState<number | null>(() => storedSplit(panel));
+  const [asked, setAsked] = useState<number | null>(null);
+  const [collapsed, setCollapsed] = useState(() => storedCollapsed(panel));
   const [dragging, setDragging] = useState(false);
   const body = useRef<HTMLDivElement>(null);
-  const moved = useRef(false);
-
-  useEffect(() => {
-    // Remember only a divider the user moved.
-    if (!moved.current) {
-      moved.current = true;
-      return;
-    }
+  const widgets = useRef<HTMLDivElement>(null);
+  const split = chosen ?? SPLIT_DEFAULT;
+  const setSplit = (next: number | ((current: number) => number)) => {
+    setChosen((current) => {
+      const value = clampSplit(typeof next === "function" ? next(current ?? SPLIT_DEFAULT) : next);
+      try {
+        window.localStorage?.setItem(key, String(value));
+      } catch {
+        // The divider still moves when local storage cannot be written.
+      }
+      return value;
+    });
+  };
+  const resetSplit = () => {
     try {
-      window.localStorage?.setItem(key, String(split));
+      window.localStorage?.removeItem(key);
     } catch {
-      // The divider still moves when local storage cannot be written.
+      // Nothing was stored.
     }
-  }, [key, split]);
+    setChosen(null);
+  };
+  const toggleCollapsed = () => setCollapsed((current) => {
+    try {
+      window.localStorage?.setItem(collapseKey(panel), current ? "0" : "1");
+    } catch {
+      // Folding still works for this visit.
+    }
+    return !current;
+  });
+  // Declared widgets above a site are as tall as their content, like a page that asks.
+  useEffect(() => {
+    const box = widgets.current?.firstElementChild;
+    if (panel.page || layout !== "below" || !box || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setAsked(Math.ceil(box.getBoundingClientRect().height) + 24));
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [panel.page, layout]);
+  const firstRegion = collapsed ? "0px"
+    : chosen === null && layout === "below" && asked !== null ? `clamp(${SPLIT_CONTENT_MIN}px, ${asked}px, ${SPLIT_CONTENT_MAX}%)`
+    : `${split}%`;
+  /** The page asks for its height: it gets it above a site until the user moves the divider. */
+  const onPageResize = (height: number) => {
+    const given = Math.max(SPLIT_CONTENT_MIN, Math.round(height));
+    setAsked(given);
+    return given;
+  };
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const box = body.current?.getBoundingClientRect();
@@ -171,13 +229,18 @@ function SplitPage({ panel, store, projectPath, language, onAction }: {
       <h1>{title}</h1>
       <span className="plugin-page-source" title={panel.pluginName}>{tr(language, "插件页面", "Plugin page", "Página del plugin")} · {panel.pluginName}</span>
       {panel.web && <PluginWebControls url={panel.web} language={language} onReload={web.reload} />}
+      <button type="button" className="plugin-web-button" onClick={toggleCollapsed} aria-pressed={collapsed}
+        title={collapsed ? tr(language, "显示插件区域", "Show the plugin's area", "Mostrar el área del plugin") : tr(language, "收起插件区域，只看网页", "Fold the plugin's area to see only the site", "Plegar el área del plugin y ver solo la web")}>
+        <SvgIcon name={collapsed ? "chevronDown" : "chevronUp"} size={13} />
+        <span>{collapsed ? tr(language, "显示面板", "Show panel", "Mostrar panel") : tr(language, "收起面板", "Fold panel", "Plegar panel")}</span>
+      </button>
       <PluginEditButton panel={panel} language={language} onPrompt={(text) => onAction({ type: "prompt", text, send: false })} />
     </header>
-    <div ref={body} className="plugin-page-split-body" style={{ "--plugin-split": `${split}%` } as CSSProperties}>
-      <section className="plugin-page-split-main" aria-label={title}>
+    <div ref={body} className={`plugin-page-split-body${collapsed ? " is-collapsed" : ""}`} style={{ "--plugin-split": firstRegion } as CSSProperties}>
+      <section className="plugin-page-split-main" aria-label={title} hidden={collapsed}>
         {panel.page
-          ? <PluginPageFrame panel={panel} store={store} projectPath={projectPath} language={language} onAction={onAction} />
-          : <div className="plugin-page-split-widgets"><PanelWidgets panel={widgetsOnly} projectPath={projectPath} language={language} onAction={onAction} /></div>}
+          ? <PluginPageFrame panel={panel} store={store} projectPath={projectPath} language={language} onAction={onAction} region="split" onResize={layout === "below" ? onPageResize : undefined} draft={preview?.draft} onReport={preview?.onReport} />
+          : <div ref={widgets} className="plugin-page-split-widgets"><PanelWidgets panel={widgetsOnly} projectPath={projectPath} language={language} onAction={onAction} /></div>}
       </section>
       <div
         className="plugin-page-split-handle"
@@ -187,10 +250,11 @@ function SplitPage({ panel, store, projectPath, language, onAction }: {
         aria-valuemin={SPLIT_MIN}
         aria-valuemax={SPLIT_MAX}
         aria-valuenow={split}
+        hidden={collapsed}
         aria-label={tr(language, "调整页面与网页的分隔", "Resize the page and the web page", "Ajustar la división entre la página y la web")}
         onPointerDown={startDrag}
         onKeyDown={onKey}
-        onDoubleClick={() => setSplit(SPLIT_DEFAULT)}
+        onDoubleClick={resetSplit}
       />
       <section className="plugin-page-split-web" aria-label={panel.web}>
         <PluginWebFrame panel={panel} language={language} reloadKey={web.reloadKey} />

@@ -6,7 +6,7 @@ import { onWorkTaskChanged, openExternalUrl, workTaskList } from "../api/tauri";
 import PluginPage from "./PluginPage";
 
 vi.mock("../api/plugins", async (original) => ({
-  ...(await original<typeof import("../api/plugins")>()), pluginsUiPage: vi.fn(), pluginsUiStateGet: vi.fn(), pluginsUiStateUpdate: vi.fn(),
+  ...(await original<typeof import("../api/plugins")>()), pluginsUiPage: vi.fn(), pluginsUiStateGet: vi.fn(), pluginsUiStateUpdate: vi.fn(), pluginsWebProbe: vi.fn(),
 }));
 vi.mock("../api/tauri", () => ({ openExternalUrl: vi.fn().mockResolvedValue(undefined), workTaskList: vi.fn().mockResolvedValue([]), onWorkTaskChanged: vi.fn().mockResolvedValue(() => undefined) }));
 vi.mock("../api/transport", async (original) => ({ ...(await original<typeof import("../api/transport")>()), hasNativeBackend: () => true }));
@@ -24,6 +24,7 @@ const page: api.ActiveUiPanel = {
 beforeEach(() => {
   vi.resetAllMocks();
   window.localStorage.clear();
+  vi.mocked(api.pluginsWebProbe).mockResolvedValue(true);
   vi.mocked(api.pluginsUiStateGet).mockResolvedValue({ revision: 1, todoLists: {}, notes: {}, data: { summary: [{ label: "Accuracy", value: "81.2%" }] } });
 });
 afterEach(cleanup);
@@ -43,10 +44,11 @@ describe("PluginPage", () => {
     expect(api.pluginsUiStateUpdate).not.toHaveBeenCalled();
   });
 
-  it("embeds a web panel's address with its own origin, never the app's, and keeps the browser one click away", () => {
+  it("embeds a web panel's address with its own origin, never the app's, and keeps the browser one click away", async () => {
     vi.mocked(openExternalUrl).mockResolvedValue(undefined);
     const web: api.ActiveUiPanel = { pluginName: "@local/tool", packageDigest: "d2", id: "tool", slot: "nav.page", order: 0, scope: "project", title: "Local tool", web: "http://localhost:3007/", widgets: [] };
     const { container } = render(<PluginPage panel={web} projectPath="F:/project" language="en" onAction={vi.fn()} />);
+    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
     const frame = container.querySelector("iframe")!;
     expect(frame.getAttribute("src")).toBe("http://localhost:3007/");
     const sandbox = frame.getAttribute("sandbox")!.split(" ");
@@ -59,6 +61,25 @@ describe("PluginPage", () => {
     expect(openExternalUrl).toHaveBeenCalledWith("http://localhost:3007/");
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
     expect(container.querySelector("iframe")).not.toBe(frame);
+  });
+
+  it("waits for a local site that does not answer and frames it once it does", async () => {
+    vi.mocked(api.pluginsWebProbe).mockResolvedValue(false);
+    const web: api.ActiveUiPanel = { pluginName: "@local/tool", packageDigest: "d2", id: "tool", slot: "nav.page", order: 0, scope: "project", title: "Local tool", web: "http://127.0.0.1:3007/", widgets: [] };
+    const { container } = render(<PluginPage panel={web} projectPath="F:/project" language="en" onAction={vi.fn()} />);
+    expect(await screen.findByText("127.0.0.1:3007 is not answering")).toBeTruthy();
+    // The host's own message, never the browser's "refused to connect" page.
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(api.pluginsWebProbe).toHaveBeenCalledWith("http://127.0.0.1:3007/");
+    vi.mocked(api.pluginsWebProbe).mockResolvedValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toBe("http://127.0.0.1:3007/"));
+    // A public site is framed at once: only this computer's addresses are probed.
+    vi.mocked(api.pluginsWebProbe).mockClear();
+    cleanup();
+    const { container: other } = render(<PluginPage panel={{ ...web, web: "https://example.org/" }} projectPath="F:/project" language="en" onAction={vi.fn()} />);
+    expect(other.querySelector("iframe")?.getAttribute("src")).toBe("https://example.org/");
+    expect(api.pluginsWebProbe).not.toHaveBeenCalled();
   });
   it("shows a console page and the site it controls on one page, as two frames the user can resize", async () => {
     vi.mocked(api.pluginsUiPage).mockResolvedValue({ html: "<h1>Console</h1>", path: "control.html", assets: {}, packageDigest: "d3" });
@@ -74,6 +95,7 @@ describe("PluginPage", () => {
     // One header for both: the package's name and the site's address.
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(screen.getByText("127.0.0.1:3007")).toBeTruthy();
+    await waitFor(() => expect(container.querySelector(".plugin-page-split-web iframe")).toBeTruthy());
     const site = container.querySelector(".plugin-page-split-web iframe")!;
     expect(site.getAttribute("src")).toBe("http://127.0.0.1:3007");
     // The package's page gets its own sandboxed frame without an origin; the site never does.
@@ -90,6 +112,14 @@ describe("PluginPage", () => {
     expect(window.localStorage.getItem("somniq-plugin-split:@local/farm:console")).toBe("45");
     fireEvent.doubleClick(divider);
     expect(divider.getAttribute("aria-valuenow")).toBe("40");
+    // Back to sizing by content: nothing remembered.
+    expect(window.localStorage.getItem("somniq-plugin-split:@local/farm:console")).toBeNull();
+    // The user can fold the plugin's half away and keep only the site.
+    fireEvent.click(screen.getByRole("button", { name: /Fold panel/ }));
+    expect(container.querySelector(".plugin-page-split-main")!.hasAttribute("hidden")).toBe(true);
+    expect(window.localStorage.getItem("somniq-plugin-split-collapsed:@local/farm:console")).toBe("1");
+    fireEvent.click(screen.getByRole("button", { name: /Show panel/ }));
+    expect(container.querySelector(".plugin-page-split-main")!.hasAttribute("hidden")).toBe(false);
     // Reload reaches the site only: the package's page keeps its state.
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
     expect(container.querySelector(".plugin-page-split-web iframe")).not.toBe(site);
@@ -106,7 +136,7 @@ describe("PluginPage", () => {
     expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("85");
     expect(await screen.findByText("81.2%")).toBeTruthy();
     // The widgets are drawn by the host as usual, not as a second web frame.
-    expect(container.querySelectorAll("iframe")).toHaveLength(1);
+    await waitFor(() => expect(container.querySelectorAll("iframe")).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Refresh board" }));
     expect(onAction).toHaveBeenLastCalledWith({ type: "prompt", text: "Refresh the board", send: true });
   });

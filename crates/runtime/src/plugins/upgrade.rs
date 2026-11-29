@@ -167,6 +167,14 @@ fn diff(
                     if panel.propose_tasks {
                         parts.push("tasks".into());
                     }
+                    // What the page may do with the conversation.
+                    let chat: Vec<&str> = [("ask", panel.chat.ask), ("session", panel.chat.session), ("events", panel.chat.events)]
+                        .into_iter()
+                        .filter_map(|(name, on)| on.then_some(name))
+                        .collect();
+                    if !chat.is_empty() {
+                        parts.push(format!("chat: {}", chat.join(" ")));
+                    }
                 }
                 if let Some(web) = &panel.web {
                     parts.push(format!("web: {web}"));

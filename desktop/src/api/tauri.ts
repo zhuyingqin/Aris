@@ -287,6 +287,11 @@ import type {
   RemoteP2pOfferInput,
   RemoteP2pPendingSnapshot,
   RemoteP2pSessionInput,
+  ScheduleApprovalCard,
+  JobApprovalCard,
+  BulkJob,
+  BulkJobItem,
+  BulkJobItemStatus,
   ScheduledDeliveryHistory,
   ScheduledTask,
   ScheduledTaskInput,
@@ -884,6 +889,21 @@ export const scheduledTaskRunNow = (id: string) =>
   invoke<ScheduledTask>("scheduled_task_run_now", { id });
 export const onScheduledTasksChanged = (handler: () => void) =>
   listen("scheduled-tasks-changed", () => handler());
+/** The user's answer on a scheduled-task card in the Chat (main window only). */
+export const chatScheduleApprovalRespond = (toolUseId: string, digest: string, approve: boolean) =>
+  invoke<void>("chat_schedule_approval_respond", { toolUseId, digest, approve });
+/** The user's answer on a `JobStart` card in the Chat (main window only). */
+export const bulkJobApprovalRespond = (toolUseId: string, digest: string, approve: boolean) =>
+  invoke<void>("bulk_job_approval_respond", { toolUseId, digest, approve });
+/** The current project's bulk jobs, newest first. */
+export const bulkJobsList = () => invoke<BulkJob[]>("bulk_jobs_list");
+export const bulkJobItems = (jobId: string, status?: BulkJobItemStatus | null, offset = 0, limit = 100) =>
+  invoke<BulkJobItem[]>("bulk_job_items", { jobId, status: status ?? null, offset, limit });
+export type BulkJobAction = "pause" | "resume" | "cancel" | "retry_failed";
+export const bulkJobControl = (jobId: string, action: BulkJobAction) =>
+  invoke<BulkJob>("bulk_job_control", { jobId, action });
+export const onBulkJobsChanged = (handler: (event: { projectId: string; jobId: string }) => void) =>
+  listen<{ projectId: string; jobId: string }>("bulk-jobs-changed", (e) => handler(e.payload));
 export const mcpConfigGet = () => invoke<McpConfigView>("mcp_config_get");
 export const mcpConfigSet = (servers: McpStdioServerInput[]) =>
   invoke<McpConfigView>("mcp_config_set", { servers });
@@ -2664,6 +2684,8 @@ export interface ChatSendRequest {
   /** Set only for the first local message after the user pressed Stop. */
   previousTurnCancelled?: boolean;
   editorContext?: ChatEditorContext;
+  /** Plugin updates handed to this turn, shown to the model as labelled data. */
+  pluginEvents?: import("./plugins").PluginEvent[];
 }
 
 export interface ChatEditorContext {
@@ -2783,7 +2805,7 @@ export const onChatThinkingDelta = (handler: (event: ChatThinkingEvent) => void)
 export const onChatTool = (
   handler: (t: ChatToolCallEvent) => void,
 ) => listen<ChatToolCallEvent>("chat-tool", (e) => handler(e.payload));
-/** A streamed or re-announced tool call. `ready` and `pluginApproval` come
+/** A streamed or re-announced tool call. `ready` and the approval cards come
  *  only once the backend is waiting on the call. */
 export interface ChatToolCallEvent {
   sessionId: string;
@@ -2792,6 +2814,8 @@ export interface ChatToolCallEvent {
   input: string;
   ready?: boolean;
   pluginApproval?: PluginApprovalCard;
+  scheduleApproval?: ScheduleApprovalCard;
+  jobApproval?: JobApprovalCard;
 }
 export const onChatToolProgress = (
   handler: (t: { sessionId: string; id?: string; name: string } & ChatToolProgress) => void,

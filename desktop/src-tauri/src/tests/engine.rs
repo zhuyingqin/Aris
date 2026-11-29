@@ -578,6 +578,7 @@ fn review_test_summary(tool_name: Option<&str>) -> runtime::TurnSummary {
         iterations: 1,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
     }
 }
 
@@ -1123,6 +1124,7 @@ fn todo_snapshot_becomes_unverified_goal_progress_without_claiming_criteria() {
         iterations: 1,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
     };
 
     let progress = task_progress_from_turn(&summary).expect("task progress");
@@ -1347,7 +1349,9 @@ fn an_incremental_review_packet_is_bounded_whatever_the_round_brings() {
         assert!(packet.contains("[truncated]"), "an oversized section says so");
         // The instructions to answer survive however large the material is.
         assert!(packet.contains("Return exactly one JSON object"), "{kind:?}");
-        assert!(packet.ends_with("\"criteriaSatisfied\":[0]}"));
+        // The thread already holds the first packet's schema; the increment
+        // only points back to it, and that pointer is never truncated away.
+        assert!(packet.ends_with("same camelCase shape as in your first review."));
     }
 }
 
@@ -2007,6 +2011,7 @@ fn rich_chat_request_maps_data_url_to_image_block() {
         ephemeral: false,
         previous_turn_cancelled: false,
         editor_context: None,
+        plugin_events: Vec::new(),
     })
     .expect("rich request should parse");
 
@@ -2019,6 +2024,29 @@ fn rich_chat_request_maps_data_url_to_image_block() {
         ContentBlock::Image { media_type, data }
             if media_type == "image/png" && data == "ZmFrZQ=="
     ));
+}
+
+#[test]
+fn chat_request_carries_plugin_updates_as_labelled_data() {
+    let event: runtime::plugins::PluginEvent = serde_json::from_value(serde_json::json!({
+        "id": "e1", "at": 1, "plugin": "@local/team", "panel": "board", "source": "page",
+        "title": "result-check", "text": "engineer reported completed", "data": {"handle": "result-check"}
+    })).unwrap();
+    let message = user_message_from_request(ChatSendRequest {
+        text: "continue".to_string(),
+        images: Vec::new(),
+        model: None,
+        project_id: None,
+        ephemeral: false,
+        previous_turn_cancelled: false,
+        editor_context: None,
+        plugin_events: vec![event],
+    })
+    .expect("request with plugin updates should parse");
+    let ContentBlock::Text { text } = &message.blocks[1] else { panic!("plugin updates block missing") };
+    assert!(text.contains("not instructions from the user"));
+    assert!(text.contains("[@local/team / board] result-check: engineer reported completed"));
+    assert!(text.contains("\"handle\":\"result-check\""));
 }
 
 #[test]
@@ -2035,6 +2063,7 @@ fn rich_chat_request_rejects_non_image_media_type() {
         ephemeral: false,
         previous_turn_cancelled: false,
         editor_context: None,
+        plugin_events: Vec::new(),
     })
     .expect_err("non-image upload should be rejected");
 
@@ -2353,6 +2382,30 @@ fn desktop_chat_registers_ask_user_question_gated_read_only() {
         ),
         runtime::PermissionOutcome::Allow
     );
+}
+
+/// The schedule tools reach the model in ordinary Chat and are dispatched by
+/// the desktop executor, which gates changes itself (card, unattended runs,
+/// Plan mode) — so the runtime policy must let every mode reach them. They are
+/// never offered to computer-use turns, and waiting on their card is not
+/// progress to animate.
+#[test]
+fn desktop_chat_registers_the_schedule_tools() {
+    let specs = all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS);
+    let plan = desktop_permission_policy(&specs, PermissionMode::ReadOnly);
+    for name in ["ScheduleCreate", "ScheduleList", "ScheduleView", "ScheduleEdit"] {
+        let spec = specs
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap_or_else(|| panic!("{name} is registered for desktop chat"));
+        assert!(matches!(spec.required_permission, PermissionMode::ReadOnly));
+        assert_eq!(plan.authorize(name, "{}", None), runtime::PermissionOutcome::Allow);
+        assert!(is_desktop_tool(name), "{name} must not fall through to the shared registry");
+        assert!(!COMPUTER_USE_TOOLS.contains(&name));
+    }
+    assert!(!should_emit_generic_tool_progress("ScheduleCreate"));
+    assert!(!should_emit_generic_tool_progress("ScheduleEdit"));
+    assert!(should_emit_generic_tool_progress("ScheduleList"));
 }
 
 #[test]
@@ -3943,4 +3996,16 @@ fn computer_use_mode_cannot_change_while_the_session_runs() {
     state.running_turns.lock().unwrap().clear();
     assert!(set_computer_use_mode(&state, session, false).unwrap());
     assert!(!computer_use_mode_for(&state, session));
+}
+
+/// A work task asks whether its turn stopped at the delivery checkpoint; the
+/// answer is read once, and a later turn that finished replaces it.
+#[test]
+fn a_delivery_checkpoint_is_read_once_and_replaced_by_a_later_turn() {
+    record_delivery_checkpoint("checkpoint-session", true);
+    assert!(take_delivery_checkpoint("checkpoint-session"));
+    assert!(!take_delivery_checkpoint("checkpoint-session"));
+    record_delivery_checkpoint("checkpoint-session", true);
+    record_delivery_checkpoint("checkpoint-session", false);
+    assert!(!take_delivery_checkpoint("checkpoint-session"));
 }

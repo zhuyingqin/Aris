@@ -229,6 +229,7 @@ fn turn_summary_assistant_text_keeps_nonempty_text_from_each_iteration() {
         iterations: 2,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
     };
 
     assert_eq!(
@@ -276,6 +277,7 @@ fn turn_summary_assistant_text_falls_back_to_thinking_only_output() {
         iterations: 1,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
     };
 
     assert_eq!(
@@ -359,6 +361,7 @@ fn summary_of(assistant_messages: Vec<ConversationMessage>) -> TurnSummary {
         tool_results: Vec::new(),
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
     }
 }
 
@@ -3794,7 +3797,7 @@ fn coverage_failure_recovers_via_escalated_retry_before_falling_back() {
                         _ => None,
                     })
                     .collect::<String>();
-                let escalated = body.contains("CRITICAL: your summary MUST explicitly restate");
+                let escalated = body.contains("did not cover the user's most recent request");
                 let text = if escalated {
                     &self.covering
                 } else {
@@ -4871,11 +4874,11 @@ fn an_unconverging_turn_stops_on_its_own_without_a_configured_limit() {
         .expect("the runtime should deliver preserved status");
     let message = assistant_text_from_turn_summary(&summary);
     assert!(message.contains("delivery checkpoint"), "{message}");
-    assert!(summary.iterations <= 42, "{}", summary.iterations);
+    assert!(summary.iterations <= 43, "{}", summary.iterations);
     assert_eq!(
         executions.load(std::sync::atomic::Ordering::SeqCst),
-        40,
-        "delivery attempts must not execute more tools"
+        43,
+        "after the checkpoint only the save allowance (3 calls) may run"
     );
     // The partial work stays in the session, so the user can resume rather than
     // lose the turn.
@@ -4894,7 +4897,7 @@ fn forty_tool_calls_enter_delivery_without_running_more_tools() {
                 return Ok(vec![
                     AssistantEvent::ToolUse {
                         id: format!("step-{}", self.calls),
-                        name: "step".to_string(),
+                        name: "bash".to_string(),
                         input: format!(r#"{{"index":{}}}"#, self.calls),
                     },
                     AssistantEvent::MessageStop,
@@ -4909,7 +4912,7 @@ fn forty_tool_calls_enter_delivery_without_running_more_tools() {
 
     let executions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed_executions = std::sync::Arc::clone(&executions);
-    let tools = StaticToolExecutor::new().register("step", move |input| {
+    let tools = StaticToolExecutor::new().register("bash", move |input| {
         observed_executions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(input.to_string())
     });
@@ -4936,6 +4939,95 @@ fn forty_tool_calls_enter_delivery_without_running_more_tools() {
         .iter()
         .any(|block| matches!(block, ContentBlock::ToolResult { output, .. } if output.contains("delivery checkpoint")))));
     assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 40);
+}
+
+/// The checkpoint once refused every tool and landed between verifying results
+/// and writing them (debug export 134). Saving still runs after it; new work
+/// does not, and the save allowance is bounded.
+#[test]
+fn after_the_checkpoint_saves_run_and_new_work_is_refused() {
+    struct SaveAtCheckpointClient {
+        calls: usize,
+    }
+    impl ApiClient for SaveAtCheckpointClient {
+        fn stream(&mut self, _request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            self.calls += 1;
+            if self.calls <= 40 {
+                return Ok(vec![
+                    AssistantEvent::ToolUse {
+                        id: format!("verify-{}", self.calls),
+                        name: "bash".to_string(),
+                        input: format!(r#"{{"command":"verify {}"}}"#, self.calls),
+                    },
+                    AssistantEvent::MessageStop,
+                ]);
+            }
+            if self.calls == 41 {
+                // Save the verified rows, and also try to start new work.
+                return Ok(vec![
+                    AssistantEvent::ToolUse {
+                        id: "save".to_string(),
+                        name: "write_file".to_string(),
+                        input: r#"{"path":"rows.csv","content":"a,b"}"#.to_string(),
+                    },
+                    AssistantEvent::ToolUse {
+                        id: "more".to_string(),
+                        name: "WebSearch".to_string(),
+                        input: r#"{"query":"one more journal"}"#.to_string(),
+                    },
+                    AssistantEvent::MessageStop,
+                ]);
+            }
+            Ok(vec![
+                AssistantEvent::TextDelta("saved and delivered".to_string()),
+                AssistantEvent::MessageStop,
+            ])
+        }
+    }
+
+    let saves = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let searches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (observed_saves, observed_searches) = (std::sync::Arc::clone(&saves), std::sync::Arc::clone(&searches));
+    let tools = StaticToolExecutor::new()
+        .register("bash", |_| Ok("verified".to_string()))
+        .register("write_file", move |_| {
+            observed_saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok("written".to_string())
+        })
+        .register("WebSearch", move |_| {
+            observed_searches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok("results".to_string())
+        });
+    let mut runtime = ConversationRuntime::new(
+        Session::new(),
+        SaveAtCheckpointClient { calls: 0 },
+        tools,
+        PermissionPolicy::new(PermissionMode::Allow),
+        vec!["system".to_string()],
+    )
+    .with_focus_nudge(false)
+    .with_evidence_guard_mode(crate::EvidenceGuardMode::Off);
+
+    let summary = runtime
+        .run_turn("verify and record many rows", None)
+        .expect("the checkpoint turn delivers");
+    assert_eq!(assistant_text_from_turn_summary(&summary), "saved and delivered");
+    assert_eq!(saves.load(std::sync::atomic::Ordering::SeqCst), 1, "the save ran");
+    assert_eq!(searches.load(std::sync::atomic::Ordering::SeqCst), 0, "new work was refused");
+    let outputs = summary
+        .tool_results
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult { tool_use_id, output, is_error, .. } => Some((tool_use_id.as_str(), output.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(outputs.iter().any(|(id, output, error)| *id == "more" && *error && output.contains("starts new work")), "{outputs:?}");
+    assert!(outputs.iter().any(|(id, _, error)| *id == "save" && !*error), "{outputs:?}");
+    // The model was told once, before the checkpoint, to save what it had.
+    let notices = outputs.iter().filter(|(_, output, _)| output.contains("Runtime budget notice")).count();
+    assert_eq!(notices, 1, "{outputs:?}");
 }
 
 /// Wall-clock exhaustion uses the same bounded delivery phase.
@@ -6171,4 +6263,261 @@ fn a_cancelled_flight_leader_hands_the_summary_to_a_waiting_caller() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .contains_key(&key));
+}
+
+#[test]
+fn dynamic_tool_routing_overhead_counts_only_active_tools_and_updates_on_activation() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut per_tool = BTreeMap::new();
+    per_tool.insert("ToolSearch".to_string(), 100);
+    per_tool.insert("read_file".to_string(), 150);
+    for idx in 0..80 {
+        per_tool.insert(format!("deferred_mcp_{idx}"), 500);
+    }
+    let catalog = per_tool.keys().cloned().collect::<BTreeSet<_>>();
+    let active = ["ToolSearch", "read_file"]
+        .into_iter()
+        .map(str::to_string)
+        .collect::<BTreeSet<_>>();
+    let pinned = active.clone();
+
+    let mut runtime = ConversationRuntime::new(
+        Session::new(),
+        ScriptedApiClient { call_count: 0 },
+        StaticToolExecutor::new(),
+        PermissionPolicy::new(PermissionMode::ReadOnly),
+        vec!["short system prompt".to_string()],
+    )
+    .with_tool_schema_overhead_tokens(per_tool, 128);
+
+    let full_overhead = runtime.context_overhead_estimated_tokens;
+    assert!(
+        full_overhead > 40_000,
+        "without dynamic routing all 82 tools are counted: {full_overhead}"
+    );
+
+    runtime = runtime.with_dynamic_tool_routing(DynamicToolRouting {
+        catalog,
+        active,
+        pinned,
+        max_active: 24,
+    });
+    let active_overhead = runtime.context_overhead_estimated_tokens;
+    assert!(
+        active_overhead < 1_000,
+        "with dynamic routing only the 2 active tools should count, not 80 deferred ones: {active_overhead}"
+    );
+
+    let (activated, _) = runtime.activate_tools(vec!["deferred_mcp_0".to_string()]);
+    assert_eq!(activated, vec!["deferred_mcp_0".to_string()]);
+    assert_eq!(
+        runtime.context_overhead_estimated_tokens,
+        active_overhead + 500,
+        "activating one deferred tool must add only its schema tokens"
+    );
+}
+
+#[test]
+fn activating_spawn_agent_via_tool_search_also_activates_collaboration_companions() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let catalog = [
+        "ToolSearch",
+        "spawn_agent",
+        "followup_task",
+        "wait_agent",
+        "list_agents",
+        "read_file",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect::<BTreeSet<_>>();
+    let active = ["ToolSearch", "read_file"]
+        .into_iter()
+        .map(str::to_string)
+        .collect::<BTreeSet<_>>();
+    let mut state = DynamicToolRoutingState {
+        catalog,
+        active,
+        pinned: ["ToolSearch", "read_file"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        max_active: 24,
+        last_used: BTreeMap::new(),
+        tick: 0,
+        used_this_turn: BTreeSet::new(),
+    };
+
+    let (activated, _) = state.activate(vec!["spawn_agent".to_string()]);
+    assert!(activated.contains(&"spawn_agent".to_string()));
+    assert!(state.active.contains("followup_task"));
+    assert!(state.active.contains("wait_agent"));
+    assert!(state.active.contains("list_agents"));
+}
+
+#[test]
+fn soft_checkpoint_skips_when_non_summary_removed_content_is_negligible() {
+    let mut session = Session::new();
+    session
+        .messages
+        .push(ConversationMessage::user_text(format!(
+            "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n{}",
+            "Big prior summary. ".repeat(3_000)
+        )));
+    // Tiny removed turn (way below the 3% / 4,000-token non-summary threshold).
+    session.messages.push(ConversationMessage::user_text("hi"));
+    session
+        .messages
+        .push(ConversationMessage::assistant(vec![ContentBlock::Text {
+            text: "ok".to_string(),
+        }]));
+    // Two recent turns that stay verbatim.
+    session
+        .messages
+        .push(ConversationMessage::user_text("recent 1"));
+    session
+        .messages
+        .push(ConversationMessage::assistant(vec![ContentBlock::Text {
+            text: "reply 1 ".repeat(1_500),
+        }]));
+    session
+        .messages
+        .push(ConversationMessage::user_text("recent 2"));
+    session
+        .messages
+        .push(ConversationMessage::assistant(vec![ContentBlock::Text {
+            text: "reply 2 ".repeat(1_500),
+        }]));
+
+    let mut runtime = ConversationRuntime::new(
+        session,
+        ScriptedApiClient { call_count: 0 },
+        StaticToolExecutor::new(),
+        PermissionPolicy::new(PermissionMode::ReadOnly),
+        Vec::new(),
+    )
+    .with_context_compaction_estimated_tokens_threshold(350_000);
+
+    let before_len = runtime.session().messages.len();
+    assert!(
+        runtime.soft_checkpoint(1, 10, "context_growth").is_none(),
+        "negligible non-summary removed content must not trigger a soft checkpoint"
+    );
+    assert_eq!(runtime.session().messages.len(), before_len);
+}
+
+#[test]
+fn parallel_map_reduce_summarization_preserves_chunk_order_and_caps_oversized_tool_results() {
+    use crate::conversation::{bound_tool_block_for_summary, MAX_SUMMARY_TOOL_RESULT_CHARS};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    #[derive(Clone)]
+    struct ParallelMockSummarizer {
+        in_flight: Arc<AtomicUsize>,
+        max_in_flight: Arc<AtomicUsize>,
+        seen_inputs: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl ApiClient for ParallelMockSummarizer {
+        fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(current, Ordering::SeqCst);
+            let prompt = request
+                .messages
+                .first()
+                .and_then(|msg| msg.blocks.first())
+                .and_then(|block| match block {
+                    ContentBlock::Text { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            self.seen_inputs
+                .lock()
+                .expect("seen_inputs lock")
+                .push(prompt.clone());
+            // Hold briefly so concurrent Map threads overlap observably.
+            std::thread::sleep(std::time::Duration::from_millis(35));
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            let tag = if prompt.contains("CHUNK_ALPHA") {
+                "ALPHA_OK"
+            } else if prompt.contains("CHUNK_BETA") {
+                "BETA_OK"
+            } else if prompt.contains("CHUNK_GAMMA") {
+                "GAMMA_OK"
+            } else {
+                "REDUCED_FINAL"
+            };
+            let summary = if prompt.contains("Partial summaries to merge") {
+                format!(
+                    "<summary>\n## Current Focus\n- Active user goal: verify parallel compaction\n- Merged: {prompt}\n</summary>"
+                )
+            } else {
+                format!("<summary>slice={tag}</summary>")
+            };
+            Ok(vec![
+                AssistantEvent::TextDelta(summary),
+                AssistantEvent::StopReason("end_turn".to_string()),
+                AssistantEvent::MessageStop,
+            ])
+        }
+
+        fn clone_for_parallel(&self) -> Option<Box<dyn ApiClient + Send>> {
+            Some(Box::new(self.clone()))
+        }
+    }
+
+    // 1. Oversized ToolResult capping preserves head and tail.
+    let huge_tool = format!(
+        "HEAD_MARKER_{}_TAIL_MARKER",
+        "x".repeat(MAX_SUMMARY_TOOL_RESULT_CHARS + 5_000)
+    );
+    let capped = bound_tool_block_for_summary(&huge_tool, MAX_SUMMARY_TOOL_RESULT_CHARS);
+    assert!(capped.contains("HEAD_MARKER_"));
+    assert!(capped.contains("_TAIL_MARKER"));
+    assert!(capped.contains("truncated"));
+    assert!(capped.chars().count() < huge_tool.chars().count());
+
+    // 2. Parallel Map-Reduce runs chunks concurrently and merges in deterministic order.
+    let summarizer = ParallelMockSummarizer {
+        in_flight: Arc::new(AtomicUsize::new(0)),
+        max_in_flight: Arc::new(AtomicUsize::new(0)),
+        seen_inputs: Arc::new(std::sync::Mutex::new(Vec::new())),
+    };
+    let max_in_flight = Arc::clone(&summarizer.max_in_flight);
+    let mut runtime = ConversationRuntime::new(
+        Session::new(),
+        summarizer.clone(),
+        StaticToolExecutor::new(),
+        PermissionPolicy::new(PermissionMode::ReadOnly),
+        Vec::new(),
+    )
+    .with_summarizer(summarizer);
+
+    let segments = vec![
+        format!("user: CHUNK_ALPHA {}", "a".repeat(80_000)),
+        format!("user: CHUNK_BETA {}", "b".repeat(80_000)),
+        format!("user: CHUNK_GAMMA {}", "c".repeat(80_000)),
+    ];
+    let mut remaining = 12;
+    let (merged, _) = runtime
+        .map_reduce_summarize(&segments, "", None, None, 0, &mut remaining)
+        .expect("parallel map-reduce should succeed");
+
+    assert!(
+        max_in_flight.load(Ordering::SeqCst) >= 2,
+        "expected >=2 concurrent Map workers, got {}",
+        max_in_flight.load(Ordering::SeqCst)
+    );
+    let pos_a = merged.find("slice=ALPHA_OK").expect("alpha present");
+    let pos_b = merged.find("slice=BETA_OK").expect("beta present");
+    let pos_c = merged.find("slice=GAMMA_OK").expect("gamma present");
+    assert!(
+        pos_a < pos_b && pos_b < pos_c,
+        "merged partial summaries must preserve original chunk order: {merged}"
+    );
 }

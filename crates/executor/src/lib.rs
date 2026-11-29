@@ -474,6 +474,13 @@ impl ApiClient for ExecutorClient {
             Self::OpenAI(client) => client.on_session_compacted(removed_count),
         }
     }
+
+    fn clone_for_parallel(&self) -> Option<Box<dyn ApiClient + Send>> {
+        match self {
+            Self::Anthropic(client) => client.clone_for_parallel(),
+            Self::OpenAI(client) => client.clone_for_parallel(),
+        }
+    }
 }
 
 pub struct AnthropicRuntimeClient {
@@ -729,6 +736,33 @@ impl ApiClient for AnthropicRuntimeClient {
 
     fn set_prompt_cache_prefix(&mut self, enabled: bool) {
         self.cache_message_prefix = enabled;
+    }
+
+    fn clone_for_parallel(&self) -> Option<Box<dyn ApiClient + Send>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let observer: Box<dyn StreamObserver> = match self.observer.cancel_probe() {
+            Some(probe) => Box::new(CancelProbeObserver(probe)),
+            None => Box::new(NoopStreamObserver),
+        };
+        Some(Box::new(Self {
+            runtime,
+            client: self.client.clone(),
+            model: self.model.clone(),
+            enable_tools: self.enable_tools,
+            tool_specs: self.tool_specs.clone(),
+            active_tool_names: self.active_tool_names.clone(),
+            max_tokens: self.max_tokens,
+            observer,
+            base_url: self.base_url.clone(),
+            send_betas: self.send_betas,
+            trace_sink: self.trace_sink.clone(),
+            cache_message_prefix: self.cache_message_prefix,
+            bounded_request: self.bounded_request,
+            reasoning_level: self.reasoning_level.clone(),
+        }))
     }
 
     #[allow(clippy::too_many_lines)]

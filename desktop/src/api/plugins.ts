@@ -182,9 +182,37 @@ export const PLUGIN_PANEL_CHANGED_EVENT = "somniq:plugin-panel-changed";
 const BACKEND_PLUGIN_PANEL_CHANGED_EVENT = "plugin-panel-changed";
 export interface PluginPanelChange {
   projectPath: string; pluginName: string; panelId: string;
+  /** The widget the agent wrote, when the backend says. */
+  widgetId?: string | null;
   /** The page frame that made the change, which already shows it; absent for the agent's writes. */
   origin?: string;
 }
+
+/** The agent asked the app to show a panel (`PluginPanel open`). */
+export const PLUGIN_PANEL_OPEN_EVENT = "somniq:plugin-panel-open";
+const BACKEND_PLUGIN_PANEL_OPEN_EVENT = "plugin-panel-open";
+export interface PluginPanelOpen { projectPath: string; pluginName: string; panelId: string; sessionId: string }
+/** The agent sent an open page an event (`PluginPanel send`). */
+export const PLUGIN_PAGE_EVENT = "somniq:plugin-page-event";
+const BACKEND_PLUGIN_PAGE_EVENT = "plugin-page-event";
+export interface PluginPageEvent { projectPath: string; pluginName: string; panelId: string; sessionId: string; name: string; data: unknown }
+/** A project's pending plugin updates changed. */
+export const PLUGIN_EVENTS_CHANGED_EVENT = "somniq:plugin-events-changed";
+const BACKEND_PLUGIN_EVENTS_CHANGED_EVENT = "plugin-events-changed";
+/** An update a plugin posted for the conversation. */
+export interface PluginEvent {
+  id: string; at: number; plugin: string; panel?: string | null;
+  source: "page" | "server"; title?: string | null; text: string; data?: unknown;
+}
+/** The project's pending updates, after collecting what the packages' servers wrote. */
+export const pluginsEventsPending = (projectPath: string) =>
+  invoke<PluginEvent[]>("plugins_events_pending", { projectPath });
+/** A page posts an update; its panel must declare `chat.events`. */
+export const pluginsEventsPost = (projectPath: string, name: string, panelId: string, text: string, title?: string | null, data?: unknown) =>
+  invoke<PluginEvent>("plugins_events_post", { projectPath, name, panelId, text, title: title ?? null, data: data ?? null });
+/** Remove updates (handed to a turn or dismissed) and get them back. */
+export const pluginsEventsTake = (projectPath: string, ids: string[]) =>
+  invoke<PluginEvent[]>("plugins_events_take", { projectPath, ids });
 
 let backendBridge: Promise<unknown> | null = null;
 /** Re-dispatch the backend's plugin changes as the window event every plugin
@@ -198,6 +226,15 @@ export function bridgeBackendPluginChanges(): void {
     }),
     listen<PluginPanelChange>(BACKEND_PLUGIN_PANEL_CHANGED_EVENT, (event) => {
       window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_CHANGED_EVENT, { detail: event.payload }));
+    }),
+    listen<PluginPanelOpen>(BACKEND_PLUGIN_PANEL_OPEN_EVENT, (event) => {
+      window.dispatchEvent(new CustomEvent(PLUGIN_PANEL_OPEN_EVENT, { detail: event.payload }));
+    }),
+    listen<PluginPageEvent>(BACKEND_PLUGIN_PAGE_EVENT, (event) => {
+      window.dispatchEvent(new CustomEvent(PLUGIN_PAGE_EVENT, { detail: event.payload }));
+    }),
+    listen<{ projectPath: string }>(BACKEND_PLUGIN_EVENTS_CHANGED_EVENT, (event) => {
+      window.dispatchEvent(new CustomEvent(PLUGIN_EVENTS_CHANGED_EVENT, { detail: event.payload.projectPath }));
     }),
   ]).catch(() => {
     backendBridge = null;
@@ -303,8 +340,13 @@ export interface UiPanel {
   proposeTasks?: boolean;
   /** MCP tools of the package this panel runs without a conversation. */
   tools?: UiPanelTool[];
+  /** The page's ties to the conversation; each is listed on the approval card. */
+  chat?: UiPanelChat;
   widgets: UiWidget[];
 }
+/** `ask`: send a turn after the user's click and get the reply; `session`: read
+ *  the conversation's plan and last reply; `events`: post updates for the next turn. */
+export interface UiPanelChat { ask?: boolean; session?: boolean; events?: boolean }
 export interface ActiveUiPanel extends UiPanel {
   pluginName: string;
   packageDigest: string;
@@ -372,6 +414,8 @@ export interface PanelToolOutcome {
 export const pluginsUiRunTool = (projectPath: string, name: string, panelId: string, sessionId: string, runId: string, request: PanelToolRequest) =>
   invoke<PanelToolOutcome>("plugins_ui_run_tool", { projectPath, name, panelId, sessionId, runId, request });
 export const pluginsUiCancelTool = (runId: string) => invoke<void>("plugins_ui_cancel_tool", { runId });
+/** Whether a web panel's localhost address answers; rejects for any other address. */
+export const pluginsWebProbe = (url: string) => invoke<boolean>("plugins_web_probe", { url });
 
 /** What a `PluginManager` call asks the user to allow. Built by the backend
  *  from the installed or previewed package, never from model input. */
@@ -385,7 +429,7 @@ export interface PluginApprovalCard {
   capabilities: {
     skills: string[];
     /** `page`: the panel runs the package's own HTML and JavaScript, sandboxed. */
-    uiPanels: { id: string; slot: string; title: UiText; widgets: number; page?: boolean; web?: string | null; proposeTasks?: boolean; tools?: UiPanelTool[] }[];
+    uiPanels: { id: string; slot: string; title: UiText; widgets: number; page?: boolean; web?: string | null; proposeTasks?: boolean; chat?: UiPanelChat; tools?: UiPanelTool[] }[];
     /** Criteria the independent Reviewer will check; the Executor never sees them. */
     reviewRubrics?: { id: string; title: UiText; criteria: number; appliesWhen: string[] }[];
     /** Environment variable names only; values never leave the backend. */

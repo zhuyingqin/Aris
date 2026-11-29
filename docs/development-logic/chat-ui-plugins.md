@@ -715,6 +715,11 @@ WebView2 收到新窗口请求时，如果没有处理器，wry 会静默 `SetHa
 
 ## 页面出口加固（2026-11-25）
 
+> **2026-11-27 起，本节关于"页面不能联网"的部分（WebRTC 剥除、`connect-src 'none'`、外壳
+> `frame-src 'none'`、`opaque_frame_guard.js`）已被 `plugin-ui-ai-authoring.md` 取代：
+> 页面可以联网，只留应用隔离（无 `allow-same-origin`、剥 `chrome.webview`、不放行
+> `http://*.localhost`、无 remote capability）。"不能替用户做事"的部分（手势、限频）仍然有效。
+
 插件全功能审查发现，"自绘页面不能联网、不能替用户做事"在三处不成立。本节是修法。
 
 ### WebRTC

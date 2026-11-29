@@ -3,6 +3,7 @@ desktop/src-tauri/resources/bin/latexmk text eol=lf
 desktop/src-tauri/resources/bin/pdflatex text eol=lf
 desktop/src-tauri/resources/bin/*.cmd text eol=crlf
 desktop/scripts/macos-signing.sh text eol=lf
+*.sh text eol=lf
 
 # PDF fixtures contain byte offsets; newline conversion would invalidate them.
 crates/runtime/src/tests/fixtures/*.pdf binary

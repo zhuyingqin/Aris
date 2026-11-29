@@ -1,207 +1,102 @@
 ---
 name: result-to-claim
-description: Use when experiments complete to judge what claims the results support, what they don't, and what evidence is still missing. `LlmReview` evaluates results against intended claims and routes to next action (pivot, supplement, or confirm). Use after experiments finish — before writing the paper or running ablations.
+description: Use when experiments complete to judge which claims the results support, which they don't, and what evidence is missing, then route to pivot, supplement or confirm. "结果能支撑什么结论".
 argument-hint: [experiment-description-or-wandb-run]
 allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, LlmReview
 ---
 
 # Result-to-Claim Gate
 
-Experiments produce numbers; this gate decides what those numbers *mean*. Collect results from available sources, get a Reviewer judgment, then auto-route based on the verdict.
+Experiments produce numbers; this gate decides what they mean. The executor collects evidence and routes; the independent reviewer judges. Run it once per new set of results — re-running without new results adds nothing.
 
 ## Context: $ARGUMENTS
 
 ## When to Use
 
-- After a set of experiments completes (main results, not just sanity checks)
-- Before committing to claims in a paper or review response
-- When results are ambiguous and you need an objective second opinion
+- A set of main experiments (not just sanity checks) has completed
+- Before committing to claims in a paper or rebuttal
+- When results are ambiguous and need an outside judgment
 
 ## Workflow
 
-### Step 1: Collect Results
+### Step 1: Collect results
 
-Gather experiment data from whatever sources are available in the project:
+From whatever exists: W&B (`wandb.Api().run("<entity>/<project>/<run_id>").history()`), `EXPERIMENT_LOG.md`, `refine-logs/EXPERIMENT_RESULTS.md`, `refine-logs/EXPERIMENT_TRACKER.md` (which runs are DONE), training logs, and the intended claims in `idea-stage/docs/research_contract.md` (legacy `docs/research_contract.md`).
 
-1. **W&B** (preferred): `wandb.Api().run("<entity>/<project>/<run_id>").history()` — metrics, training curves, comparisons
-2. **EXPERIMENT_LOG.md**: full results table with baselines and verdicts
-3. **EXPERIMENT_TRACKER.md**: check which experiments are DONE vs still running
-4. **Log files**: `ssh server "tail -100 /path/to/training.log"` if no other source
-5. **docs/research_contract.md**: intended claims and experiment design
+Assemble: experiments run (method, dataset, config), main metrics and deltas vs baselines, the claim each experiment tests, and known confounds.
 
-Assemble the key information:
-- What experiments were run (method, dataset, config)
-- Main metrics and baseline comparisons (deltas)
-- The intended claim these experiments were designed to test
-- Any known confounds or caveats
+### Step 1.5: Evidence pre-check (no model call)
 
-### Step 2: Reviewer Judgment
+For every claim that cites a number and a result file, check mechanically that the evidence exists: run bundled `tools/evidence_check.py` (per `../shared-references/evidence-precheck.md`) or, if unavailable, `grep_search` / load the JSON/CSV and look up the key. Record per claim: `verified | value_not_found | path_missing | unparseable`.
 
-Send the collected results to Reviewer for objective evaluation:
+- `value_not_found` or `path_missing` → the claim has no evidence: `claim_supported: no`, `integrity_status: evidence_not_found`. Don't send it to the reviewer to defend.
+- `unparseable` (no usable value or source) → goes to the reviewer normally.
+- `verified` only means the number exists; whether it supports the claim is the reviewer's call.
+
+### Step 2: Reviewer judgment
+
+Send the remaining claims:
 
 ```
 LlmReview:
   prompt: |
-    RESULT-TO-CLAIM EVALUATION
+    RESULT-TO-CLAIM EVALUATION — judge whether these results support the intended claim.
 
-    I need you to judge whether experimental results support the intended claim.
+    Intended claim: [claim]
+    Experiments: [method, dataset, metrics per experiment]
+    Results: [key numbers, deltas, variance/significance]
+    Baselines: [numbers and source — reproduced or from paper]
+    Known caveats: [confounds, limited datasets, missing comparisons]
+    Evidence pre-check: [<id> → verified | unparseable] — verified means the number is in
+      its file; you still judge support.
+    Integrity audit: [integrity_status from EXPERIMENT_AUDIT.json, or "not run"]
+    Evidence files (project-relative): [paths]
 
-    Intended claim: [the claim these experiments test]
-
-    Experiments run:
-    [list experiments with method, dataset, metrics]
-
-    Results:
-    [paste key numbers, comparison deltas, significance]
-
-    Baselines:
-    [baseline numbers and sources — reproduced or from paper]
-
-    Known caveats:
-    [any confounding factors, limited datasets, missing comparisons]
-
-    Please evaluate:
+    Return:
     1. claim_supported: yes | partial | no
-    2. what_results_support: what the data actually shows
-    3. what_results_dont_support: where the data falls short of the claim
-    4. missing_evidence: specific evidence gaps
-    5. suggested_claim_revision: if the claim should be strengthened, weakened, or reframed
-    6. next_experiments_needed: specific experiments to fill gaps (if any)
+    2. what_results_support
+    3. what_results_dont_support
+    4. missing_evidence
+    5. suggested_claim_revision (strengthen, weaken, reframe)
+    6. next_experiments_needed
     7. confidence: high | medium | low
 
-    Be honest. Do not inflate claims beyond what the data supports.
-    A single positive result on one dataset does not support a general claim.
+    One positive result on one dataset does not support a general claim.
 ```
 
-### Step 3: Parse and Normalize
+Save the trace per `../shared-references/review-tracing.md` (forensic policy).
 
-Extract structured fields from Reviewer response:
+**If `LlmReview` fails:** write `CLAIMS_FROM_RESULTS.md` whose first line is `verdict: REVIEW_UNAVAILABLE`, record the same in `findings.md`, and stop. The executor does not substitute its own judgment, and downstream steps (wiki edges, `/ablation-planner`, paper claims) don't consume this run. Pre-check rejections from Step 1.5 still stand — rejecting missing evidence needs no reviewer.
 
-```markdown
-- claim_supported: yes | partial | no
-- what_results_support: "..."
-- what_results_dont_support: "..."
-- missing_evidence: "..."
-- suggested_claim_revision: "..."
-- next_experiments_needed: "..."
-- confidence: high | medium | low
-```
+### Step 3: Record the verdict
 
-### Step 3.5: Check Experiment Integrity (if audit exists)
+Attach the integrity status if `EXPERIMENT_AUDIT.json` exists (`../shared-references/experiment-integrity.md`):
+- `fail` → append `[INTEGRITY CONCERN] — see EXPERIMENT_AUDIT.md` and set confidence to low
+- `warn` → append `[INTEGRITY: WARN]`
+- no audit → `integrity_status: unavailable`, label the verdict "provisional — no integrity audit" (not blocking)
 
-**Skip this step if `EXPERIMENT_AUDIT.json` does not exist.**
+Write `CLAIMS_FROM_RESULTS.md` (read by `/paper-plan`): first line `verdict: yes | partial | no` for the primary claim, then one block per claim with the seven fields, `integrity_status`, and the evidence paths. Record the verdict and reasoning in `findings.md` whatever the outcome. Treat `confidence: low` as inconclusive — add experiments rather than commit to the claim. Never round `partial` up to `yes`.
 
-```
-if EXPERIMENT_AUDIT.json exists:
-    read integrity_status from file
-    attach to verdict output:
-        integrity_status: pass | warn | fail
+### Step 4: Route
 
-    if integrity_status == "fail":
-        append to verdict: "[INTEGRITY CONCERN] — audit found issues, see EXPERIMENT_AUDIT.md"
-        downgrade confidence to "low" regardless of Reviewer judgment
+- **`no`** — write a postmortem in `findings.md` (what was tested, what failed, hypotheses, what not to retry), update the pipeline status in the project notes, then pivot to the next idea in `IDEA_CANDIDATES.md` or try an alternative approach.
+- **`partial`** — narrow the working claim to what is supported, record the gap, run supplementary experiments, and re-run this gate. After repeated `partial` on the same claim, decide between narrowing the scope and switching ideas.
+- **`yes`** — record the confirmed claim; if ablations are incomplete, run `/ablation-planner`; otherwise ready for writing.
 
-    if integrity_status == "warn":
-        append to verdict: "[INTEGRITY: WARN] — audit flagged potential issues"
-else:
-    integrity_status = "unavailable"
-    verdict is labeled "provisional — no integrity audit run"
-    (this does NOT block anything — pipeline continues normally)
-```
+### Step 5: Research wiki (only if `research-wiki/` exists)
 
-See `shared-references/experiment-integrity.md` for the full integrity protocol.
-
-### Step 4: Route Based on Verdict
-
-#### `no` — Claim not supported
-
-1. Record postmortem in findings.md (Research Findings section):
-   - What was tested, what failed, hypotheses for why
-   - Constraints for future attempts (what NOT to try again)
-2. Update CLAUDE.md Pipeline Status
-3. Decide whether to pivot to next idea from IDEA_CANDIDATES.md or try an alternative approach
-
-#### `partial` — Claim partially supported
-
-1. Update the working claim to reflect what IS supported
-2. Record the gap in findings.md
-3. Design and run supplementary experiments to fill evidence gaps
-4. Re-run result-to-claim after supplementary experiments complete
-5. **Multiple rounds of `partial` on the same claim** → record analysis in findings.md, consider whether to narrow the claim scope or switch ideas
-
-#### `yes` — Claim supported
-
-1. Record confirmed claim in project notes
-2. If ablation studies are incomplete → trigger `/ablation-planner`
-3. If all evidence is in → ready for paper writing
-
-### Step 5: Update Research Wiki (if active)
-
-**Skip this step entirely if `research-wiki/` does not exist.**
-
-If `research-wiki/` exists, resolve `$WIKI_SCRIPT` per the canonical
-chain documented in
-[`shared-references/wiki-helper-resolution.md`](../shared-references/wiki-helper-resolution.md)
-(Variant B — warn-and-skip for caller skills). The verdict / claim
-status / idea-outcome page edits below run on raw markdown and don't
-need the helper, but edges, query-pack rebuild, and the log line do.
+Resolve the helper per `../shared-references/wiki-helper-resolution.md` (Variant B — warn and skip):
 
 ```bash
 WIKI_SCRIPT=""
 for candidate in "$HOME/.config/SomniQ/tools/research_wiki.py" "${ARIS_CACHE_DIR:-.}/tools/research_wiki.py" "tools/research_wiki.py"; do
   [ -f "$candidate" ] && { WIKI_SCRIPT="$candidate"; break; }
 done
-[ -n "$WIKI_SCRIPT" ] || {
-  echo "WARN: research_wiki.py not found; verdict will be reported but wiki edges/query-pack/log will be skipped. Fix: reinstall SomniQ so the bundled helpers extract, or drop a copy at ~/.config/SomniQ/tools/research_wiki.py." >&2
-  WIKI_SCRIPT=""
-}
+[ -n "$WIKI_SCRIPT" ] || echo "WARN: research_wiki.py not found; wiki edges/query-pack/log skipped." >&2
 ```
 
-```
-if research-wiki/ exists:
-    # 1. Create experiment page
-    Create research-wiki/experiments/<exp_id>.md with:
-      - node_id: exp:<id>
-      - idea_id: idea:<active_idea>
-      - date, hardware, duration, metrics
-      - verdict, confidence, reasoning summary
-
-    # 2. Update claim status (page edits run unconditionally; edges only if $WIKI_SCRIPT resolved)
-    for each claim resolved by this verdict:
-        if verdict == "yes":
-            Update claim page: status → supported
-            [ -n "$WIKI_SCRIPT" ] && python3 "$WIKI_SCRIPT" add_edge research-wiki/ --from "exp:<id>" --to "claim:<cid>" --type supports --evidence "<metric>"
-        elif verdict == "partial":
-            Update claim page: status → partial
-            [ -n "$WIKI_SCRIPT" ] && python3 "$WIKI_SCRIPT" add_edge research-wiki/ --from "exp:<id>" --to "claim:<cid>" --type supports --evidence "partial"
-        else:
-            Update claim page: status → invalidated
-            [ -n "$WIKI_SCRIPT" ] && python3 "$WIKI_SCRIPT" add_edge research-wiki/ --from "exp:<id>" --to "claim:<cid>" --type invalidates --evidence "<why>"
-
-    # 3. Update idea outcome (raw markdown, helper-free)
-    Update research-wiki/ideas/<idea_id>.md:
-      - outcome: positive | mixed | negative
-      - If negative: fill "Failure / Risk Notes" and "Lessons Learned"
-      - If positive: fill "Actual Outcome" and "Reusable Components"
-
-    # 4. Rebuild + log (only if $WIKI_SCRIPT resolved)
-    [ -n "$WIKI_SCRIPT" ] && python3 "$WIKI_SCRIPT" rebuild_query_pack research-wiki/
-    [ -n "$WIKI_SCRIPT" ] && python3 "$WIKI_SCRIPT" log research-wiki/ "result-to-claim: exp:<id> verdict=<verdict> for idea:<idea_id>"
-
-    # 5. Re-ideation suggestion
-    Count failed/partial ideas since last /idea-creator run.
-    If >= 3: print "💡 3+ ideas tested since last ideation. Consider re-running /idea-creator — the wiki now knows what doesn't work."
-```
-
-## Rules
-
-- **Reviewer is the judge, not CC.** CC collects evidence and routes; Reviewer evaluates. This prevents post-hoc rationalization.
-- Do not inflate claims beyond what the data supports. If Reviewer says "partial", do not round up to "yes".
-- A single positive result on one dataset does not support a general claim. Be honest about scope.
-- If `confidence` is low, treat the judgment as inconclusive and add experiments rather than committing to a claim.
-- If `LlmReview` is unavailable (call fails), CC makes its own judgment and marks it `[pending Reviewer review]` — do not block the pipeline.
-- Always record the verdict and reasoning in findings.md, regardless of outcome.
-
-## Review Tracing
-
-After each `LlmReview` reviewer call, save the trace following `shared-references/review-tracing.md` (Policy C — forensic; never silently skip). Use `save_trace.sh` (resolved per the chain in `shared-references/integration-contract.md` §2) or write files directly to `.aris/traces/<skill>/<date>_run<NN>/`. Respect the `--- trace:` parameter (default: `full`).
+1. Record the experiment node via `python3 "$WIKI_SCRIPT" add_experiment research-wiki/ ...` (or write `research-wiki/experiments/<exp_id>.md` with `node_id: exp:<id>`, `idea_id`, date, hardware, duration, metrics, verdict, confidence, one-line reasoning) first. Add edges only once this page exists, so none dangle.
+2. Per claim: update the claim page status (`supported` / `partial` / `invalidated`) and, with the helper, `python3 "$WIKI_SCRIPT" add_edge research-wiki/ --from "exp:<id>" --to "claim:<cid>" --type supports|invalidates --evidence "<metric or why>"`.
+3. Update `research-wiki/ideas/<idea_id>.md`: outcome positive | mixed | negative; fill "Failure / Risk Notes" and "Lessons Learned" when negative, "Actual Outcome" and "Reusable Components" when positive.
+4. With the helper: `rebuild_query_pack research-wiki/` and `log research-wiki/ "result-to-claim: exp:<id> verdict=<v> for idea:<idea_id>"`.
+5. If 3 or more ideas have failed or been partial since the last `/idea-creator` run, suggest re-running it.

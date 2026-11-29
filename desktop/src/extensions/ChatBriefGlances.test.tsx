@@ -86,13 +86,15 @@ describe("glances in the project summary", () => {
   it("is as tall as its page asks, within limits", async () => {
     const shell = await mount();
     const box = shell.parentElement!;
-    await deliver({ type: "resize", height: 137.4 });
-    expect(box.style.height).toBe("137px");
-    await deliver({ type: "resize", height: 5000 });
-    expect(box.style.height).toBe("320px");
-    await deliver({ type: "resize", height: -4 });
-    expect(box.style.height).toBe("40px");
-    await deliver({ type: "resize", height: "300" });
+    const resize = (id: number, height: unknown) => deliver({ type: "call", id, method: "resize", args: { height } });
+    await resize(1, 137.4);
+    await waitFor(() => expect(box.style.height).toBe("137px"));
+    await resize(2, 5000);
+    await waitFor(() => expect(box.style.height).toBe("320px"));
+    await resize(3, -4);
+    await waitFor(() => expect(box.style.height).toBe("40px"));
+    await resize(4, "300");
+    await act(async () => { await Promise.resolve(); });
     expect(box.style.height).toBe("40px");
   });
 
@@ -105,14 +107,14 @@ describe("glances in the project summary", () => {
     // As a click in the page sends it; one a second.
     vi.useFakeTimers({ toFake: ["Date"] });
     const later = () => vi.setSystemTime(Date.now() + 1500);
-    await deliver({ type: "open-panel", panel: "tasks", gesture: true });
+    await deliver({ type: "call", id: 11, method: "openPanel", args: { panel: "tasks" }, gesture: true });
     later();
-    await deliver({ type: "open-panel", panel: "../escape", gesture: true });
+    await deliver({ type: "call", id: 12, method: "openPanel", args: { panel: "../escape" }, gesture: true });
     later();
-    await deliver({ type: "open-panel", panel: 7, gesture: true });
+    await deliver({ type: "call", id: 13, method: "openPanel", args: { panel: 7 }, gesture: true });
     later();
     // Not on its own.
-    await deliver({ type: "open-panel", panel: "tasks" });
+    await deliver({ type: "call", id: 14, method: "openPanel", args: { panel: "tasks" } });
     vi.useRealTimers();
     window.removeEventListener(PLUGIN_OPEN_PAGE_EVENT, listen);
     const key = uiPanelKey({ pluginName: plugin, id: "tasks" });

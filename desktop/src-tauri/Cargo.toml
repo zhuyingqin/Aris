@@ -5,7 +5,7 @@
 
 [package]
 name = "aris-desktop"
-version = "0.4.93"
+version = "0.4.94"
 edition = "2021"
 license = "MIT"
 description = "ARIS Studio — desktop research workspace for chat, lab, literature, mail, typeset, and scheduled tasks"
@@ -106,6 +106,10 @@ axum = { version = "0.8", optional = true }
 # all — an unconditional `windows-sys` fails to compile everywhere else, which
 # would block any future Linux/container build of the desktop backend.
 [target.'cfg(target_os = "windows")'.dependencies]
+# The plugin page preview reads and captures its webview through the DevTools protocol;
+# the same versions wry uses.
+webview2-com = "0.38"
+windows = "0.61"
 windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [features]

@@ -58,6 +58,13 @@ describe("ComputerUsePill", () => {
     expect(onChange).toHaveBeenLastCalledWith(false);
   });
 
+  it("explains what the mode disables in its tooltip while on", () => {
+    render(<ComputerUsePill language="cn" enabled disabled={false} onChange={vi.fn()} />);
+    const title = screen.getByRole("button", { name: /电脑操作/ }).getAttribute("title") ?? "";
+    expect(title).toContain("电脑操作模式已开启");
+    expect(title).toContain("Shell、代码执行、MCP、插件和项目 hooks 已停用");
+  });
+
   it("cannot be switched while disabled (a turn is running)", () => {
     const onChange = vi.fn();
     render(<ComputerUsePill language="en" enabled={false} disabled onChange={onChange} />);
@@ -67,19 +74,11 @@ describe("ComputerUsePill", () => {
 });
 
 describe("ComputerUseBanner", () => {
-  it("explains the mode while idle, without a stop button", () => {
-    render(<ComputerUseBanner language="cn" controlling={false} controlSinceMs={null} onStop={vi.fn()} />);
-    expect(screen.getByText("电脑操作模式已开启")).toBeTruthy();
-    expect(screen.getByText(/Shell、代码执行、MCP、插件和项目 hooks 已停用/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
-  });
-
   it("names the window being read and stops the turn", () => {
     const onStop = vi.fn();
     render(
       <ComputerUseBanner
         language="cn"
-        controlling
         controlSinceMs={Date.now() - 5_000}
         observingTitle="draft.txt - 记事本"
         onStop={onStop}

@@ -8,3 +8,6 @@
 .chat-plugin-web-page .plugin-web-controls { margin-left: auto; }
 .chat-plugin-web-page .plugin-web-host { display: none; }
 .chat-plugin-web-page .plugin-web-button span { display: none; }
+.plugin-web-waiting { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px; text-align: center; color: var(--text-dim); font-size: 13px; }
+.plugin-web-waiting p { margin: 0; max-width: 420px; }
+.plugin-web-waiting-title { color: var(--text); font-size: 14px; font-weight: 600; }

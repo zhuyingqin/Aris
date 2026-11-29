@@ -1711,6 +1711,7 @@ fn upsert_tool_call(blocks: &mut Vec<Value>, payload: &Value) {
             if let Some(ready) = payload.get("ready").and_then(Value::as_bool) {
                 object.insert("ready".to_string(), Value::Bool(ready));
             }
+            copy_approval_cards(object, payload);
         }
         return;
     }
@@ -1720,13 +1721,24 @@ fn upsert_tool_call(blocks: &mut Vec<Value>, payload: &Value) {
         "name": name,
         "input": input,
     });
-    if let (Some(object), Some(ready)) = (
-        block.as_object_mut(),
-        payload.get("ready").and_then(Value::as_bool),
-    ) {
-        object.insert("ready".to_string(), Value::Bool(ready));
+    if let Some(object) = block.as_object_mut() {
+        if let Some(ready) = payload.get("ready").and_then(Value::as_bool) {
+            object.insert("ready".to_string(), Value::Bool(ready));
+        }
+        copy_approval_cards(object, payload);
     }
     blocks.push(block);
+}
+
+/// The approval card a waiting call announced (`PluginManager`, the schedule
+/// tools, `JobStart`). Without it a turn rebuilt from this log shows a finished call as a
+/// bare tool row instead of the card the user answered.
+fn copy_approval_cards(object: &mut Map<String, Value>, payload: &Value) {
+    for key in ["pluginApproval", "scheduleApproval", "jobApproval"] {
+        if let Some(card) = payload.get(key).filter(|card| card.is_object()) {
+            object.insert(key.to_string(), card.clone());
+        }
+    }
 }
 
 fn update_tool_progress(blocks: &mut Vec<Value>, payload: &Value) {

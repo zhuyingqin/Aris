@@ -1,0 +1,439 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!--
+  Elsevier journals: every active Elsevier journal (the plugin's catalog),
+  narrowed by domain, field, subfield and research direction, with impact
+  figures, open access, APC and the review speed the user recorded. All data
+  comes from the plugin's MCP server (elsevier_journal_search / _fields);
+  the page keeps only the view (filters, compare list) in localStorage.
+-->
+<style>
+  :root { color-scheme: light dark; --gap: 14px; --radius: 12px; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 13px/1.5 var(--somniq-font, "Segoe UI", system-ui, sans-serif); color: var(--somniq-text, #e8ebf0); background: var(--somniq-bg, #0f141b); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--somniq-accent, #f0a23b); outline-offset: 2px; }
+  .muted { color: var(--somniq-muted, #8b95a3); }
+  .app { display: grid; grid-template-columns: 264px minmax(0, 1fr); height: 100%; }
+
+  /* Field tree */
+  aside { border-right: 1px solid var(--somniq-border, #262d38); overflow-y: auto; padding: 16px 10px 24px 14px; }
+  aside h2 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--somniq-muted, #8b95a3); margin: 14px 6px 6px; font-weight: 600; }
+  .node { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; text-align: left; padding: 6px 8px; border-radius: 8px; }
+  .node:hover { background: color-mix(in srgb, var(--somniq-text, #e8ebf0) 6%, transparent); }
+  .node.on { background: color-mix(in srgb, var(--somniq-accent, #f0a23b) 16%, transparent); color: var(--somniq-text, #fff); }
+  .node .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .node .en { display: block; font-size: 10.5px; color: var(--somniq-muted, #8b95a3); overflow: hidden; text-overflow: ellipsis; }
+  .node .n { font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--somniq-muted, #8b95a3); }
+  .sub { margin: 2px 0 6px 14px; padding-left: 8px; border-left: 1px solid var(--somniq-border, #262d38); }
+  .sub .node { padding: 4px 8px; font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+
+  /* Main */
+  main { overflow-y: auto; display: flex; flex-direction: column; min-width: 0; }
+  .top { position: sticky; top: 0; z-index: 3; padding: 16px 22px 12px; background: color-mix(in srgb, var(--somniq-bg, #0f141b) 92%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--somniq-border, #262d38); }
+  .search { display: flex; gap: 8px; align-items: center; }
+  .search label { position: relative; flex: 1; min-width: 0; }
+  .search input { width: 100%; height: 40px; padding: 0 14px 0 38px; border-radius: 10px; border: 1px solid var(--somniq-border, #262d38); background: var(--somniq-surface, #151a22); font-size: 14px; }
+  .search svg { position: absolute; left: 12px; top: 11px; opacity: .6; }
+  .btn { height: 36px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--somniq-border, #262d38); background: var(--somniq-surface, #151a22); white-space: nowrap; }
+  .btn:hover { border-color: color-mix(in srgb, var(--somniq-accent, #f0a23b) 60%, var(--somniq-border, #262d38)); }
+  .btn.primary { background: var(--somniq-accent, #f0a23b); color: #1b1205; border-color: transparent; font-weight: 600; }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--somniq-border, #262d38); background: none; font-size: 12px; }
+  .chip.on { border-color: transparent; background: color-mix(in srgb, var(--somniq-accent, #f0a23b) 20%, transparent); }
+  .chip .x { opacity: .7; }
+  select.chip { padding-right: 6px; }
+  .status { margin-left: auto; font-size: 12px; }
+  .hint { font-size: 12px; margin: 8px 0 0; }
+
+  .results { padding: 14px 22px 120px; display: grid; gap: 10px; }
+  .card { display: grid; grid-template-columns: 22px minmax(0, 1fr) 236px; gap: 12px 14px; padding: 14px 16px; border-radius: var(--radius); background: var(--somniq-surface, #151a22); border: 1px solid var(--somniq-border, #262d38); }
+  .card:hover { border-color: color-mix(in srgb, var(--somniq-text, #e8ebf0) 22%, transparent); }
+  .card input[type=checkbox] { margin-top: 4px; accent-color: var(--somniq-accent, #f0a23b); }
+  .title { font-size: 14.5px; font-weight: 600; line-height: 1.35; }
+  .title a { color: inherit; text-decoration: none; }
+  .title a:hover { text-decoration: underline; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .tag { font-size: 11.5px; padding: 1px 8px; border-radius: 6px; background: color-mix(in srgb, var(--somniq-text, #e8ebf0) 7%, transparent); color: var(--somniq-muted, #a3acb9); }
+  .tag.field { color: var(--somniq-text, #e8ebf0); font-weight: 600; }
+  .tag.oa { background: color-mix(in srgb, #f2c94c 22%, transparent); color: #f2c94c; }
+  .topics { margin-top: 8px; font-size: 12px; color: var(--somniq-muted, #8b95a3); }
+  .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; align-content: start; text-align: right; }
+  .metric b { display: block; font-size: 16px; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .metric span { font-size: 10.5px; color: var(--somniq-muted, #8b95a3); }
+  .speed { grid-column: 2 / 4; display: flex; align-items: center; gap: 12px; }
+  .track { position: relative; flex: 1; height: 22px; border-radius: 6px; background: color-mix(in srgb, var(--somniq-text, #e8ebf0) 6%, transparent); overflow: hidden; }
+  .seg { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: flex-end; padding-right: 6px; font-size: 11px; font-weight: 700; color: #0d1117; white-space: nowrap; overflow: hidden; }
+  .mark { position: absolute; top: 0; bottom: 0; width: 3px; background: #5b9cf5; }
+  .c2 { background: #f0a23b; } .c3 { background: #4cc38a; } .c4 { background: #b48cf2; }
+  .speed .meta { font-size: 11.5px; white-space: nowrap; }
+  .speed .meta.old { color: #e5a03a; }
+  .link { border: 0; background: none; color: var(--somniq-accent, #f0a23b); padding: 0; font-size: 12px; }
+  .more { justify-self: center; margin-top: 6px; }
+  .empty { margin: 60px auto; max-width: 520px; text-align: center; }
+  .empty h1 { font-size: 20px; margin: 0 0 8px; }
+  .empty p { margin: 0 0 18px; }
+
+  /* Compare tray and dialogs */
+  .tray { position: fixed; left: 264px; right: 0; bottom: 0; z-index: 4; display: flex; gap: 10px; align-items: center; padding: 10px 22px; border-top: 1px solid var(--somniq-border, #262d38); background: var(--somniq-raised, #1b212b); }
+  .tray[hidden] { display: none; }
+  .tray .picked { flex: 1; min-width: 0; display: flex; gap: 6px; overflow-x: auto; }
+  dialog { width: min(980px, 94vw); max-height: 86vh; border: 1px solid var(--somniq-border, #262d38); border-radius: 14px; background: var(--somniq-raised, #1b212b); color: inherit; padding: 0; }
+  dialog::backdrop { background: rgb(0 0 0 / .45); }
+  .dlg-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--somniq-border, #262d38); }
+  .dlg-head h2 { margin: 0; font-size: 15px; }
+  .dlg-body { padding: 16px 18px; overflow: auto; max-height: calc(86vh - 120px); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--somniq-border, #262d38); text-align: left; vertical-align: top; }
+  th { font-weight: 500; color: var(--somniq-muted, #8b95a3); width: 160px; }
+  td.best { color: #4cc38a; font-weight: 700; }
+  .paste { display: grid; gap: 10px; }
+  .paste input, .paste textarea { width: 100%; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--somniq-border, #262d38); background: var(--somniq-bg, #0f141b); }
+  .paste textarea { min-height: 180px; resize: vertical; }
+  .note { font-size: 12px; white-space: pre-wrap; min-height: 1.4em; }
+  .note.error { color: #ef6b6b; }
+  @media (max-width: 860px) {
+    .app { grid-template-columns: 1fr; }
+    aside { display: none; }
+    .tray { left: 0; }
+    .card { grid-template-columns: 22px 1fr; }
+    .metrics, .speed { grid-column: 2; text-align: left; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside id="tree" aria-label="Fields"></aside>
+  <main>
+    <div class="top">
+      <div class="search">
+        <label><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="5"/><path d="M11 11l3.5 3.5"/></svg><input type="search" id="q" autocomplete="off"></label>
+        <button class="btn" id="ask"></button>
+      </div>
+      <div class="filters" id="filters"></div>
+      <p class="hint muted" id="hint"></p>
+    </div>
+    <div class="results" id="results" aria-live="polite"></div>
+  </main>
+</div>
+<div class="tray" id="tray" hidden><span id="trayLabel"></span><div class="picked" id="picked"></div><button class="btn" id="clearPick"></button><button class="btn primary" id="compare"></button></div>
+<dialog id="compareDlg"><div class="dlg-head"><h2 id="compareTitle"></h2><button class="btn" data-close></button></div><div class="dlg-body" id="compareBody"></div></dialog>
+<dialog id="pasteDlg"><div class="dlg-head"><h2 id="pasteTitle"></h2><button class="btn" data-close></button></div>
+  <div class="dlg-body paste"><p class="muted" id="pasteHint" style="margin:0"></p><input id="pJournal" autocomplete="off"><textarea id="pText"></textarea>
+    <div style="display:flex;gap:8px;align-items:center"><button class="btn primary" id="pSave"></button><a class="link" id="pOpen" target="_blank" rel="noreferrer"></a><span class="note" id="pNote"></span></div></div></dialog>
+<script>
+const T = {
+  en: {
+    search: "Research direction in English, e.g. protein design, lithium battery", ask: "Ask the agent",
+    domains: "Domains", fields: "Fields", subfields: "Subfields", all: "All Elsevier journals",
+    sort: { relevance: "Best match", meanCitedness2y: "Most cited (2-yr mean)", hIndex: "h-index", acceptanceDays: "Fastest to acceptance", firstDecisionDays: "Fastest first decision", apcUsd: "Lowest APC", title: "Title" },
+    gold: "Gold open access", speed: "With review speed", sync: "Update catalog", syncing: "Downloading… about half a minute",
+    count: (n, t, d) => `${n.toLocaleString()} of ${t.toLocaleString()} journals · updated ${d}`,
+    cites: "2-yr mean cites", h: "h-index", apc: "APC", oa: "Gold OA", none: "—",
+    speedNone: "Review speed not recorded", addSpeed: "Add from ScienceDirect", editSpeed: "Update",
+    speedMeta: (d) => `recorded ${d}`, stale: (n) => ` · ${n} days old`,
+    legend: ["First decision", "Decision after review", "Acceptance", "Online"],
+    more: "Show more", pick: "Compare", picked: (n) => `${n} selected`, clear: "Clear", close: "Close",
+    compareTitle: "Compare journals", cmpRows: { primaryField: "Main field", subfields: "Subfields", meanCitedness2y: "2-yr mean cites", hIndex: "h-index", worksCount: "Papers", apcUsd: "APC (USD)", goldOpenAccess: "Gold OA", firstDecisionDays: "First decision (days)", decisionAfterReviewDays: "Decision after review (days)", acceptanceDays: "Acceptance (days)", onlinePublicationDays: "Online after acceptance (days)", topics: "Main topics" },
+    yes: "Yes", no: "No",
+    pasteTitle: "Add review speed", pasteHint: "Open the journal's ScienceDirect page, copy its metrics block (days to first decision, decision after review, acceptance, online publication) and paste it below. A browser-translated copy works.",
+    pJournal: "Journal title, ISSN or ScienceDirect URL", pText: "Paste the metrics here", save: "Save", saving: "Saving…", openSd: "Open on ScienceDirect ↗",
+    saved: (t, f) => `Saved ${t}: ${f.join(", ") || "no new figures"}`,
+    emptyTitle: "Download the Elsevier journal catalog", emptyText: "About 3,500 active journals from Elsevier's own list, with research fields, topics and impact figures from OpenAlex. Takes about half a minute; review speed you add is kept.",
+    noMatch: "No journal matches. Try fewer or broader words, or another field.",
+    hintCn: "Research topics are in English; search with English words.",
+    citeNote: "Citation figures are OpenAlex's two-year mean citedness, an impact-factor-like measure, not the Clarivate impact factor.",
+    askText: (f) => `Recommend Elsevier journals for my manuscript${f}. Use the elsevier plugin: search and look up the journals before naming them, give each one's fields, citation figures, open access and recorded review speed with dates, and say which figures are missing.`,
+  },
+  cn: {
+    search: "研究方向（英文关键词），如 protein design、lithium battery", ask: "让 Agent 推荐",
+    domains: "大类", fields: "领域", subfields: "子领域", all: "全部 Elsevier 期刊",
+    sort: { relevance: "最相关", meanCitedness2y: "篇均被引最高", hIndex: "h 指数最高", acceptanceDays: "录用最快", firstDecisionDays: "首次决定最快", apcUsd: "版面费最低", title: "刊名" },
+    gold: "金色开放获取", speed: "有审稿周期", sync: "更新目录", syncing: "正在下载，约半分钟…",
+    count: (n, t, d) => `${n.toLocaleString()} / ${t.toLocaleString()} 本期刊 · 目录更新于 ${d}`,
+    cites: "两年篇均被引", h: "h 指数", apc: "版面费", oa: "金色 OA", none: "—",
+    speedNone: "未记录审稿周期", addSpeed: "从 ScienceDirect 补充", editSpeed: "更新",
+    speedMeta: (d) => `记录于 ${d}`, stale: (n) => ` · 已 ${n} 天`,
+    legend: ["首次决定", "审稿后决定", "录用", "在线"],
+    more: "加载更多", pick: "对比", picked: (n) => `已选 ${n} 本`, clear: "清空", close: "关闭",
+    compareTitle: "期刊对比", cmpRows: { primaryField: "主领域", subfields: "子领域", meanCitedness2y: "两年篇均被引", hIndex: "h 指数", worksCount: "发文量", apcUsd: "版面费 (USD)", goldOpenAccess: "金色 OA", firstDecisionDays: "首次决定（天）", decisionAfterReviewDays: "审稿后决定（天）", acceptanceDays: "录用（天）", onlinePublicationDays: "录用后在线（天）", topics: "主要研究主题" },
+    yes: "是", no: "否",
+    pasteTitle: "补充审稿周期", pasteHint: "打开该刊的 ScienceDirect 页面，复制其中的指标（提交至第一决定、审稿后决定、录用、在线出版的天数），粘贴到下面。浏览器翻译后的中文也可以。",
+    pJournal: "刊名、ISSN 或 ScienceDirect 地址", pText: "在此粘贴指标", save: "保存", saving: "正在保存…", openSd: "在 ScienceDirect 打开 ↗",
+    saved: (t, f) => `已保存 ${t}：${f.join("、") || "没有新数字"}`,
+    emptyTitle: "下载 Elsevier 期刊目录", emptyText: "约 3,500 本现刊，来自 Elsevier 官方清单，并附 OpenAlex 的研究领域、主题与影响力数据。约需半分钟；你补充的审稿周期会保留。",
+    noMatch: "没有匹配的期刊。试试更少或更宽泛的词，或换个领域。",
+    hintCn: "研究主题是英文的，请用英文关键词搜索。",
+    citeNote: "被引数据为 OpenAlex 两年篇均被引，与影响因子类似，但不是 Clarivate 影响因子。",
+    askText: (f) => `请为我的稿件推荐 Elsevier 期刊${f}。请使用 elsevier 插件：先搜索并查询期刊再点名，给出每本刊的领域、被引数据、开放获取情况和已记录的审稿周期（含记录日期），并说明哪些数据缺失。`,
+  },
+};
+const DOMAIN_COLORS = { "Physical Sciences": "#5b9cf5", "Life Sciences": "#4cc38a", "Health Sciences": "#ef6b6b", "Social Sciences": "#b48cf2" };
+const PAGE = 30;
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, ...kids) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === "class") node.className = v; else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v); else node.setAttribute(k, v === true ? "" : v);
+  }
+  node.append(...kids.flat().filter((kid) => kid != null && kid !== false));
+  return node;
+};
+let L = T.en, cn = false;
+let tree = null, catalog = null, rows = [], total = 0, busy = false, seq = 0;
+const view = Object.assign({ q: "", domain: "", field: "", subfield: "", sort: "relevance", gold: false, speed: false, picked: [] }, JSON.parse(localStorage.getItem("ejView") || "{}"));
+const keep = () => localStorage.setItem("ejView", JSON.stringify(view));
+const fieldName = (name) => (cn && tree?.cn?.[name]) || name;
+const err = (e) => (e && e.message) || String(e);
+const short = (d) => (d || "").slice(0, 10);
+
+async function call(name, args) {
+  const out = await somniq.tool(name, args || {});
+  return out.structured || JSON.parse(out.text);
+}
+
+/* ── Field tree ─────────────────────────────────────────────── */
+function drawTree(subfacets) {
+  const aside = $("tree");
+  if (!tree) { aside.replaceChildren(); return; }
+  const node = (label, english, count, on, click, color) => el("button", { class: "node" + (on ? " on" : ""), type: "button", onclick: click, "aria-pressed": String(on) },
+    color && el("span", { class: "dot", style: `background:${color}` }),
+    el("span", { class: "name" }, label, english && el("span", { class: "en", text: english })),
+    el("span", { class: "n", text: count != null ? count.toLocaleString() : "" }));
+  const parts = [node(L.all, null, catalog?.journals, !view.domain && !view.field, () => setFilter({ domain: "", field: "", subfield: "" }))];
+  parts.push(el("h2", { text: L.domains }));
+  for (const d of tree.domains) {
+    parts.push(node(cn ? d.cn || d.name : d.name, cn ? d.name : null, d.count, view.domain === d.name && !view.field, () => setFilter({ domain: d.name, field: "", subfield: "" }), DOMAIN_COLORS[d.name]));
+  }
+  parts.push(el("h2", { text: L.fields }));
+  for (const f of tree.fields) {
+    const on = view.field === f.name;
+    parts.push(node(cn ? f.cn || f.name : f.name, cn ? f.name : null, f.count, on, () => setFilter({ field: on ? "" : f.name, subfield: "", domain: "" })));
+    if (on && subfacets?.length) {
+      parts.push(el("div", { class: "sub" }, subfacets.slice(0, 18).map((s) =>
+        node(s.name, null, s.count, view.subfield === s.name, () => setFilter({ subfield: view.subfield === s.name ? "" : s.name })))));
+    }
+  }
+  aside.replaceChildren(...parts);
+  // Keep the chosen field and its subfields in sight.
+  if (view.field) aside.querySelector(".node.on")?.scrollIntoView({ block: "nearest" });
+}
+
+/* ── Filters bar ────────────────────────────────────────────── */
+function drawFilters() {
+  const bar = $("filters");
+  const chips = [];
+  const active = (label, clear) => el("button", { class: "chip on", type: "button", onclick: clear }, label, el("span", { class: "x", text: "✕" }));
+  if (view.domain) chips.push(active(cn ? tree?.domainsCn?.[view.domain] || view.domain : view.domain, () => setFilter({ domain: "" })));
+  if (view.field) chips.push(active(fieldName(view.field), () => setFilter({ field: "", subfield: "" })));
+  if (view.subfield) chips.push(active(view.subfield, () => setFilter({ subfield: "" })));
+  const toggle = (key, label) => el("button", { class: "chip" + (view[key] ? " on" : ""), type: "button", "aria-pressed": String(view[key]), onclick: () => setFilter({ [key]: !view[key] }) }, label);
+  const sort = el("select", { class: "chip", "aria-label": "Sort", onchange: (e) => setFilter({ sort: e.target.value }) },
+    // Without a direction there is nothing to match: "best match" means most cited then.
+    Object.entries(L.sort).filter(([value]) => value !== "relevance" || view.q.trim())
+      .map(([value, text]) => el("option", { value, text, selected: effectiveSort() === value })));
+  const status = el("span", { class: "status muted", text: catalog?.synced ? L.count(total, catalog.journals, short(catalog.syncedAt)) : "" });
+  const sync = el("button", { class: "btn", type: "button", id: "syncBtn", onclick: syncCatalog, text: L.sync, disabled: busy });
+  bar.replaceChildren(...chips, toggle("gold", L.gold), toggle("speed", L.speed), sort, status, catalog?.synced ? sync : null);
+}
+
+function effectiveSort() {
+  return view.sort === "relevance" && !view.q.trim() ? "meanCitedness2y" : view.sort;
+}
+
+function setFilter(patch) {
+  Object.assign(view, patch);
+  keep();
+  search(true);
+}
+
+/* ── Results ────────────────────────────────────────────────── */
+function speedRow(j) {
+  const has = j.firstDecisionDays != null || j.acceptanceDays != null || j.decisionAfterReviewDays != null;
+  const open = () => openPaste(j);
+  if (!has) return el("div", { class: "speed" }, el("span", { class: "muted", style: "font-size:12px", text: L.speedNone }), el("button", { class: "link", type: "button", onclick: open, text: L.addSpeed }));
+  const longest = Math.max(120, (j.acceptanceDays || j.decisionAfterReviewDays || j.firstDecisionDays || 0) + (j.onlinePublicationDays || 0));
+  const pct = (d) => `${Math.min(100, (d / longest) * 100)}%`;
+  const track = el("div", { class: "track", role: "img", "aria-label": ["firstDecisionDays", "decisionAfterReviewDays", "acceptanceDays", "onlinePublicationDays"].map((f, i) => `${L.legend[i]} ${j[f] ?? L.none}`).join(", ") });
+  if (j.acceptanceDays != null) track.append(el("div", { class: "seg c3", style: `left:0;width:${pct(j.acceptanceDays)}`, title: `${L.legend[2]} ${j.acceptanceDays}`, text: `${L.legend[2]} ${j.acceptanceDays}` }));
+  if (j.decisionAfterReviewDays != null) track.append(el("div", { class: "seg c2", style: `left:0;width:${pct(j.decisionAfterReviewDays)}`, title: `${L.legend[1]} ${j.decisionAfterReviewDays}`, text: `${j.decisionAfterReviewDays}` }));
+  if (j.firstDecisionDays != null) track.append(el("div", { class: "mark", style: `left:${pct(j.firstDecisionDays)}`, title: `${L.legend[0]} ${j.firstDecisionDays}` }));
+  if (j.onlinePublicationDays != null && j.acceptanceDays != null) track.append(el("div", { class: "seg c4", style: `left:${pct(j.acceptanceDays)};width:${pct(j.onlinePublicationDays)}`, title: `${L.legend[3]} +${j.onlinePublicationDays}`, text: `+${j.onlinePublicationDays}` }));
+  const meta = el("span", { class: "meta muted" + (j.warning ? " old" : ""), text: `${L.legend[0]} ${j.firstDecisionDays ?? L.none} · ${L.speedMeta(short(j.speedRecordedAt))}` });
+  return el("div", { class: "speed" }, track, meta, el("button", { class: "link", type: "button", onclick: open, text: L.editSpeed }));
+}
+
+function card(j) {
+  const picked = view.picked.includes(j.title);
+  const check = el("input", { type: "checkbox", checked: picked, "aria-label": `${L.pick} ${j.title}`, onchange: (e) => togglePick(j, e.target.checked) });
+  const link = j.url || j.homepage;
+  const title = el("div", { class: "title" }, link ? el("a", { href: link, target: "_blank", rel: "noreferrer", text: j.title }) : j.title);
+  const tags = el("div", { class: "tags" },
+    j.primaryField && el("span", { class: "tag field", text: fieldName(j.primaryField) }),
+    (j.subfields || []).slice(0, 3).map((s) => el("span", { class: "tag", text: s })),
+    j.goldOpenAccess && el("span", { class: "tag oa", text: L.oa }));
+  const topics = (j.topics || []).length ? el("div", { class: "topics", text: j.topics.slice(0, 4).join(" · ") }) : null;
+  const metric = (value, label) => el("div", { class: "metric" }, el("b", { text: value ?? L.none }), el("span", { text: label }));
+  const metrics = el("div", { class: "metrics" },
+    metric(j.meanCitedness2y != null ? j.meanCitedness2y.toFixed(1) : null, L.cites),
+    metric(j.hIndex, L.h),
+    metric(j.apcUsd != null ? `$${j.apcUsd.toLocaleString()}` : null, L.apc));
+  return el("article", { class: "card" }, check, el("div", {}, title, tags, topics), metrics, speedRow(j));
+}
+
+function drawResults() {
+  const box = $("results");
+  if (!catalog?.synced) {
+    box.replaceChildren(el("div", { class: "empty" }, el("h1", { text: L.emptyTitle }), el("p", { class: "muted", text: L.emptyText }),
+      el("button", { class: "btn primary", type: "button", onclick: syncCatalog, disabled: busy, text: busy ? L.syncing : L.sync })));
+    return;
+  }
+  if (!rows.length) { box.replaceChildren(el("div", { class: "empty muted", text: L.noMatch })); return; }
+  const list = rows.map(card);
+  if (rows.length < total) list.push(el("button", { class: "btn more", type: "button", onclick: () => search(false), text: L.more }));
+  list.push(el("p", { class: "muted", style: "font-size:11.5px;margin:6px 2px", text: L.citeNote }));
+  box.replaceChildren(...list);
+}
+
+async function search(reset) {
+  const mine = ++seq;
+  const args = { limit: PAGE, offset: reset ? 0 : rows.length, facets: true, sortBy: effectiveSort() };
+  if (view.q.trim()) args.text = view.q.trim();
+  if (view.domain) args.domain = view.domain;
+  if (view.field) args.field = view.field;
+  if (view.subfield) args.subfield = view.subfield;
+  if (view.gold) args.goldOpenAccess = true;
+  if (view.speed) args.speedRecorded = true;
+  try {
+    const out = await call("elsevier_journal_search", args);
+    if (mine !== seq) return;
+    catalog = out.catalog;
+    rows = reset ? out.matches : rows.concat(out.matches);
+    total = out.total;
+    $("hint").textContent = out.hint || (/[^\x00-\x7f]/.test(view.q) ? L.hintCn : "");
+    drawTree(view.field ? out.facets?.subfields : null);
+    drawFilters();
+    drawResults();
+  } catch (e) {
+    if (mine === seq) $("results").replaceChildren(el("div", { class: "empty muted", text: err(e) }));
+  }
+}
+
+async function loadTree() {
+  const out = await call("elsevier_journal_fields");
+  catalog = out.catalog;
+  tree = { domains: out.domains, fields: out.fields, cn: Object.fromEntries(out.fields.map((f) => [f.name, f.cn])), domainsCn: Object.fromEntries(out.domains.map((d) => [d.name, d.cn])) };
+}
+
+async function syncCatalog() {
+  if (busy) return;
+  busy = true; drawFilters(); drawResults();
+  const button = $("syncBtn"); if (button) button.textContent = L.syncing;
+  try {
+    await call("elsevier_catalog_sync");
+    await loadTree();
+  } catch (e) {
+    $("hint").textContent = err(e);
+  } finally {
+    busy = false;
+    await search(true);
+  }
+}
+
+/* ── Compare ────────────────────────────────────────────────── */
+function togglePick(j, on) {
+  view.picked = on ? [...new Set([...view.picked, j.title])].slice(-4) : view.picked.filter((t) => t !== j.title);
+  keep(); drawTray();
+  if (on && view.picked.length === 4) drawResults();
+}
+function drawTray() {
+  $("tray").hidden = !view.picked.length;
+  $("trayLabel").textContent = L.picked(view.picked.length);
+  $("picked").replaceChildren(...view.picked.map((t) => el("span", { class: "chip on" }, t, el("button", { class: "link", type: "button", "aria-label": "✕", onclick: () => { view.picked = view.picked.filter((x) => x !== t); keep(); drawTray(); drawResults(); }, text: "✕" }))));
+  $("clearPick").textContent = L.clear;
+  $("compare").textContent = L.pick;
+}
+async function showCompare() {
+  const out = await call("elsevier_journal_lookup", { journals: view.picked });
+  const list = out.journals.filter((j) => !j.query);
+  const lower = ["firstDecisionDays", "decisionAfterReviewDays", "acceptanceDays", "onlinePublicationDays", "apcUsd"];
+  const higher = ["meanCitedness2y", "hIndex", "worksCount"];
+  const body = [el("tr", {}, el("th"), list.map((j) => el("th", { style: "color:inherit;font-weight:600", text: j.title })))];
+  for (const [key, label] of Object.entries(L.cmpRows)) {
+    const values = list.map((j) => j[key]);
+    const numbers = values.filter((v) => typeof v === "number");
+    const best = lower.includes(key) ? Math.min(...numbers) : higher.includes(key) ? Math.max(...numbers) : null;
+    body.push(el("tr", {}, el("th", { text: label }), values.map((v) => {
+      let text = v == null ? L.none : Array.isArray(v) ? v.slice(0, key === "topics" ? 4 : 3).join(key === "topics" ? " · " : ", ") : typeof v === "boolean" ? (v ? L.yes : L.no) : key === "primaryField" ? fieldName(v) : String(v);
+      return el("td", { class: numbers.length > 1 && v === best ? "best" : null, text });
+    })));
+  }
+  $("compareTitle").textContent = L.compareTitle;
+  $("compareBody").replaceChildren(el("table", {}, el("tbody", {}, body)));
+  $("compareDlg").showModal();
+}
+
+/* ── Paste review speed ─────────────────────────────────────── */
+function openPaste(j) {
+  $("pJournal").value = j ? j.title : "";
+  $("pText").value = "";
+  $("pNote").textContent = "";
+  const slug = j && j.title.toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  $("pOpen").href = slug ? `https://www.sciencedirect.com/journal/${slug}` : "https://www.sciencedirect.com/browse/journals-and-books";
+  $("pasteDlg").showModal();
+  $("pText").focus();
+}
+async function savePaste() {
+  const text = $("pText").value.trim();
+  if (!text) { $("pNote").textContent = L.pText; $("pNote").className = "note error"; return; }
+  $("pNote").className = "note"; $("pNote").textContent = L.saving;
+  try {
+    const out = await call("elsevier_journal_record", { journal: $("pJournal").value.trim(), text, source: "ScienceDirect journal page, pasted on the Elsevier journals page" });
+    const names = { firstDecisionDays: L.legend[0], decisionAfterReviewDays: L.legend[1], acceptanceDays: L.legend[2], onlinePublicationDays: L.legend[3] };
+    $("pNote").textContent = L.saved(out.saved.title, (out.readFromText || []).map((f) => names[f] || f));
+    await search(true);
+  } catch (e) { $("pNote").className = "note error"; $("pNote").textContent = err(e); }
+}
+
+/* ── Wiring ─────────────────────────────────────────────────── */
+function label() {
+  $("q").placeholder = L.search; $("q").value = view.q;
+  $("ask").textContent = L.ask;
+  $("pasteTitle").textContent = L.pasteTitle; $("pasteHint").textContent = L.pasteHint;
+  $("pJournal").placeholder = L.pJournal; $("pText").placeholder = L.pText;
+  $("pSave").textContent = L.save; $("pOpen").textContent = L.openSd;
+  document.querySelectorAll("[data-close]").forEach((b) => { b.textContent = L.close; b.onclick = () => b.closest("dialog").close(); });
+}
+let typing;
+$("q").addEventListener("input", () => { const was = view.q.trim(); view.q = $("q").value; if (!was && view.q.trim()) view.sort = "relevance"; keep(); clearTimeout(typing); typing = setTimeout(() => search(true), 350); });
+$("ask").addEventListener("click", () => {
+  const parts = [view.field && fieldName(view.field), view.subfield, view.q.trim()].filter(Boolean);
+  const scope = parts.length ? (cn ? `（方向：${parts.join(" / ")}）` : ` (direction: ${parts.join(" / ")})`) : "";
+  const picked = view.picked.length ? (cn ? `，重点考虑：${view.picked.join("、")}` : `, considering ${view.picked.join(", ")}`) : "";
+  // Older SomniQ returns nothing here; newer returns a Promise that says why when it refuses.
+  Promise.resolve(somniq.prompt(L.askText(scope + picked))).catch((e) => { $("hint").textContent = err(e); });
+});
+$("compare").addEventListener("click", () => showCompare().catch((e) => { $("hint").textContent = err(e); }));
+$("clearPick").addEventListener("click", () => { view.picked = []; keep(); drawTray(); drawResults(); });
+$("pSave").addEventListener("click", savePaste);
+
+somniq.ready().then(async ({ locale, language }) => {
+  cn = (locale || language) === "cn";
+  L = cn ? T.cn : T.en;
+  document.documentElement.lang = cn ? "zh-CN" : "en";
+  label(); drawTray();
+  $("results").replaceChildren(el("div", { class: "empty muted", text: "…" }));
+  try { await loadTree(); } catch (e) { $("hint").textContent = err(e); }
+  await search(true);
+});
+</script>
+</body>
+</html>

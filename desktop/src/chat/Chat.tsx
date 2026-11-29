@@ -10,6 +10,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -58,6 +59,7 @@ import { TASKS_COPY } from "../tasks/i18n";
 
 const Tasks = lazy(() => import("../tasks/Tasks"));
 import ChatComposer from "./ChatComposer";
+import { ChatHeaderControls } from "./ChatSessionControls";
 import CommandSelection from "./CommandSelection";
 import ChatSidebar from "./ChatSidebar";
 import ChatThread, { type ChatStarter } from "./ChatThread";
@@ -71,13 +73,17 @@ import {
   makeSession,
   migrateTurn,
   textFromTurn,
+  finalReplyFromTurn,
 } from "./model";
 import { fileChangeSummaryFromTurns } from "./toolSummaries";
 import WorkflowFlow from "./WorkflowFlow";
 import ChatPluginPanel from "../extensions/ChatPluginPanel";
 import ChatBriefGlances from "../extensions/ChatBriefGlances";
 import PluginPanelIcon from "../extensions/PluginPanelIcon";
-import { PLUGIN_PAGE_ACTION_EVENT, uiPanelKey, uiText, useChatPluginPanels, type PluginPageAction } from "../extensions/useChatPluginPanels";
+import { PLUGIN_PAGE_ACTION_EVENT, requestPluginPage, uiPanelKey, uiText, useChatPluginPanels, type PluginPageAction } from "../extensions/useChatPluginPanels";
+import { PLUGIN_PANEL_OPEN_EVENT, samePluginProject, type PluginPanelOpen } from "../api/plugins";
+import PluginEventsBar, { pluginEventsPrompt, usePluginEvents } from "./PluginEventsBar";
+import { MAX_SESSION_PLAN_STEPS, MAX_SESSION_REPLY_CHARS, publishChatSession, registerPluginAskHandler } from "./pluginChatBridge";
 import type { ActiveUiPanel } from "../api/plugins";
 import ScheduledTasks from "../scheduled/ScheduledTasks";
 import { useChatSessions } from "./useChatSessions";
@@ -533,8 +539,23 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
   useScopedSelectAll(chatMainRef);
 
   const composer = useChatComposer({ currentSession, currentSessionRef, updateSession, setDraft });
+  // Plugin updates go with the next turn of a conversation of their project (primary Chat only).
+  const pluginEventsProject = useRef<string | undefined>(undefined);
+  const pluginEventsApi = useRef<{ refresh: () => Promise<import("../api/plugins").PluginEvent[]>; take: (ids?: string[]) => Promise<import("../api/plugins").PluginEvent[]> } | null>(null);
+  const preparePluginEvents = useCallback(async (projectId: string) => {
+    if (embedded || !pluginEventsProject.current || projectId !== currentProject?.id) return undefined;
+    const pending = await pluginEventsApi.current?.refresh();
+    if (!pending?.length) return undefined;
+    const ids = pending.map((event) => event.id);
+    return {
+      events: pending,
+      confirm: async () => { await pluginEventsApi.current?.take(ids); },
+    };
+  }, [currentProject?.id, embedded]);
   const run = useChatRun({
     prepareEditorContext,
+    preparePluginEvents,
+    materializeCurrentSession,
     currentId,
     currentSession,
     currentSessionRef,
@@ -568,10 +589,15 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
   const pluginProjectPath = currentSession && currentSession.projectId === currentProject?.id && !currentSession.remoteAgent
     ? currentProject.path : undefined;
   const pluginPanels = useChatPluginPanels(pluginProjectPath);
+  const pluginEvents = usePluginEvents(embedded ? undefined : pluginProjectPath);
+  pluginEventsProject.current = embedded ? undefined : pluginProjectPath;
+  pluginEventsApi.current = embedded ? null : { refresh: pluginEvents.refresh, take: pluginEvents.take };
   const briefGlances = useChatPluginPanels(pluginProjectPath, "chat.brief");
   const [sideTaskTabs, setSideTaskTabs] = useState<SidePanelTab[]>([]);
   const [activeSideTaskId, setActiveSideTaskId] = useState<string | null>(null);
   const [sideTaskPaneOpen, setSideTaskPaneOpen] = useState(false);
+  const sideSlotRef = useRef<HTMLElement>(null);
+  const panelToolsRef = useRef<HTMLDivElement>(null);
   const [hydratedSidePanelKey, setHydratedSidePanelKey] = useState<string | null>(null);
   const [sidePanelWidth, setSidePanelWidth] = useState<number | null>(storedSidePanelWidth);
   const [agentPeers, setAgentPeers] = useState<ComputePeer[]>([]);
@@ -1357,6 +1383,44 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     };
   }, [currentSession?.id, currentSession?.remoteAgent]);
   const workflowTodos = turnTodos ?? persistedTodos[currentId] ?? [];
+  // What plugin pages with `chat.session` see of the primary conversation.
+  const lastReply = useMemo(() => {
+    for (let index = turns.length - 1; index >= 0; index--) {
+      const turn = turns[index];
+      if (turn.role === "assistant" && !turn.streaming && !turn.error) {
+        const reply = finalReplyFromTurn(turn) || textFromTurn(turn);
+        // The end of a long answer is its conclusion.
+        return reply.length > MAX_SESSION_REPLY_CHARS ? `…${reply.slice(-MAX_SESSION_REPLY_CHARS)}` : reply;
+      }
+    }
+    return "";
+  }, [turns]);
+  useEffect(() => {
+    if (embedded) return;
+    publishChatSession(currentSession && !currentSession.remoteAgent ? {
+      id: currentSession.id,
+      title: currentSession.title,
+      projectPath: pluginProjectPath ?? null,
+      running: currentChatBusy,
+      plan: workflowTodos.slice(0, MAX_SESSION_PLAN_STEPS).map((todo) => ({ content: todo.content.slice(0, 240), status: todo.status })),
+      lastReply,
+      turns: currentSession.turnCount ?? turns.length,
+    } : null);
+  }, [embedded, currentSession?.id, currentSession?.title, currentSession?.remoteAgent, currentSession?.turnCount, pluginProjectPath, currentChatBusy, workflowTodos, lastReply, turns.length]);
+  // A plugin page's question becomes a turn in the primary Chat (see pluginChatBridge).
+  const askFromPlugin = run.askFromPlugin;
+  useEffect(() => {
+    if (embedded) return;
+    return registerPluginAskHandler((request) => {
+      if (!currentSessionRef.current) {
+        return Promise.reject(new Error("No conversation is open to ask"));
+      }
+      if (!pluginProjectPath || !samePluginProject(request.projectPath, pluginProjectPath)) {
+        return Promise.reject(new Error("The open conversation belongs to another project"));
+      }
+      return askFromPlugin(request);
+    });
+  }, [embedded, askFromPlugin, pluginProjectPath, currentSessionRef]);
   const workflowFileChanges = useMemo(
     () => latestFileChangesFromTurns(turns, currentProject?.path),
     [currentProject?.path, turns],
@@ -1616,7 +1680,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     if (!panelSend) return;
     setPanelSend(null);
     // Send only the text the click put there, in the conversation it was
-    // clicked in. A busy chat keeps it in the composer instead.
+    // clicked in. A busy chat queues it behind the running turn.
     if (currentSession?.id === panelSend.sessionId && composer.input === panelSend.text && composer.attachments.length === 0) void sendRef.current();
   }, [panelSend, currentSession?.id, composer.input, composer.attachments.length]);
 
@@ -1625,9 +1689,10 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     const root = currentProject?.path.replace(/[\\/]+$/, "");
     if (root) openSideFile(`${root}${root.includes("\\") ? "\\" : "/"}${root.includes("\\") ? path.replace(/\//g, "\\") : path}`);
   }, [currentProject?.path, openSideFile]);
-  // A plugin page in the navigation rail hands its clicks here. Only a
-  // conversation of the page's own project is sent to without a second look.
+  // A plugin page in the navigation rail hands its clicks here. Only the
+  // primary Chat handles them, and only for the page's own project.
   useEffect(() => {
+    if (embedded) return;
     const act = (event: Event) => {
       const action = (event as CustomEvent<PluginPageAction>).detail;
       if (action.type === "prompt") runPanelPrompt(action.text, action.send && Boolean(pluginProjectPath));
@@ -1635,7 +1700,33 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     };
     window.addEventListener(PLUGIN_PAGE_ACTION_EVENT, act);
     return () => window.removeEventListener(PLUGIN_PAGE_ACTION_EVENT, act);
-  }, [runPanelPrompt, openPanelFile, pluginProjectPath]);
+  }, [embedded, runPanelPrompt, openPanelFile, pluginProjectPath]);
+  // The agent asked to show a panel (`PluginPanel open`): only from the
+  // conversation the user is in, and only a panel of its project.
+  useEffect(() => {
+    if (embedded) return;
+    const open = (event: Event) => {
+      const asked = (event as CustomEvent<PluginPanelOpen>).detail;
+      if (!asked || !pluginProjectPath || !samePluginProject(asked.projectPath, pluginProjectPath)) return;
+      if (asked.sessionId && asked.sessionId !== currentSessionRef.current?.id) return;
+      const sidebar = pluginPanels.panels.find((panel) => panel.pluginName === asked.pluginName && panel.id === asked.panelId);
+      if (sidebar) {
+        openPluginPanel(sidebar);
+        setTab("chat");
+        return;
+      }
+      const brief = briefGlances.panels.find((panel) => panel.pluginName === asked.pluginName && panel.id === asked.panelId);
+      if (brief) {
+        setSideTaskPaneOpen(false);
+        projectBrief.setHidden(false);
+        setTab("chat");
+        return;
+      }
+      requestPluginPage(asked.pluginName, asked.panelId);
+    };
+    window.addEventListener(PLUGIN_PANEL_OPEN_EVENT, open);
+    return () => window.removeEventListener(PLUGIN_PANEL_OPEN_EVENT, open);
+  }, [embedded, pluginProjectPath, pluginPanels.panels, briefGlances.panels, openPluginPanel, projectBrief, setTab, currentSessionRef]);
 
   const startFromPrompt = useCallback((prompt: string) => {
     const session = currentSessionRef.current;
@@ -1737,6 +1828,93 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     && !sideTaskPaneOpen
     && !projectBrief.hidden
     && projectBriefAvailable;
+
+  // Per-chat controls (permission, computer use, Git, context). The main chat
+  // shows them in the window header; an embedded chat has no header, so its
+  // composer keeps them.
+  const headerPortal = !embedded && tab === "chat" ? document.getElementById("app-chat-actions-portal") : null;
+  const sessionPermission = currentSession?.remoteAgent || workflowSession ? null : run.permission;
+  // Only a local chat the user drives: remote agents, workflows and work tasks
+  // run elsewhere or unattended.
+  const computerUseAvailable = !(currentSession?.remoteAgent || workflowSession || workTaskSession);
+  const sessionGitWorkspace = !currentSession?.remoteAgent && currentProject ? projectBrief.repository : undefined;
+  const sessionContextTracked = !(currentSession?.remoteAgent || workflowSession);
+
+  // With the side panel open, the header's last group (project summary, panel
+  // toggle) spans exactly the panel's width, so everything before it — this
+  // chat's controls, export and delete — stays above the main chat it acts on.
+  // When that column is too narrow, the controls first drop their labels, and
+  // if even that does not fit the header keeps its natural layout. Set on the
+  // elements directly: it is re-measured on resize and must not re-render.
+  const sidePanelShown = Boolean(headerPortal) && sideTaskPaneOpen && navigationTabs.length > 0;
+  useLayoutEffect(() => {
+    const slot = sideSlotRef.current;
+    const tools = panelToolsRef.current;
+    if (!tools) return;
+    const row = tools.closest<HTMLElement>(".app-head-actions");
+    const session = () => row?.querySelector<HTMLElement>(".chat-head-session") ?? null;
+    const reset = () => {
+      tools.style.minWidth = "";
+      const controls = session();
+      controls?.classList.remove("is-compact");
+      if (controls) controls.style.flexShrink = "";
+    };
+    if (!sidePanelShown || !slot || !row || typeof ResizeObserver === "undefined") {
+      reset();
+      return;
+    }
+    const head = row.closest<HTMLElement>(".app-head");
+    // The flex items of the header row; the portal wrapper is `display: contents`.
+    const items = () => Array.from(row.children).flatMap((child) => (
+      getComputedStyle(child).display === "contents" ? Array.from(child.children) : [child]
+    )).filter((item) => item !== tools);
+    const tryWidth = (width: number) => {
+      const natural = items().map((item) => item.getBoundingClientRect().width);
+      const headHeight = head?.getBoundingClientRect().height ?? 0;
+      // The project name gives way first; the controls keep their size.
+      const controls = session();
+      if (controls) controls.style.flexShrink = "0";
+      tools.style.minWidth = `${width}px`;
+      // Nothing may be squeezed, except that the project name may truncate a little.
+      const fits = (head?.getBoundingClientRect().height ?? 0) <= headHeight + 1
+        && row.scrollWidth <= row.clientWidth + 1
+        && items().every((item, index) => {
+          const before = natural[index] ?? 0;
+          const floor = item.matches(".project-switcher") ? Math.min(before, 160) : before;
+          return item.getBoundingClientRect().width >= floor - 0.5;
+        });
+      if (!fits) tools.style.minWidth = "";
+      return fits;
+    };
+    const measure = () => {
+      reset();
+      const slotRect = slot.getBoundingClientRect();
+      const toolsRect = tools.getBoundingClientRect();
+      const width = Math.round(toolsRect.right - slotRect.left);
+      if (slotRect.width === 0 || width <= toolsRect.width) return;
+      if (tryWidth(width)) return;
+      session()?.classList.add("is-compact");
+      if (!tryWidth(width)) reset();
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(slot);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+      reset();
+    };
+  }, [
+    sidePanelShown,
+    currentId,
+    language,
+    computerUseAvailable,
+    computerUse.enabled,
+    sessionPermission?.mode,
+    sessionGitWorkspace?.branch,
+    sessionGitWorkspace?.files?.length,
+  ]);
 
   return (
     <div
@@ -1867,7 +2045,27 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
           </div>
         )}
 
-        {!embedded && tab === "chat" && document.getElementById("app-chat-actions-portal") && createPortal(
+        {headerPortal && createPortal(
+          <>
+          {!workTaskSession && (
+            <ChatHeaderControls
+              busy={currentChatBusy}
+              permission={sessionPermission}
+              permissionBusy={run.permissionBusy}
+              onPermissionChange={run.changePermission}
+              computerUse={computerUseAvailable
+                ? { enabled: computerUse.enabled, busy: computerUse.busy, onChange: (enabled) => void computerUse.change(enabled) }
+                : null}
+              gitWorkspace={sessionGitWorkspace}
+              onOpenGit={addCodeReview}
+              onRefreshGit={async () => { await projectBrief.refresh(); }}
+              onInitializeGit={initializeGitWorkspace}
+              onSwitchGitBranch={switchGitBranch}
+              onCreateGitBranch={createGitBranch}
+              contextUsed={sessionContextTracked ? run.estimatedTokens : undefined}
+              contextMax={sessionContextTracked ? run.contextMax : null}
+            />
+          )}
           <div className="chat-head-actions" data-tauri-drag-region style={{ display: "flex", alignItems: "center", gap: "6px" }}>
             {status?.memoryFiles != null && status.memoryFiles > 0 && (
               <MemoryBadge count={status.memoryFiles} />
@@ -1909,7 +2107,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
               </button>
             </div>
             {!status?.ready && <button onClick={() => setTab("settings")}>{copy.settings}</button>}
-            <div className="chat-head-actions-group">
+            <div ref={panelToolsRef} className="chat-head-actions-group chat-head-panel-tools">
               {(pluginPanels.panels.length > 0 || pluginPanels.error) && (
                 <button type="button" className="chat-export-btn" aria-label={tr(language, "打开插件面板", "Open plugin panel", "Abrir panel del plugin")}
                   title={pluginPanels.error || (tr(language, "打开插件面板", "Open plugin panel", "Abrir panel del plugin"))}
@@ -1965,8 +2163,9 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
                 </svg>
               </button>
             </div>
-          </div>,
-          document.getElementById("app-chat-actions-portal")!
+          </div>
+          </>,
+          headerPortal,
         )}
         {tab === "scheduled" ? (
           <ScheduledTasks onOpenSession={openScheduledSession} />
@@ -1992,6 +2191,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
           onEdit={edit}
           onRetry={run.retry}
           onContinue={run.continueStopped}
+          onQuote={composer.quoteInComposer}
           onLoadOmittedTurn={loadOmittedTurn}
           isOmittedTurnLoading={isOmittedTurnLoading}
           hasEarlierTurns={Boolean(
@@ -2061,6 +2261,15 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
           </div>
         ) : (
         <ChatComposer
+          above={!embedded && pluginProjectPath ? (
+            <PluginEventsBar
+              events={pluginEvents.events}
+              language={language}
+              busy={currentChatBusy}
+              onDismiss={(ids) => { void pluginEvents.take(ids); }}
+              onSend={() => runPanelPrompt(pluginEventsPrompt(language), true)}
+            />
+          ) : undefined}
           input={composer.input}
           commands={commands.desktopCommands}
           skills={commands.skills}
@@ -2069,12 +2278,11 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
           ready={Boolean(status?.ready)}
           editing={Boolean(editingTurnId)}
           focusRequest={composer.focusRequest}
-          permission={currentSession?.remoteAgent || workflowSession ? null : run.permission}
+          sessionControlsInHeader={Boolean(headerPortal)}
+          permission={sessionPermission}
           permissionBusy={run.permissionBusy}
           onPermissionChange={run.changePermission}
-          // Only a local chat the user drives: remote agents, workflows and
-          // work tasks run elsewhere or unattended.
-          computerUse={currentSession?.remoteAgent || workflowSession || workTaskSession
+          computerUse={!computerUseAvailable
             ? null
             : {
                 enabled: computerUse.enabled,
@@ -2100,14 +2308,14 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
           reasoningOptions={run.reasoning.options}
           reasoningBusy={run.reasoningBusy}
           onReasoningEffortChange={run.changeReasoningEffort}
-          contextUsed={currentSession?.remoteAgent || workflowSession ? undefined : run.estimatedTokens}
-          contextMax={currentSession?.remoteAgent || workflowSession ? null : run.contextMax}
+          contextUsed={sessionContextTracked ? run.estimatedTokens : undefined}
+          contextMax={sessionContextTracked ? run.contextMax : null}
           contextStatus={currentSession?.remoteAgent || workflowSession ? null : run.currentContextNotice}
           onContextStatusDismiss={run.dismissContextNotice}
           onInputChange={updateComposerInput}
           onAttachmentsChange={composer.setAttachments}
           attachmentsEnabled={!currentSession?.remoteAgent && !workflowSession}
-          gitWorkspace={!currentSession?.remoteAgent && currentProject ? projectBrief.repository : undefined}
+          gitWorkspace={sessionGitWorkspace}
           onOpenGit={addCodeReview}
           onRefreshGit={async () => { await projectBrief.refresh(); }}
           onInitializeGit={initializeGitWorkspace}
@@ -2129,6 +2337,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
       </main>
       {navigationTabs.length > 0 && (
         <aside
+          ref={sideSlotRef}
           id="side-task-panel"
           className="side-task-slot"
           aria-label={navigationCopy.label}
@@ -2297,7 +2506,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
           onOpenInWorkspace={openWorkflowFile}
           onOpenInSidePanel={openSideFile}
           onClose={() => composer.setFileMenu(null)}
-          onAttach={(path, content) => void composer.attachFileFromMenu(path, content)}
+          onAttach={(path, content, options) => void composer.attachFileFromMenu(path, content, options)}
         />
       )}
     </div>

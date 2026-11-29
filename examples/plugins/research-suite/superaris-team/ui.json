@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 3,
+  "panels": [
+    {
+      "id": "board",
+      "slot": "nav.page",
+      "title": {
+        "en": "Research team",
+        "cn": "研究团队",
+        "es": "Equipo de investigación"
+      },
+      "icon": "users",
+      "order": 20,
+      "scope": "project",
+      "page": "./board/index.html",
+      "proposeTasks": true,
+      "chat": {
+        "ask": true,
+        "session": true,
+        "events": true
+      },
+      "tools": [
+        {
+          "name": "team_status",
+          "auto": true
+        },
+        {
+          "name": "team_check"
+        },
+        {
+          "name": "team_acknowledge"
+        },
+        {
+          "name": "team_report",
+          "auto": true
+        }
+      ],
+      "widgets": []
+    },
+    {
+      "id": "team",
+      "slot": "chat.sidebar",
+      "title": {
+        "en": "Team",
+        "cn": "团队",
+        "es": "Equipo"
+      },
+      "icon": "users",
+      "order": 20,
+      "scope": "project",
+      "page": "./board/index.html",
+      "proposeTasks": true,
+      "chat": {
+        "ask": true,
+        "session": true,
+        "events": true
+      },
+      "tools": [
+        {
+          "name": "team_status",
+          "auto": true
+        },
+        {
+          "name": "team_check"
+        },
+        {
+          "name": "team_report",
+          "auto": true
+        }
+      ],
+      "widgets": []
+    }
+  ]
+}

@@ -15,6 +15,7 @@ import {
 import { externalTextDiff, type ExternalTextDiff } from "../diff/externalChangeDiff";
 import { useStore } from "../store";
 import { languageLocale, tr, type Language } from "../language";
+import { confirmDialog } from "../ui/appDialog";
 import { TYPESET_EDITOR_COPY } from "./i18n";
 
 const OPERATION_LABELS: Record<Language, Record<string, string>> = {
@@ -214,11 +215,14 @@ export default function TypesetHistoryPanel({
   };
 
   const restoreProject = async (entry: TypesetProjectRevisionSummary) => {
-    if (!window.confirm(t(
-      "恢复整个项目会还原文件、删除后来新增的文件，并恢复评论。继续吗？",
-      "Restoring the whole project reverts files, deletes files added since, and restores comments. Continue?",
-      "Restaurar todo el proyecto revierte los archivos, elimina los archivos añadidos después y restaura los comentarios. ¿Continuar?",
-    ))) return;
+    if (!(await confirmDialog({
+      message: t(
+        "恢复整个项目会还原文件、删除后来新增的文件，并恢复评论。继续吗？",
+        "Restoring the whole project reverts files, deletes files added since, and restores comments. Continue?",
+        "Restaurar todo el proyecto revierte los archivos, elimina los archivos añadidos después y restaura los comentarios. ¿Continuar?",
+      ),
+      tone: "danger",
+    }))) return;
     setBusy(`project:${entry.id}`);
     setError(null);
     try {

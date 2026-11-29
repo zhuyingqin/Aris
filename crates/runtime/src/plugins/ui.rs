@@ -127,8 +127,38 @@ pub struct UiPanel {
     /// `auto`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<UiPanelTool>,
+    /// What the panel's page may do with the conversation. Each switch is
+    /// listed on the approval card.
+    #[serde(default, skip_serializing_if = "UiPanelChat::is_empty")]
+    pub chat: UiPanelChat,
     #[serde(default)]
     pub widgets: Vec<UiWidget>,
+}
+
+/// A page's ties to the conversation (`"chat": { ... }` on a panel).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiPanelChat {
+    /// `somniq.ask(text)`: after the user's click, send a message into the
+    /// current conversation as a turn marked with the plugin, and get the
+    /// reply back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask: bool,
+    /// `somniq.session()` / `onSession`: read the current conversation's id,
+    /// whether it is running, its task plan and its last reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session: bool,
+    /// `somniq.notify(update)`, and the package's MCP servers' event outbox:
+    /// post updates the user sees and the next turn receives as context.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub events: bool,
+}
+
+impl UiPanelChat {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !(self.ask || self.session || self.events)
+    }
 }
 
 impl UiPanel {
@@ -1088,6 +1118,12 @@ pub(super) fn inspect_ui(
                 format!("proposeTasks is for a panel's own page: it needs schemaVersion {UI_SCHEMA_PAGE} and a page"),
             );
         }
+        if !panel.chat.is_empty() && !(pages && panel.page.is_some()) {
+            problem(
+                format!("{at}/chat"),
+                format!("chat (ask, session, events) is for a panel's own page: it needs schemaVersion {UI_SCHEMA_PAGE} and a page"),
+            );
+        }
         if let Some(file) = &panel.page {
             if let Err(error) = check_page(files, file, pages) {
                 problem(format!("{at}/page"), error);
@@ -1687,6 +1723,120 @@ impl PluginStore {
             value,
         };
         self.ui_apply(name, panel_id, session_id, None, action)
+    }
+
+    /// Atomically read, transform, validate, and replace one widget's value
+    /// inside a single `mutate()` lock so concurrent edits are not lost and
+    /// todo-item ids are only stripped for actual `TodoList` widgets.
+    pub fn ui_widget_patch<F>(
+        &self,
+        name: &str,
+        panel_id: &str,
+        session_id: &str,
+        widget_id: &str,
+        transform: F,
+    ) -> Result<UiPanelState, String>
+    where
+        F: FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
+    {
+        self.mutate(|| {
+            let panel = self.ui_panel(name, panel_id)?;
+            let session_id = scoped_session(&panel, session_id)?;
+            let path = self.ui_state_path(name, panel_id, session_id)?;
+            let mut state = self.read_ui_state(&path, name, &panel, session_id)?;
+            let next_revision = state
+                .revision
+                .checked_add(1)
+                .filter(|r| *r <= MAX_UI_REVISION)
+                .ok_or("UI revision limit reached")?;
+            let Some(widget) = panel.widget(widget_id).filter(|w| w.data_shape().is_some()) else {
+                return Err("Action is not allowed for this UI widget".into());
+            };
+            let current = match widget {
+                UiWidget::TodoList { .. } => state
+                    .todo_lists
+                    .get(widget_id)
+                    .map(|todos| {
+                        serde_json::Value::Array(
+                            todos
+                                .iter()
+                                .map(|item| {
+                                    serde_json::json!({
+                                        "text": item.text,
+                                        "completed": item.completed,
+                                    })
+                                })
+                                .collect(),
+                        )
+                    })
+                    .unwrap_or(serde_json::Value::Null),
+                UiWidget::Notes { .. } => state
+                    .notes
+                    .get(widget_id)
+                    .map(|text| serde_json::Value::String(text.clone()))
+                    .unwrap_or(serde_json::Value::Null),
+                _ => state
+                    .data
+                    .get(widget_id)
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            };
+            let value = transform(&current)?;
+            let expected = |error: String| {
+                format!(
+                    "The {} widget {widget_id} takes {}: {error}",
+                    widget.type_name(),
+                    widget.data_shape().unwrap_or_default()
+                )
+            };
+            let outside = || expected("a value is outside the limits".into());
+            match widget {
+                UiWidget::TodoList { .. } => {
+                    let items: Vec<TodoInput> = parse(&value).map_err(expected)?;
+                    if items.len() > MAX_TODOS
+                        || items.iter().any(|item| !short(&item.text, MAX_TODO_CHARS))
+                    {
+                        return Err(outside());
+                    }
+                    let todos = items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, item)| UiTodo {
+                            id: format!("t{next_revision}-{index}"),
+                            text: item.text.trim().into(),
+                            completed: item.completed,
+                        })
+                        .collect();
+                    state.todo_lists.insert(widget_id.into(), todos);
+                }
+                UiWidget::Notes { .. } => {
+                    let text: String = parse(&value).map_err(expected)?;
+                    if text.chars().count() > MAX_LONG_TEXT_CHARS {
+                        return Err(outside());
+                    }
+                    state.notes.insert(widget_id.into(), text);
+                }
+                _ => {
+                    check_data(widget, &value).map_err(expected)?;
+                    state.data.insert(widget_id.into(), value);
+                }
+            }
+            state.revision = next_revision;
+            let saved = StoredState {
+                schema_version: 1,
+                plugin_name: name.into(),
+                panel_id: panel_id.into(),
+                session_id: session_id.into(),
+                state: state.clone(),
+            };
+            fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+            let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
+            if bytes.len() > MAX_UI_STATE_BYTES {
+                return Err("Plugin UI state exceeds 2 MiB".into());
+            }
+            crate::atomic_file::write_replace_unlocked(&path, &bytes).map_err(|e| e.to_string())?;
+            Ok(state)
+        })
     }
 
     pub fn ui_state_update(

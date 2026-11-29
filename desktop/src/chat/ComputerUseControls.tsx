@@ -198,7 +198,7 @@ export function ComputerUsePill({
       disabled={disabled}
       onClick={() => onChange(!enabled)}
       title={enabled
-        ? tr(language, "关闭电脑操作模式，恢复本对话的全部工具", "Turn computer-use mode off and restore this chat's tools", "Desactivar el modo de uso del ordenador y restaurar las herramientas de este chat")
+        ? tr(language, "电脑操作模式已开启：本对话只能读项目文件、向你提问，并在你同意后只读查看你选的一个窗口；Shell、代码执行、MCP、插件和项目 hooks 已停用，调用会被直接拒绝。点击关闭并恢复全部工具", "Computer-use mode is on: this chat can only read project files, ask you questions and, with your consent, view one window you pick (read-only); shell, code execution, MCP, plugins and project hooks are disabled and calls to them are refused. Click to turn it off and restore all tools", "El modo de uso del ordenador está activado: este chat solo puede leer archivos del proyecto, hacerte preguntas y, con tu permiso, ver una ventana que elijas (solo lectura); shell, ejecución de código, MCP, complementos y hooks del proyecto están desactivados y sus llamadas se rechazan. Haz clic para desactivarlo y restaurar todas las herramientas")
         : tr(language, "开启电脑操作模式：本对话只能读文件、提问，并在你同意后只读查看你指定的一个窗口；Shell、代码执行、MCP、插件和项目 hooks 全部停用", "Turn computer-use mode on: this chat can only read files, ask you, and with your consent view one window you pick (read-only); shell, code execution, MCP, plugins and project hooks are disabled", "Activar el modo de uso del ordenador: este chat solo puede leer archivos, preguntarte y, con tu permiso, ver una ventana que elijas (solo lectura); se desactivan shell, ejecución de código, MCP, complementos y hooks del proyecto")}
     >
       <SvgIcon name="desktop" size={13} />
@@ -207,49 +207,36 @@ export function ComputerUsePill({
   );
 }
 
+/**
+ * One-line strip shown only while a computer-use turn of this chat is running.
+ * When the mode is merely on, the red composer pill is the indicator and its
+ * tooltip carries the explanation, so nothing sits above the composer.
+ */
 export function ComputerUseBanner({
   language,
-  controlling,
   controlSinceMs,
   observingTitle = null,
   onStop,
 }: {
   language: Language;
-  controlling: boolean;
   controlSinceMs: number | null;
   observingTitle?: string | null;
   onStop: () => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!controlling) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [controlling]);
+  }, []);
+  const title = controlTitle(language, observingTitle);
   return (
-    <div className={`chat-computer-use-banner${controlling ? " is-controlling" : ""}`} role="status">
+    <div className="chat-computer-use-banner" role="status">
       <span className="chat-computer-use-dot" aria-hidden="true" />
-      <div className="chat-computer-use-text">
-        <strong>
-          {controlling
-            ? controlTitle(language, observingTitle)
-            : tr(language, "电脑操作模式已开启", "Computer-use mode is on", "El modo de uso del ordenador está activado")}
-          {controlling && controlSinceMs ? <span className="chat-computer-use-elapsed">{formatElapsed(now - controlSinceMs)}</span> : null}
-        </strong>
-        <span>
-          {tr(
-            language,
-            "本对话只能读项目文件、向你提问，并在你同意后只读查看你选的一个窗口；Shell、代码执行、MCP、插件和项目 hooks 已停用，调用会被直接拒绝。运行时每块屏幕顶部会显示提示条。",
-            "This chat can only read project files, ask you questions and, with your consent, view one window you pick (read-only). Shell, code execution, MCP, plugins and project hooks are disabled, and calls to them are refused. While it runs, a banner shows at the top of every screen.",
-            "Este chat solo puede leer archivos del proyecto, hacerte preguntas y, con tu permiso, ver una ventana que elijas (solo lectura). Shell, ejecución de código, MCP, complementos y hooks del proyecto están desactivados y sus llamadas se rechazan. Mientras se ejecuta, aparece un aviso en la parte superior de cada pantalla.",
-          )}
-        </span>
-      </div>
-      {controlling && (
-        <button type="button" className="chat-computer-use-stop" onClick={onStop}>
-          {tr(language, "停止", "Stop", "Detener")}
-        </button>
-      )}
+      <span className="chat-computer-use-title" title={title}>{title}</span>
+      {controlSinceMs ? <span className="chat-computer-use-elapsed">{formatElapsed(now - controlSinceMs)}</span> : null}
+      <button type="button" className="chat-computer-use-stop" onClick={onStop}>
+        {tr(language, "停止", "Stop", "Detener")}
+      </button>
     </div>
   );
 }

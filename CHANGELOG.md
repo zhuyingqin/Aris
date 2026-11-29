@@ -1,5 +1,46 @@
 # ARIS-Code Changelog
 
+## v0.4.94 (2026-11-28)
+
+- **Queued messages are easier to see in Chat** — while a turn runs, the send
+  button stays where it always is and queues the message for after the turn
+  (greyed only while the box is empty). Stop sits beside it as a quieter
+  outlined button with a turning arc. The input says "Enter queues it for
+  after this turn", queued messages are numbered, and plugin updates sit in the
+  same tray as the queue inside the input card, so both always match its
+  width. "Hand to SomniQ" on plugin updates now queues while a turn runs
+  instead of being disabled.
+- **Long bulk work runs as a job** — a job ledger with a host-driven per-item
+  loop that stops on progress rather than on attempt counts. A `JobStart`
+  approval card in Chat and a jobs area on the To-dos page show and control
+  each job. Checkpoints no longer block the write that finishes an item.
+- **Scheduled tasks from Chat** — `ScheduleCreate` / `ScheduleList` /
+  `ScheduleView` / `ScheduleEdit` with an approval card, so the model no
+  longer creates Windows scheduled tasks by hand.
+- **Plugins and Chat talk to each other** — pages can ask the chat, read the
+  session and post updates (`chat.ask`, `chat.session`, `chat.events`).
+  `PluginPanel` can patch, open and send. Pending plugin updates are shown
+  above the input and handed to the next turn.
+- **Plugin pages: design constraints lifted** — pages may use the network and
+  `localStorage`, see their host context, size split views by content, and
+  the host probes web panels and reloads them once reachable. Authoring
+  previews render the page and return a screenshot to the model.
+- **Skills synced with upstream** — skill bodies trimmed (about 859 KB → 498
+  KB) and the system prompt shortened by about 21k characters per turn. New
+  `lean-formalize` and `paper-poster-html` skills, shared references and helper
+  tools (`evidence_check.py`, `threat_scan.py`, …).
+- **Prompt-cache and compaction** — sub-agent collaboration tools travel
+  together so reaching the agent cap no longer triggers a mid-turn
+  `ToolSearch`. Recent tools are derived from the saved session. Normal
+  compaction no longer re-summarizes an existing summary when nothing new
+  would be removed.
+- **Window header session controls**, shared context menus in the literature
+  sidebar (viewport clamping, keyboard navigation), Typeset explorer and
+  history fixes, and screenshot pin improvements.
+- **Example plugins**: `elsevier-journals` and `research-suite/superaris-team`.
+- Removed the unused `@xterm/*` and `mathlive` dependencies. Shell scripts are
+  checked out with LF line endings.
+
 ## v0.4.93 (2026-11-25)
 
 - **Computer-use mode (first version)** — a per-chat "Computer use" switch in

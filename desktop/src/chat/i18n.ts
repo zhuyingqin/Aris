@@ -20,6 +20,7 @@ export const CHAT_COPY: Record<Language, {
   unread: string;
   running: string;
   messagePlaceholder: string;
+  queuePlaceholder: string;
   configurePlaceholder: string;
   slashMenu: string;
   files: string;
@@ -100,6 +101,7 @@ export const CHAT_COPY: Record<Language, {
     unread: "未读",
     running: "运行中",
     messagePlaceholder: "给 SomniQ 发送消息",
+    queuePlaceholder: "正在回答…输入下一条，回车排队，本轮结束后自动发送",
     configurePlaceholder: "配置 API Key，或输入 /help",
     slashMenu: "斜杠菜单",
     files: "文件",
@@ -184,6 +186,7 @@ export const CHAT_COPY: Record<Language, {
     unread: "Unread",
     running: "Running",
     messagePlaceholder: "Message SomniQ",
+    queuePlaceholder: "Answering… type your next message; Enter queues it for after this turn",
     configurePlaceholder: "Configure an API key, or type /help",
     slashMenu: "Slash menu",
     files: "Files",
@@ -268,6 +271,7 @@ export const CHAT_COPY: Record<Language, {
     unread: "No leído",
     running: "En ejecución",
     messagePlaceholder: "Escribe a SomniQ",
+    queuePlaceholder: "Respondiendo… escribe el siguiente mensaje; Enter lo pone en cola para después de este turno",
     configurePlaceholder: "Configura una clave de API o escribe /help",
     slashMenu: "Menú de barra",
     files: "Archivos",

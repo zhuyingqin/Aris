@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api/plugins";
 import * as tauri from "../api/tauri";
 import PluginPage from "./PluginPage";
-import { pluginPageDocument } from "./pluginPageDocument";
+import { PAGE_NETWORK, PLUGIN_PAGE_SANDBOX, pluginPageDocument } from "./pluginPageDocument";
 
 vi.mock("../api/plugins", async (original) => ({
   ...(await original<typeof import("../api/plugins")>()), pluginsUiPage: vi.fn(), pluginsUiStateGet: vi.fn(), pluginsUiStateUpdate: vi.fn(), pluginsUiRunTool: vi.fn(), pluginsUiCancelTool: vi.fn(),
@@ -27,17 +27,20 @@ const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().enco
 const inner = (shell: string) => new DOMParser().parseFromString(shell, "text/html").querySelector("iframe")!.getAttribute("srcdoc")!;
 
 describe("pluginPageDocument", () => {
-  it("wraps the page in a script-less shell that forbids every frame load", () => {
+  it("lets the page use the network but never the app's own origins", () => {
     const shell = pluginPageDocument(file("<h1>Board</h1>"), "chan", { language: "en", theme, data: {} });
     const outer = new DOMParser().parseFromString(shell, "text/html");
-    expect(outer.querySelector("meta[http-equiv]")!.getAttribute("content")).toBe("frame-src 'none'");
+    expect(outer.querySelector("meta[http-equiv]")!.getAttribute("content")).toBe(`frame-src ${PAGE_NETWORK} data: blob:`);
     expect(outer.querySelectorAll("script")).toHaveLength(0);
     const frame = outer.querySelector("iframe")!;
-    expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+    expect(frame.getAttribute("sandbox")).toBe(PLUGIN_PAGE_SANDBOX);
+    expect(PLUGIN_PAGE_SANDBOX).not.toContain("allow-same-origin");
     const page = new DOMParser().parseFromString(frame.getAttribute("srcdoc")!, "text/html");
     const csp = page.querySelector("meta[http-equiv]")!.getAttribute("content")!;
-    for (const rule of ["default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'"]) expect(csp).toContain(rule);
-    expect(csp).not.toMatch(/https?:|\*/);
+    for (const rule of ["connect-src https: wss: http://localhost:* http://127.0.0.1:*", "script-src https:", "font-src https:"]) expect(csp).toContain(rule);
+    // Plain http anywhere would include the app (http://tauri.localhost) and Tauri's IPC (http://ipc.localhost).
+    expect(csp).not.toMatch(/(^|\s)(http:|\*)(\s|;|$)/);
+    expect(csp).not.toContain("localhost:1420");
     // The host's policy and bootstrap come before anything the package wrote.
     const source = frame.getAttribute("srcdoc")!;
     expect(source.indexOf("Content-Security-Policy")).toBeLessThan(source.indexOf("\"somniq\""));
@@ -127,7 +130,7 @@ describe("PluginPageFrame", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Focus board" })).toBeTruthy();
     expect(screen.getByText(/@local\/focus-board/)).toBeTruthy();
     expect(api.pluginsUiPage).toHaveBeenCalledWith("F:/project", "@local/focus-board", "focus-board");
-    expect(shell.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+    expect(shell.getAttribute("sandbox")).toBe(PLUGIN_PAGE_SANDBOX);
     expect(shell.getAttribute("sandbox")).not.toContain("allow-same-origin");
     const source = inner(shell.getAttribute("srcdoc")!);
     expect(source).toContain("<h1>Board</h1>");
@@ -195,38 +198,75 @@ describe("PluginPageFrame", () => {
     await waitFor(() => expect(results(3).at(-1)).toEqual(expect.objectContaining({ ok: false, error: expect.stringContaining("outside the limits") })));
   });
 
-  it("hands prompts to the composer without ever sending them, and files to the side panel", async () => {
+  it("hands prompts to the composer without ever sending them, and says why when it refuses", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       await mount();
       const channel = "chan-chan-chan-chan-chan";
+      let id = 0;
       // `gesture`: the bootstrap saw the user's own click or key press in the page.
+      const ask = async (method: string, args: Record<string, unknown>, gesture = true, source?: Window) => {
+        const call = ++id;
+        await deliver({ channel, type: "call", id: call, method, args, gesture }, source);
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        return post.mock.calls.map(([message]) => message).find((message) => message.type === "result" && message.id === call);
+      };
       const later = () => vi.setSystemTime(Date.now() + 1500);
-      await deliver({ channel, type: "prompt", text: "Plan next steps", send: true, gesture: true });
+      expect(await ask("prompt", { text: "Plan next steps" })).toMatchObject({ ok: true });
       expect(onAction).toHaveBeenLastCalledWith({ type: "prompt", text: "Plan next steps", send: false });
       later();
-      await deliver({ channel, type: "open-file", path: "results/log.md", gesture: true });
+      expect(await ask("openFile", { path: "results/log.md" })).toMatchObject({ ok: true });
       expect(onAction).toHaveBeenLastCalledWith({ type: "open-file", path: "results/log.md" });
-      // On its own, a page changes nothing the user is looking at.
+      // On its own, a page changes nothing the user is looking at, and is told so.
       later();
-      await deliver({ channel, type: "prompt", text: "Unasked", gesture: false });
-      await deliver({ channel, type: "open-panel", panel: "tasks" });
+      expect(await ask("prompt", { text: "Unasked" }, false)).toMatchObject({ ok: false, error: expect.stringContaining("click") });
+      expect(await ask("openPanel", { panel: "tasks" }, false)).toMatchObject({ ok: false, error: expect.stringContaining("click") });
       // One a second, even right after a click: not a loop.
       later();
-      await deliver({ channel, type: "open-file", path: "a.md", gesture: true });
-      await deliver({ channel, type: "open-file", path: "b.md", gesture: true });
+      expect(await ask("openFile", { path: "a.md" })).toMatchObject({ ok: true });
+      expect(await ask("openFile", { path: "b.md" })).toMatchObject({ ok: false, error: expect.stringContaining("per second") });
       expect(onAction).toHaveBeenCalledTimes(3);
       expect(onAction).toHaveBeenLastCalledWith({ type: "open-file", path: "a.md" });
-      for (const bad of [{ type: "prompt", text: "x".repeat(4001) }, { type: "prompt", text: "   " }, { type: "prompt", text: { toString: () => "object" } }, { type: "open-file", path: 7 }]) {
+      for (const [method, args] of [["prompt", { text: "x".repeat(4001) }], ["prompt", { text: "   " }], ["prompt", { text: 7 }], ["openFile", { path: 7 }]] as const) {
         later();
-        await deliver({ channel, ...bad, gesture: true });
+        expect(await ask(method, args)).toMatchObject({ ok: false });
       }
+      // A full page is not sized by its page.
+      expect(await ask("resize", { height: 200 })).toMatchObject({ ok: false, error: expect.stringContaining("resizable") });
       later();
-      await deliver({ channel, type: "prompt", text: "From elsewhere", gesture: true }, window);
+      await ask("prompt", { text: "From elsewhere" }, true, window);
       expect(onAction).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("sizes the page above a site to what it asks, and tells it where it is", async () => {
+    const split: api.ActiveUiPanel = { ...panel, web: "https://example.org/" };
+    const { container } = render(<PluginPage panel={split} projectPath="F:/project" language="en" onAction={onAction} />);
+    await waitFor(() => expect(container.querySelector(".plugin-page-split-main iframe")).toBeTruthy());
+    const shell = container.querySelector(".plugin-page-split-main iframe") as HTMLIFrameElement;
+    Object.defineProperty(shell, "contentWindow", { value: { 0: pageWindow } });
+    // The page starts knowing its place and what the host draws around it.
+    const source = inner(shell.getAttribute("srcdoc")!);
+    expect(source).toContain('"kind":"split"');
+    expect(source).toContain('"resizable":true');
+    expect(source).toContain('"webAddress"');
+    await deliver({ channel: "chan-chan-chan-chan-chan", type: "call", id: 1, method: "resize", args: { height: 200 }, gesture: false });
+    await act(async () => { await Promise.resolve(); });
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "result", id: 1, ok: true, value: 200 }), "*");
+    const body = container.querySelector(".plugin-page-split-body") as HTMLElement;
+    expect(body.style.getPropertyValue("--plugin-split")).toBe("clamp(48px, 200px, 60%)");
+  });
+
+  it("keeps a page's localStorage for it across loads", async () => {
+    window.localStorage.removeItem("somniq-plugin-page-storage:@local/focus-board:focus-board:F:/project:");
+    await mount();
+    await deliver({ channel: "chan-chan-chan-chan-chan", type: "storage", entries: { view: "board" } });
+    expect(window.localStorage.getItem("somniq-plugin-page-storage:@local/focus-board:focus-board:F:/project:")).toBe('{"view":"board"}');
+    cleanup();
+    const shell = await mount();
+    expect(inner(shell.getAttribute("srcdoc")!)).toContain('"storage":{"view":"board"}');
   });
 
   it("pushes the agent's writes to the page and stops a page it cannot isolate", async () => {
@@ -456,11 +496,11 @@ describe("a page in the Chat sidebar", () => {
     const side: api.ActiveUiPanel = { ...panel, slot: "chat.sidebar", scope: "session", title: "Side" };
     render(<ChatPluginPanel panel={side} projectPath="F:/project" sessionId="s1" language="en" agentTodos={[]} onPrompt={onPrompt} />);
     const shell = await screen.findByTitle("Side") as HTMLIFrameElement;
-    expect(shell.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+    expect(shell.getAttribute("sandbox")).toBe(PLUGIN_PAGE_SANDBOX);
     expect(api.pluginsUiStateGet).toHaveBeenCalledWith("F:/project", "@local/focus-board", "focus-board", "s1");
     const pageWindow = { postMessage: vi.fn() };
     Object.defineProperty(shell, "contentWindow", { value: { 0: pageWindow } });
-    const event = new MessageEvent("message", { data: { channel: "side-side-side-side-side", type: "prompt", text: "Summarize", gesture: true } });
+    const event = new MessageEvent("message", { data: { channel: "side-side-side-side-side", type: "call", id: 1, method: "prompt", args: { text: "Summarize" }, gesture: true } });
     Object.defineProperty(event, "source", { value: pageWindow });
     await act(async () => { window.dispatchEvent(event); });
     expect(onPrompt).toHaveBeenCalledWith("Summarize", false);

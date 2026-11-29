@@ -1,6 +1,6 @@
 // The file tree beside the editor: workspace listing, rename/delete/upload,
 // drag-and-drop and the "new document" affordances.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -9,6 +9,7 @@ import {
   fileDelete,
   fileDuplicate,
   fileListDir,
+  fileOpen,
   fileRename,
   fileReveal,
   isTauri,
@@ -181,7 +182,13 @@ export default function TypesetExplorer({
   const [loading, setLoading] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [operationBusy, setOperationBusy] = useState(false);
-  const [rowMenu, setRowMenu] = useState<{ x: number; y: number; entry: FileTreeEntry } | null>(null);
+  const [rowMenu, setRowMenu] = useState<
+    | { x: number; y: number; entry: FileTreeEntry; isRoot?: false }
+    | { x: number; y: number; isRoot: true }
+    | null
+  >(null);
+  const [rowMenuPos, setRowMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const rowMenuRef = useRef<HTMLDivElement | null>(null);
   const [renameTarget, setRenameTarget] = useState<FileTreeEntry | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [createTarget, setCreateTarget] = useState<{ parent: string; isDir: boolean } | null>(null);
@@ -237,20 +244,42 @@ export default function TypesetExplorer({
     if (parentDir) void loadDir(parentDir, scopeEpoch);
   }, [loadDir, projectPath, refreshKey, activeSourcePath, rootPath]);
 
+  useLayoutEffect(() => {
+    if (!rowMenu || !rowMenuRef.current) {
+      setRowMenuPos(null);
+      return;
+    }
+    const rect = rowMenuRef.current.getBoundingClientRect();
+    const margin = 8;
+    const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
+    const maxTop = Math.max(margin, window.innerHeight - rect.height - margin);
+    const left = Math.min(Math.max(margin, rowMenu.x), maxLeft);
+    const top = Math.min(Math.max(margin, rowMenu.y), maxTop);
+    setRowMenuPos((prev) => (prev && prev.left === left && prev.top === top ? prev : { left, top }));
+  }, [rowMenu]);
+
   useEffect(() => {
     if (!rowMenu) return;
     const dismiss = () => setRowMenu(null);
+    const onScroll = (event: Event) => {
+      if (!rowMenuRef.current?.contains(event.target as Node)) setRowMenu(null);
+    };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setRowMenu(null);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setRowMenu(null);
+      }
     };
     window.addEventListener("pointerdown", dismiss);
     window.addEventListener("resize", dismiss);
     window.addEventListener("blur", dismiss);
+    document.addEventListener("scroll", onScroll, true);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", dismiss);
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("blur", dismiss);
+      document.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [rowMenu]);
@@ -663,8 +692,25 @@ export default function TypesetExplorer({
       </div>
       <span className="typeset-sidebar-subpath" title={rootPath || rootName}>{rootPath || rootName}</span>
       {error && <div className="typeset-inline-error">{error}</div>}
-      <div className="typeset-tree file-tree-inner" ref={treeRef}>
-        <button type="button" className="typeset-tree-root entity-name" onClick={() => toggleDir(rootPath)}>
+      <div
+        className="typeset-tree file-tree-inner"
+        ref={treeRef}
+        onContextMenu={(event) => {
+          if ((event.target as HTMLElement | null)?.closest("[data-tree-path], .typeset-tree-root")) return;
+          event.preventDefault();
+          setRowMenu({ x: event.clientX, y: event.clientY, isRoot: true });
+        }}
+      >
+        <button
+          type="button"
+          className="typeset-tree-root entity-name"
+          onClick={() => toggleDir(rootPath)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setRowMenu({ x: event.clientX, y: event.clientY, isRoot: true });
+          }}
+        >
           <span className={`typeset-tree-caret is-dir${expanded.has(rootPath) ? " expanded" : ""}`}>
             <ToolIcon name="chevron" />
           </span>
@@ -680,71 +726,131 @@ export default function TypesetExplorer({
       </div>
       {rowMenu && typeof document !== "undefined" && createPortal(
         <div
+          ref={rowMenuRef}
           className="typeset-tree-menu"
-          style={{ left: rowMenu.x, top: rowMenu.y }}
+          style={{ left: rowMenuPos?.left ?? rowMenu.x, top: rowMenuPos?.top ?? rowMenu.y }}
           role="menu"
           aria-label={copy.fileActionsLabel}
           onPointerDown={(event) => event.stopPropagation()}
+          onContextMenu={(event) => event.preventDefault()}
+          onKeyDown={(event) => {
+            const buttons = Array.from(rowMenuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
+            if (buttons.length === 0) return;
+            const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              buttons[(index + 1) % buttons.length]?.focus();
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              buttons[index <= 0 ? buttons.length - 1 : index - 1]?.focus();
+            } else if (event.key === "Home") {
+              event.preventDefault();
+              buttons[0]?.focus();
+            } else if (event.key === "End") {
+              event.preventDefault();
+              buttons[buttons.length - 1]?.focus();
+            }
+          }}
         >
-          {rowMenu.entry.isDir && (
+          {rowMenu.isRoot ? (
             <>
-              <button type="button" role="menuitem" disabled={operationBusy} onClick={() => openCreateDialog(rowMenu.entry.path, false)}>
+              <button type="button" role="menuitem" disabled={operationBusy} onClick={() => openCreateDialog(rootPath, false)}>
                 {copy.newTexFile}
               </button>
-              <button type="button" role="menuitem" disabled={operationBusy} onClick={() => openCreateDialog(rowMenu.entry.path, true)}>
+              <button type="button" role="menuitem" disabled={operationBusy} onClick={() => openCreateDialog(rootPath, true)}>
                 {copy.newFolder}
               </button>
-              <button type="button" role="menuitem" disabled={operationBusy} onClick={() => void importFiles(rowMenu.entry.path)}>
+              <button type="button" role="menuitem" disabled={operationBusy} onClick={() => void importFiles(rootPath)}>
                 {copy.importFile}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={operationBusy}
+                onClick={() => {
+                  void fileReveal(rootPath || ".").catch((revealError) => setError(String(revealError)));
+                  setRowMenu(null);
+                }}
+              >
+                {copy.showInFolder}
+              </button>
+            </>
+          ) : (
+            <>
+              {rowMenu.entry.isDir && (
+                <>
+                  <button type="button" role="menuitem" disabled={operationBusy} onClick={() => openCreateDialog(rowMenu.entry.path, false)}>
+                    {copy.newTexFile}
+                  </button>
+                  <button type="button" role="menuitem" disabled={operationBusy} onClick={() => openCreateDialog(rowMenu.entry.path, true)}>
+                    {copy.newFolder}
+                  </button>
+                  <button type="button" role="menuitem" disabled={operationBusy} onClick={() => void importFiles(rowMenu.entry.path)}>
+                    {copy.importFile}
+                  </button>
+                </>
+              )}
+              {!rowMenu.entry.isDir && extension(rowMenu.entry.path) === ".tex" && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={operationBusy}
+                  onClick={() => {
+                    const path = rowMenu.entry.path;
+                    setRowMenu(null);
+                    onSetMainDocument(mainDocumentPath === path ? null : path);
+                  }}
+                >
+                  {mainDocumentPath === rowMenu.entry.path ? copy.clearMainDocument : copy.setAsMainDocument}
+                </button>
+              )}
+              <button type="button" role="menuitem" disabled={operationBusy} onClick={() => void copyPath(rowMenu.entry.path)}>
+                {copy.copyPath}
+              </button>
+              <button type="button" role="menuitem" disabled={operationBusy} onClick={() => void duplicateEntry(rowMenu.entry)}>
+                {copy.duplicate}
+              </button>
+              {!rowMenu.entry.isDir && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={operationBusy}
+                  onClick={() => {
+                    void fileOpen(rowMenu.entry.path).catch((openError) => setError(String(openError)));
+                    setRowMenu(null);
+                  }}
+                >
+                  {copy.openWithSystem}
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                disabled={operationBusy}
+                onClick={() => {
+                  void fileReveal(rowMenu.entry.path).catch((revealError) => setError(String(revealError)));
+                  setRowMenu(null);
+                }}
+              >
+                {copy.showInFolder}
+              </button>
+              <button type="button" role="menuitem" disabled={operationBusy} onClick={() => openRenameDialog(rowMenu.entry)}>
+                {copy.rename}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="danger"
+                disabled={operationBusy}
+                onClick={() => {
+                  setDeleteTarget(rowMenu.entry);
+                  setRowMenu(null);
+                }}
+              >
+                {copy.delete}
               </button>
             </>
           )}
-          {!rowMenu.entry.isDir && extension(rowMenu.entry.path) === ".tex" && (
-            <button
-              type="button"
-              role="menuitem"
-              disabled={operationBusy}
-              onClick={() => {
-                const path = rowMenu.entry.path;
-                setRowMenu(null);
-                onSetMainDocument(mainDocumentPath === path ? null : path);
-              }}
-            >
-              {mainDocumentPath === rowMenu.entry.path ? copy.clearMainDocument : copy.setAsMainDocument}
-            </button>
-          )}
-          <button type="button" role="menuitem" disabled={operationBusy} onClick={() => void copyPath(rowMenu.entry.path)}>
-            {copy.copyPath}
-          </button>
-          <button type="button" role="menuitem" disabled={operationBusy} onClick={() => void duplicateEntry(rowMenu.entry)}>
-            {copy.duplicate}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            disabled={operationBusy}
-            onClick={() => {
-              void fileReveal(rowMenu.entry.path).catch((revealError) => setError(String(revealError)));
-              setRowMenu(null);
-            }}
-          >
-            {copy.showInFolder}
-          </button>
-          <button type="button" role="menuitem" disabled={operationBusy} onClick={() => openRenameDialog(rowMenu.entry)}>
-            {copy.rename}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="danger"
-            disabled={operationBusy}
-            onClick={() => {
-              setDeleteTarget(rowMenu.entry);
-              setRowMenu(null);
-            }}
-          >
-            {copy.delete}
-          </button>
         </div>,
         document.body,
       )}

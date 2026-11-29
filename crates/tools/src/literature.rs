@@ -4691,14 +4691,6 @@ pub fn library_storage_status_with(
     })
 }
 
-/// Read the normalized Zotero-style Library graph. The compatibility paper
-/// projection remains available for older callers, while new surfaces can
-/// consume collections and item relationships without parsing nested JSON.
-pub fn library_relations_at(
-    base: &Path,
-) -> Result<runtime::literature::LibraryRelationSnapshot, String> {
-    runtime::open_literature_store_at(base)?.library_relation_snapshot()
-}
 
 /// Read the complete local Zotero-shaped data plane, including child items,
 /// field rows, creator roles, generic relations, saved-search conditions and
@@ -4841,19 +4833,6 @@ pub fn library_permanently_delete_items_at(
     store.mark_legacy_library_bootstrap()?;
     let projection = refresh_library_projection(base, &store)?;
     Ok(json!({ "deletedIds": deleted_ids, "projection": projection }))
-}
-
-pub fn library_update_saved_searches_at(base: &Path, searches: &Value) -> Result<Value, String> {
-    let mut store = runtime::open_literature_store_at(base)?;
-    if !store.has_legacy_library_bootstrap()? {
-        drop(store);
-        let _ = library_load_at(base)?;
-        store = runtime::open_literature_store_at(base)?;
-    }
-    let normalized = store.update_library_saved_searches(searches)?;
-    store.mark_legacy_library_bootstrap()?;
-    let projection = refresh_library_projection(base, &store)?;
-    Ok(json!({ "savedSearches": normalized, "projection": projection }))
 }
 
 /// Read the project's library preferences.
@@ -11682,19 +11661,6 @@ fn is_doi_like(value: &str) -> bool {
     (4..=9).contains(&registrant.len())
         && registrant.chars().all(|ch| ch.is_ascii_digit())
         && suffix.len() >= 3
-}
-
-#[allow(dead_code)]
-fn should_quote_scopus_query(query: &str) -> bool {
-    let words = query.split_whitespace().count();
-    let booleanish = query
-        .split_whitespace()
-        .any(|word| matches!(word.to_ascii_uppercase().as_str(), "AND" | "OR" | "NOT"));
-    !booleanish
-        && (words >= 6
-            || query
-                .chars()
-                .any(|ch| matches!(ch, ':' | '"' | '\'' | '–' | '—' | '：')))
 }
 
 fn scopus_phrase(query: &str) -> String {

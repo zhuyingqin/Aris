@@ -1,207 +1,81 @@
 # Stage: `claims` — Claims Drafting
 
-The most critical stage. Claims define the legal scope of protection —
-everything else exists to support and enable them.
+Claims define the legal scope; everything else supports them.
 
 ## Inputs
 
-1. `patent/INVENTION_DISCLOSURE.md` — structured invention with core/supporting/optional features
-2. `patent/PRIOR_ART_REPORT.md` — prior art to avoid
-3. `patent/NOVELTY_ASSESSMENT.md` — novelty analysis with suggested amendments
-4. Target jurisdiction from the invention disclosure or `$ARGUMENTS`
+`patent/INVENTION_DISCLOSURE.md`, `patent/PRIOR_ART_REPORT.md`,
+`patent/NOVELTY_ASSESSMENT.md` (suggested amendments), target jurisdiction.
+Load the format file(s) for the jurisdiction (`../shared-references/patent-format-*.md`).
 
-## Stage Constants
+## Constants
 
-- `CLAIM_STYLE = "auto"` — `US` (Jepson or open), `EP` (two-part mandatory), `CN` (two-part), `auto` (detect from jurisdiction)
-- `MIN_INDEPENDENT_CLAIMS = 2` — Typically method + system. For utility model (实用新型): apparatus/device only, NO method claims.
-- `MAX_TOTAL_CLAIMS = 20` — Practical limit (USPTO includes 20 in base fee)
+- `CLAIM_STYLE = auto` — CN two-part (其特征在于), EP two-part (characterised in that), US open (comprising). `ALL` → separate CN, US and EP sets.
+- `MIN_INDEPENDENT_CLAIMS = 2` (typically method + system; utility model: 1 apparatus claim).
+- `MAX_TOTAL_CLAIMS = 20` (USPTO base fee).
 
-## Shared References
+## Step 1: Independent claims
 
-Load `../shared-references/patent-format-cn.md` for CN claim format (其特征在于).
-Load `../shared-references/patent-format-us.md` for US claim format (comprising, means-plus-function).
-Load `../shared-references/patent-format-ep.md` for EP two-part form (characterised in that).
+For each category in the disclosure:
 
-## Step 1: Determine Claim Style and Patent Type
+- **Method (broadest)**: preamble with category and purpose; the core inventive
+  features; only as many known features as context needs; open transition
+  ("comprising"/"包括"); elements separated by semicolons or lines; jurisdiction
+  form (CN 前序部分 + 其特征在于 + 特征部分; US preamble + comprising; EP preamble +
+  known features + characterised in that + inventive features).
+- **System/apparatus**: mirror the method structurally (each step becomes a
+  component or "module configured to…"), same known/inventive split.
 
-**If `PATENT_TYPE = utility_model` (实用新型)**:
-- CN jurisdiction ONLY
-- Apparatus/device claims ONLY — no method, no product-by-process
-- `MIN_INDEPENDENT_CLAIMS = 1` (single apparatus claim is sufficient)
-- Claim format: "1. 一种[主题]，其特征在于，包括：[组件描述]。"
+Claims recite structural features or method steps only — not signals, detection
+principles or measured results ("产生负脉冲信号" is a result; "所述开口谐振环的开口处
+形成用于检测通过流体中颗粒物的间隙传感区域" is a feature).
 
-Based on target jurisdiction:
+Check each independent claim: single sentence (US/EP) or proper CN form;
+antecedent basis ("a" then "the", "一个" then "所述"); no undefined relative terms;
+no result-to-be-achieved limitation; preamble adds no needless limitation; every
+element necessary; broadest scope defensible over the prior art — not broader,
+not narrower.
 
-| Jurisdiction | Claim Style | Characterising Phrase | Preamble Format |
-|-------------|------------|----------------------|-----------------|
-| CN | Two-part (两部式) | 其特征在于 | 一种...的方法/装置，包括： |
-| US | Open (preferred) | comprising | A method for..., comprising: |
-| EP | Two-part (mandatory) | characterised in that | A method for..., comprising [known], characterised in that [inventive] |
-| ALL | Draft CN + US + EP | All of the above | All of the above |
+## Step 2: Dependent claims
 
-## Step 2: Draft Independent Claims
+5–10 per independent claim that narrow core features (implementations,
+parameters, ranges), cover preferred embodiments, give fallback positions and
+cover alternatives. Each adds a real limitation, cites an earlier claim by number
+and is useful on its own as a fallback. Forms: CN "根据权利要求X所述的[主题]，其特征在于…";
+US "The [method] of claim X, wherein…" (multiple dependents use "or" only);
+EP "The [method] according to claim X, characterised in that…".
 
-**CRITICAL — Claims numbering (CN format):**
-- Claims must be numbered 1, 2, 3, ... continuously without gaps
-- Independent and dependent claims are INTERMIXED in final numbering
-- Do NOT group independent claims separately from dependent claims
-- Example correct: Claim 1 (independent, product), Claim 2 (depends on 1), Claim 3 (depends on 1), Claim 4 (independent, method), Claim 5 (depends on 4)...
-- Example WRONG: Claim 1 (independent), Claim 5 (independent), Claim 8 (independent), then Claim 2, 3, 4, 6, 7, 9, 10 as dependents
+CN numbering is continuous 1, 2, 3, … with independent and dependent claims
+intermixed (claim 1 product, 2–3 depend on 1, 4 method, 5 depends on 4), never
+grouped by type.
 
-**CRITICAL — No empirical content in claims:**
-- Claims describe ONLY structural features or method steps
-- Do NOT include signal characteristics, detection principles, measurement results
-- WRONG: "产生负脉冲信号" / "谐振频率下降" — these are results, not features
-- RIGHT: "所述开口谐振环的开口处形成用于检测通过流体中颗粒物的间隙传感区域"
+## Step 3: Claim-to-specification map
 
-For each claim category identified in INVENTION_DISCLOSURE.md:
+| Claim element | Must be described in spec | Reference numeral |
+|---|---|---|
 
-**Method Claim (broadest)**:
-1. Start with preamble identifying the category and purpose
-2. List the core inventive features (from the "Core Inventive Concept" section)
-3. Include enough known features for context (but not more than necessary)
-4. Use open transition ("comprising" / "包括")
-5. Each element should be separated by semicolons or on separate lines
-6. Apply jurisdiction-specific format:
-   - CN: 前序部分 + "其特征在于" + 特征部分
-   - US: Preamble + "comprising:" + elements
-   - EP: Preamble + known features + "characterised in that" + inventive features
+Elements without support become requirements for the `embodiments`/`spec` stages.
 
-**System/Apparatus Claim**:
-1. Mirror the method claim in structural form
-2. Each method step becomes a "module configured to..." or "component for..."
-3. Same hierarchy of known vs. inventive features
-
-**Quality checks for each independent claim**:
-- [ ] Single sentence (US/EP) or properly structured (CN)
-- [ ] Antecedent basis: "a" first, "the" thereafter for each element
-- [ ] No relative terms without definition
-- [ ] No result-to-be-achieved limitations
-- [ ] Transitional phrase is appropriate (open preferred)
-- [ ] Preamble does not import unnecessary limitations
-- [ ] Each element is necessary for patentability
-- [ ] Claim scope is broadest defensible over prior art
-
-## Step 3: Draft Dependent Claims
-
-For each independent claim, draft 5-10 dependent claims that:
-
-1. **Narrow the core inventive features**: Specific implementations, parameters, ranges
-2. **Cover preferred embodiments**: Features from the specification's detailed description
-3. **Provide fallback positions**: If the independent claim is rejected, these narrower claims may survive
-4. **Cover alternatives**: Different ways to achieve the same inventive result
-
-**Dependent claim format**:
-- CN: "根据权利要求X所述的[主题]，其特征在于，所述[特征]具体为..."
-- US: "The [method/system] of claim X, wherein the [element] comprises [limitation]."
-- EP: "The [method/system] according to claim X, characterised in that [limitation]."
-
-**Rules for dependent claims**:
-- Each must add at least one meaningful limitation
-- Must reference a prior claim by number
-- Must not merely repeat the parent claim
-- Should not be cumulative (each claim should be independently useful as a fallback)
-- Multiple dependent claims (US: only "or" references, not "and")
-
-## Step 4: Claim-to-Specification Mapping
-
-Create a preliminary mapping to verify enablement:
-
-| Claim Element | Must be described in specification | Reference numeral |
-|---------------|-----------------------------------|-------------------|
-| [element 1] | Yes/No | [numeral] |
-| [element 2] | Yes/No | [numeral] |
-
-If any element lacks specification support, add it to the specification requirements.
-
-## Step 5: Cross-Model Examiner Review
-
-Call `REVIEWER_MODEL` via `LlmReview`:
+## Step 4: Examiner review and revision
 
 ```
 LlmReview:
   prompt: |
     You are a senior patent examiner at the [USPTO/CNIPA/EPO].
-    Review the following patent claims for quality and patentability.
-
-    CLAIMS: [all claims]
-
-    PRIOR ART: [prior art references from PRIOR_ART_REPORT.md]
-
-    INVENTION: [summary from INVENTION_DISCLOSURE.md]
-
-    Analyze each claim for:
-    1. Clarity (35 USC 112(b) / Art 84 EPC): Are terms definite?
-    2. Written description support: Does the spec support all claim scope?
-    3. Anticipation (102/Art 54): Would any single reference anticipate?
-    4. Obviousness (103/Art 56): Would any combination render obvious?
-    5. Claim scope: Are independent claims broad enough to be valuable?
-    6. Dependent claims: Do they provide meaningful fallback positions?
-    7. Antecedent basis: Any issues with "a"/"the" usage?
-    8. Indefinite terms: Any functional/result language issues?
-
-    For each issue found, provide:
-    - The specific claim number and element
-    - The problem (cite statute/rule)
-    - A suggested fix
-
-    Provide an overall PATENTABILITY SCORE: 1-10.
+    Files: patent/CLAIMS.md (draft), patent/PRIOR_ART_REPORT.md, patent/INVENTION_DISCLOSURE.md.
+    For each claim check: clarity (112(b)/Art 84); written-description support;
+    anticipation (102/Art 54); obviousness (103/Art 56); breadth of independent
+    claims; value of dependent claims as fallbacks; antecedent basis;
+    functional/result language. For each issue give claim and element, the
+    problem with the statute, and a fix. Give a PATENTABILITY SCORE 1-10.
 ```
 
-## Step 6: Revision Loop
+Fix CRITICAL (anticipation, obviousness, indefiniteness), then MAJOR (scope,
+support, weak fallbacks), then MINOR (antecedent basis, form). Re-review with a
+fresh call that quotes the previous findings, up to `MAX_REVISION_ROUNDS`.
 
-If the examiner review identifies issues:
+## Step 5: Output — `patent/CLAIMS.md`
 
-1. Address all CRITICAL issues (anticipation, obviousness, indefiniteness)
-2. Address MAJOR issues (scope too narrow, missing support, weak fallbacks)
-3. Consider MINOR issues (antecedent basis, formatting)
-4. Re-submit to the examiner for round 2 (a fresh `LlmReview` call restating round 1's findings)
-5. Repeat up to `MAX_REVISION_ROUNDS` times
-
-## Step 7: Output
-
-Write `patent/CLAIMS.md`:
-
-```markdown
-## Patent Claims
-
-### Independent Claims
-
-#### Claim 1 — Method
-[formatted claim text]
-
-#### Claim X — System/Apparatus
-[formatted claim text]
-
-### Dependent Claims
-
-#### Claim 2 (depends on 1)
-[formatted claim text]
-
-#### Claim 3 (depends on 1)
-[formatted claim text]
-...
-
-### Claims Summary Table
-
-| Claim | Type | Depends On | Key Limitation | Prior Art Avoidance |
-|-------|------|-----------|----------------|---------------------|
-| 1 | Method | — | [core inventive features] | [what makes it novel over prior art] |
-| 2 | Method | 1 | [narrowing] | [additional distinguishing] |
-| X | System | — | [mirrors claim 1] | [same as claim 1] |
-...
-
-### Examiner Review Summary
-[Key findings and how they were addressed]
-```
-
-## Stage Rules
-
-- Draft independent claims first, then dependent claims.
-- Independent claims must be broadest defensible scope over prior art — not broader, not narrower.
-- Each dependent claim should be independently useful as a fallback position.
-- Antecedent basis is mandatory: "a processor" first, "the processor" thereafter.
-- Use "comprising" (open) unless there is a specific reason for "consisting of" (closed).
-- Never include result-to-be-achieved language in claims ("configured to achieve high accuracy").
-- Never fabricate claim language — every element must come from the actual invention.
-- If drafting for ALL jurisdictions, produce separate claim sets for CN, US, and EP.
+Independent claims, dependent claims ("Claim 2 (depends on 1)"), a summary table
+`| Claim | Type | Depends on | Key limitation | Prior-art avoidance |`, and the
+examiner review summary with how each finding was addressed.

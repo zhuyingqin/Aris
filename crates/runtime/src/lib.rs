@@ -6,6 +6,7 @@ pub mod agent_trace;
 mod atomic_file;
 pub mod background_log;
 mod bash;
+pub mod bulk_job;
 mod cache;
 mod change_ledger;
 pub mod client_identity;
@@ -259,7 +260,7 @@ pub use research_memory::{
     canonicalize_research_memory_text, is_research_memory_session_id, research_memory_db_path,
     ResearchMemoryAtom, ResearchMemoryCapture,
     ResearchMemoryCaptureDelivery, ResearchMemoryCard, ResearchMemoryDeadLetter,
-    ResearchMemoryLegacyPurge, ResearchMemoryProfile, ResearchMemoryRebuild,
+    ResearchMemoryProfile, ResearchMemoryRebuild,
     ResearchMemoryRebuildSummary, ResearchMemoryRecall, ResearchMemorySnapshot,
     ResearchMemoryStats, ResearchMemoryStore, ResearchMemorySubject,
     RESEARCH_MEMORY_EXCLUDED_SESSION_PREFIXES, RESEARCH_MEMORY_EXTRACTOR_VERSION,
@@ -353,6 +354,9 @@ pub const PLUGIN_WORKSPACE_ROOT_ENV: &str = "SOMNIQ_WORKSPACE_ROOT";
 /// What the plugin process sees: the read-only copies of the workspace files
 /// it declared, as approved.
 pub const PLUGIN_FILES_ENV: &str = "SOMNIQ_PLUGIN_FILES";
+/// What the plugin process sees when a panel of its package declares
+/// `chat.events`: the outbox file it may append update lines to.
+pub const PLUGIN_EVENTS_ENV: &str = "SOMNIQ_PLUGIN_EVENTS";
 pub const SOMNIQ_PROJECT_TMP_DIR_NAME: &str = "tmp";
 
 /// SomniQ user-level skills directory.

@@ -6,6 +6,7 @@ import {
   type TypesetProjectSearchMatch,
 } from "../api/tauri";
 import { useStore } from "../store";
+import { confirmDialog } from "../ui/appDialog";
 import { TYPESET_EDITOR_COPY } from "./i18n";
 
 export default function TypesetProjectSearchPanel({
@@ -50,7 +51,7 @@ export default function TypesetProjectSearchPanel({
   };
 
   const replaceAll = async () => {
-    if (!searched || !matches?.length || !window.confirm(copy.projectReplaceConfirm(matches.length))) return;
+    if (!searched || !matches?.length || !(await confirmDialog({ message: copy.projectReplaceConfirm(matches.length), tone: "danger" }))) return;
     setBusy(true);
     setNotice(null);
     try {

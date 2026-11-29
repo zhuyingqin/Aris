@@ -153,6 +153,143 @@ export interface ScheduledTaskPreview {
   startLocal?: string | null;
 }
 
+/** One scheduled task as a confirmation card shows it. */
+export interface ScheduleApprovalTask {
+  title: string;
+  prompt: string;
+  /** As the click leaves it: a paused task edited stays paused. */
+  status: "active" | "paused" | "ended" | string;
+  scheduleLabel: string;
+  trigger: "schedule" | "mail" | string;
+  timeZone: string;
+  /** Epoch ms as strings, the next run first. */
+  nextOccurrences: string[];
+  /** Where runs go, seen from the conversation that asked. */
+  target: "this_session" | "other_session" | "new_once" | "new" | string;
+  sessionId?: string | null;
+  projectId?: string | null;
+  missedPolicy: ScheduleMissedPolicy | string;
+}
+
+/** A `ScheduleCreate` / `ScheduleEdit` call waiting on the user's click. */
+export interface ScheduleApprovalCard {
+  action: "create" | "update" | "resume" | "delete";
+  taskId?: string | null;
+  digest: string;
+  /** Changes to a saved task: its revision when the card was drawn. */
+  revision?: string;
+  task: ScheduleApprovalTask;
+  /** `update` only: the task as it is now. */
+  before?: ScheduleApprovalTask;
+  /** `delete` only: delivery records that go with it. */
+  recordedRuns?: number;
+  approveOn?: "desktop" | string;
+}
+
+/** Where a bulk job's results go besides its own ledger. */
+export interface BulkJobSink {
+  /** A `.jsonl` file under the project, one line per settled item. */
+  file?: string;
+  pluginTool?: { plugin: string; tool: string; arguments: unknown };
+}
+
+export interface BulkJobLimits {
+  itemMaxIterations: number;
+  itemMaxSeconds: number;
+  concurrency: number;
+  maxJobMinutes?: number;
+  maxJobTokens?: number;
+}
+
+export interface BulkJobStopPolicy {
+  refusalsPerHost: number;
+  noProgressItems: number;
+}
+
+/** A `JobStart` call waiting on the user's click: the job exactly as it will run. */
+export interface JobApprovalCard {
+  title: string;
+  instruction: string;
+  itemCount: number;
+  /** Where the items came from, as one line. */
+  itemsSource: string;
+  /** The first few item keys. */
+  sampleItems: string[];
+  tools: string[];
+  sourcePolicy?: string | null;
+  outputSchema?: unknown;
+  sink: BulkJobSink;
+  limits: BulkJobLimits;
+  stop: BulkJobStopPolicy;
+  model?: string | null;
+  digest: string;
+  /** Auto-approve was on: the job started without a click; the card is a record. */
+  autoApproved?: boolean;
+}
+
+export type BulkJobPauseReason =
+  | { kind: "user" }
+  | { kind: "interrupted" }
+  | { kind: "refused"; host: string }
+  | { kind: "noProgress"; items: number }
+  | { kind: "budget"; what: string };
+
+export type BulkJobState =
+  | { state: "running" }
+  | { state: "paused"; reason: BulkJobPauseReason }
+  | { state: "done" }
+  | { state: "canceled" }
+  | { state: "failed"; error: string };
+
+export type BulkJobItemStatus = "todo" | "running" | "done" | "empty" | "failed" | "refused" | "skipped";
+
+export interface BulkJobCounts {
+  total: number;
+  todo: number;
+  running: number;
+  done: number;
+  empty: number;
+  failed: number;
+  refused: number;
+  skipped: number;
+}
+
+export interface BulkJob {
+  id: string;
+  sessionId: string;
+  spec: {
+    title: string;
+    instruction: string;
+    outputSchema?: unknown;
+    tools: string[];
+    sourcePolicy?: string;
+    sink: BulkJobSink;
+    limits: BulkJobLimits;
+    stop: BulkJobStopPolicy;
+    model?: string;
+  };
+  state: BulkJobState;
+  runSeq: number;
+  /** Epoch ms. */
+  createdAt: number;
+  updatedAt: number;
+  counts: BulkJobCounts;
+  usage: { inputTokens: number; outputTokens: number; modelCalls: number; runningSecs: number };
+}
+
+export interface BulkJobItem {
+  key: string;
+  ordinal: number;
+  data: unknown;
+  status: BulkJobItemStatus;
+  attempts: number;
+  result?: unknown;
+  reason?: string;
+  host?: string;
+  sources?: unknown[];
+  updatedAt: number;
+}
+
 export interface ScheduledTask {
   id: string;
   title: string;
@@ -1010,29 +1147,6 @@ export interface MailAutoconfigResult {
   notes: string[];
 }
 
-export interface ConnectorPluginView {
-  id: string;
-  connectorId: string;
-  provider: MailProvider | string;
-  version: string;
-  displayName: string;
-  shortDescription: string;
-  longDescription: string;
-  developerName: string;
-  category: string;
-  capabilities: string[];
-  websiteUrl?: string | null;
-  privacyPolicyUrl?: string | null;
-  termsOfServiceUrl?: string | null;
-  brandColor?: string | null;
-  required: boolean;
-  installed: boolean;
-  connected: boolean;
-  connectedAccounts: string[];
-  transport: string;
-  statusMessage: string;
-}
-
 export interface PermissionModeView {
   mode: "read-only" | "workspace-write" | "danger-full-access" | string;
   label: string;
@@ -1464,17 +1578,6 @@ export interface SessionSummary {
   modifiedEpochSecs: number;
 }
 
-export type SessionBlock =
-  | { kind: "text"; text: string }
-  | { kind: "toolUse"; name: string; input: string }
-  | { kind: "toolResult"; toolName: string; output: string; isError: boolean }
-  | { kind: "thinking"; thinking: string };
-
-export interface SessionMessage {
-  role: "system" | "user" | "assistant" | "tool";
-  blocks: SessionBlock[];
-}
-
 // ── Chat engine (P2) ──────────────────────────────────────────────────────────
 
 export interface ChatStatus {
@@ -1590,6 +1693,10 @@ export type ChatBlock =
       ready?: boolean;
       /** PluginManager only: the approval card this call waits on. */
       pluginApproval?: PluginApprovalCard;
+      /** ScheduleCreate / ScheduleEdit only: the confirmation card it waits on. */
+      scheduleApproval?: ScheduleApprovalCard;
+      /** JobStart only: the job it asks to start. */
+      jobApproval?: JobApprovalCard;
     };
 
 export interface ChatToolProgress {
@@ -1640,7 +1747,9 @@ export interface ChatTurn {
    * verification turn after a plugin approval. It renders as a marker and is
    * not read as the user's question.
    */
-  origin?: "plugin-continuation";
+  origin?: "plugin-continuation" | "plugin-ask";
+  /** For a `plugin-ask` turn: the plugin page that sent it. */
+  originPlugin?: { name: string; panelTitle: string };
   /**
    * Absolute index of a turn the quick preview omitted because it was too large
    * (`large_turn_placeholder` in sessions.rs). It survives hydration so the

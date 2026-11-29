@@ -7,6 +7,7 @@ import { Prec, StateEffect, Transaction } from "@codemirror/state";
 import "katex/dist/katex.min.css";
 
 import { isFilePreviewMode } from "../api/browserPreview";
+import { confirmDialog } from "../ui/appDialog";
 import {
   fileCreateText,
   fileReadText,
@@ -2335,7 +2336,7 @@ export default function Typeset() {
         const since = base
           ? new Date(base.createdAtMs).toLocaleString(languageLocale(language))
           : copy.pendingReviewRejectSinceUnknown;
-        if (!window.confirm(copy.pendingReviewRejectConfirm(unopened.length, since))) return;
+        if (!(await confirmDialog({ message: copy.pendingReviewRejectConfirm(unopened.length, since), tone: "danger" }))) return;
       }
     }
     // Bulk accept/reject answers what is still open; it does not undo answers
@@ -3335,13 +3336,13 @@ export default function Typeset() {
    * Close a tab. An unsaved draft is only discarded on an explicit confirm —
    * closing is the one place a tab can lose work, since switching no longer can.
    */
-  const closeTab = useCallback((path: string) => {
+  const closeTab = useCallback(async (path: string) => {
     const isActive = sameWorkspacePath(path, sourcePathRef.current);
     const snapshot = openDraftsRef.current.get(path);
     const unsaved = isActive
       ? Boolean(loadedRef.current && draftRef.current !== loadedRef.current.content)
       : Boolean(snapshot && snapshot.draft !== snapshot.loaded.content);
-    if (unsaved && !window.confirm(copy.discardUnsavedChangesClose(basename(path)))) return;
+    if (unsaved && !(await confirmDialog({ message: copy.discardUnsavedChangesClose(basename(path)), tone: "danger" }))) return;
     openDraftsRef.current.delete(path);
     publishOpenDrafts();
     setOpenTabs((tabs) => {
@@ -4825,8 +4826,8 @@ export default function Typeset() {
     });
   }, [navigateToLine, openSource]);
 
-  const returnToStart = useCallback(() => {
-    if (dirty && !window.confirm(copy.discardReturnToList)) {
+  const returnToStart = useCallback(async () => {
+    if (dirty && !(await confirmDialog({ message: copy.discardReturnToList, tone: "danger" }))) {
       return;
     }
     void scanProject();

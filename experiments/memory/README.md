@@ -22,6 +22,8 @@
 | `agents/prompts/` | 给 Claude / Codex / 出题子 agent 的任务说明 |
 | `agents/outputs/` | Claude、Codex 的独立设计方案与 Codex 的独立审查 |
 | `research/architectures.md` | 业界架构调研（Claude Code、Codex、Kimi、Mem0、Letta、Zep 等，附一手来源） |
+| `research/failure-memory-uplift.md` | 2026-11-26 起的论文方向实验记录：失败教训在真实使用中的增量价值（E0 自修率先导、E1/E2 成对回放与评审校准、E3 正式登记实验）；只含汇总数字，脚本与数据在仓库外 |
+| `research/failure-memory-plan-v2.md` | 据 E3 重定的实验方案草案（同一失败多臂：安慰剂 / 单条候选 / 产品原样 / 神谕教训；第 0 阶段先标注再定 n）；未登记、未运行 |
 
 ## 复现
 

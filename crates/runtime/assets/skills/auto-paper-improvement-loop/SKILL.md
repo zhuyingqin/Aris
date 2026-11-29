@@ -1,341 +1,167 @@
 ---
 name: auto-paper-improvement-loop
-description: "Autonomously improve a generated paper via reviewer review → implement fixes → recompile, for 2 rounds. Use when user says \"改论文\", \"improve paper\", \"论文润色循环\", \"auto improve\", or wants to iteratively polish a generated paper."
+description: "Improve a compiled paper via fresh `LlmReview` review → fix → recompile, 2 rounds. Use for \"改论文\", \"improve paper\", \"论文润色循环\", \"auto improve\", or iterative paper polishing."
 argument-hint: "[paper-directory] [— style-ref: <source>] [— edit-whitelist <path>]"
-allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, LlmReview, Agent
+allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, LlmReview, Agent, Skill
 ---
 
 # Auto Paper Improvement Loop: Review → Fix → Recompile
 
-Autonomously improve the paper at: **$ARGUMENTS**
+Improve the paper at: **$ARGUMENTS**
 
-## Context
-
-This skill is designed to run **after** Workflow 3 (`/paper-plan` → `/paper-figure` → `/paper-write` → `/paper-compile`). It takes a compiled paper and iteratively improves it through external LLM review.
-
-Unlike `/auto-review-loop` (which iterates on **research** — running experiments, collecting data, rewriting narrative), this skill iterates on **paper writing quality** — fixing theoretical inconsistencies, softening overclaims, adding missing content, and improving presentation.
+Runs after Workflow 3 (`/paper-plan` → `/paper-figure` → `/paper-write` → `/paper-compile`). Unlike `/auto-review-loop`, which iterates on the **research** (experiments, data, narrative), this loop iterates on **paper quality**: theoretical consistency, claim calibration, missing content, presentation.
 
 ## Constants
 
-- **MAX_ROUNDS = 2** — Two rounds of review→fix→recompile. Empirically, Round 1 catches structural issues (4→6/10), Round 2 catches remaining presentation issues (6→7/10). Diminishing returns beyond 2 rounds for writing-only improvements.
-- **REVIEWER_MODEL = `configured reviewer`** — Model used via `LlmReview` for paper review.
-- **REVIEWER_BIAS_GUARD = true** — When `true`, every review round uses a fresh `LlmReview` thread with no prior review context. Never use `LlmReview` for review rounds. Set to `false` only for deliberate debugging of the legacy behavior. **Empirical evidence:** running the same paper with a continued reviewer thread + "since last round we did X" prompts inflated scores from real 3/10 → fake 8/10 across multiple rounds; switching to fresh threads recovered the true 3/10 assessment.
-- **REVIEW_LOG = `PAPER_IMPROVEMENT_LOG.md`** — Cumulative log of all rounds, stored in paper directory.
-- **HUMAN_CHECKPOINT = false** — When `true`, pause after each round's review and present score + weaknesses to the user. The user can approve fixes, provide custom modification instructions, skip specific fixes, or stop early. When `false` (default), runs fully autonomously.
-- **EDIT_WHITELIST = `null`** — Optional path to a YAML/JSON whitelist file constraining which paths and operations the fix-implementation step may touch. When `null` (default), all edits proceed unconstrained. When set via `— edit-whitelist <path>` (also accepts `— edit_whitelist <path>`), the loop loads the file at startup and consults it before each edit; rejected edits are logged to `PAPER_IMPROVEMENT_LOG.md` rather than silently dropped. See "Optional: Edit Whitelist" below.
+- **MAX_ROUNDS = 2** — round 1 typically fixes structure (≈4→6/10), round 2 presentation (≈6→7/10); more rounds rarely help writing-only edits. Effort overrides per `../shared-references/effort-contract.md`.
+- **REVIEWER** = `LlmReview` (configured in Settings; omit `model`). Mechanics follow the **Review Round Protocol** in `../auto-review-loop/SKILL.md`.
+- **REVIEWER_BIAS_GUARD = true** — every round is a **context-naive** review: only the current `.tex` and PDF, no prior review text, no "since last round / we fixed / after applying" language. A fix that is not visible in the files does not count. (Carrying round context once inflated a real 3/10 to a fake 8/10; fresh reviews recovered the 3/10.) Set `false` only to debug the legacy behaviour, which replays the previous review verbatim.
+- **REVIEW_LOG = `PAPER_IMPROVEMENT_LOG.md`** in the paper directory.
+- **HUMAN_CHECKPOINT = false** — when `true`, pause after each review (go / custom instructions / skip N / stop, as in `/auto-review-loop`).
+- **EDIT_WHITELIST = null** — see below.
 
-> 💡 Override: `/auto-paper-improvement-loop "paper/" — human checkpoint: true`
+> Override: `/auto-paper-improvement-loop "paper/" — human checkpoint: true`
 
-## Optional: Style reference (`— style-ref: <source>`, opt-in)
+## Optional: Style Reference (`— style-ref: <source>`)
 
-Lets the user steer **structural fixes only** during improvement (section reordering hints, paragraph length nudges, figure density adjustments) toward a reference paper. **Default OFF — when the user does not pass `— style-ref`, do nothing differently from before.**
-
-Only when `— style-ref: <source>` appears in `$ARGUMENTS`, run the helper FIRST, before the loop starts:
+Default off. When given, run the helper before Round 1:
 
 ```bash
-# Resolve $STYLE_HELPER via the canonical strict-safe chain (see
-# shared-references/integration-contract.md §2). Policy A — gate:
-# unresolved helper means --style-ref cannot be satisfied, so abort.
 STYLE_HELPER=""
 for candidate in "$HOME/.config/SomniQ/tools/extract_paper_style.py" "${ARIS_CACHE_DIR:-.}/tools/extract_paper_style.py" "tools/extract_paper_style.py"; do
   [ -f "$candidate" ] && { STYLE_HELPER="$candidate"; break; }
 done
-[ -n "$STYLE_HELPER" ] || {
-  echo "ERROR: extract_paper_style.py not resolved. Checked ~/.config/SomniQ/tools/, \$ARIS_CACHE_DIR/tools/, and ./tools/." >&2
-  echo "       Fix: reinstall SomniQ so the bundled helpers extract, or drop a copy at ~/.config/SomniQ/tools/." >&2
-  echo "       --style-ref cannot be satisfied; aborting." >&2
-  exit 1
-}
+[ -n "$STYLE_HELPER" ] || { echo "ERROR: extract_paper_style.py not found (reinstall SomniQ); --style-ref cannot be satisfied" >&2; exit 1; }
 STYLE_STATUS=0
 CACHE=$(python3 "$STYLE_HELPER" --source "<source>") || STYLE_STATUS=$?
 case "$STYLE_STATUS" in
-  0) ;;                                       # use $CACHE/style_profile.md as structural guidance for the FIX phase only
+  0) ;;                                                        # use $CACHE/style_profile.md in the fix phase
   2) echo "warning: style-ref skipped (missing optional dep)" >&2 ;;
-  3) echo "error: --style-ref source failed; aborting loop" >&2 ; exit 1 ;;
-  *) echo "error: helper failed unexpectedly; aborting loop" >&2 ; exit 1 ;;
+  *) echo "error: style-ref failed; aborting loop" >&2; exit 1 ;;
 esac
 ```
 
-Sources accepted: local TeX dir / file, local PDF, arXiv id, http(s) URL. Overleaf URLs/IDs are rejected — clone via `/overleaf-sync setup <id>` first and pass the local clone path.
+Sources: local TeX dir/file, PDF, arXiv id, http(s) URL. For Overleaf, clone with `/overleaf-sync setup <id>` and pass the local path.
 
-**Strict rules** (full contract in `tools/extract_paper_style.py` docstring):
+The profile only breaks ties on *how* to apply a reviewer's fix (section order, paragraph length, figure density) — never *whether*. Never copy prose, claims, examples, or terminology from it, and never pass the style ref or its cache to the reviewer: the reviewer sees only the paper.
 
-- Use `style_profile.md` only during the **fix-implementation** phase, to nudge structural choices when applying reviewer feedback. Reviewer feedback always takes precedence; style ref is tie-breaker for *how* to apply a fix, not *whether* to apply it.
-- **Never copy prose, claims, examples, or terminology** from anything reachable through the cache when implementing fixes.
-- **Never pass `— style-ref` (or the cache contents) to the reviewer sub-agent.** The Reviewer Independence Protocol below requires reviewers see only the artifact and the user's prompt — leaking the style ref would contaminate the review with author-side context. **This is the most critical invariant in this skill.**
+## Optional: Edit Whitelist (`— edit-whitelist <path>`, alias `— edit_whitelist`)
 
-## Optional: Edit Whitelist (`— edit-whitelist <path>`, opt-in)
-
-Lets the caller hard-constrain which files and operations the **fix-implementation** step (Step 3 / Step 6) is allowed to touch. **Default OFF — when the user does not pass `— edit-whitelist` (or the alias `— edit_whitelist`), the loop applies all reviewer-driven edits without restriction, exactly as before.**
-
-This is the parameter that upstream pipelines (e.g. `/resubmit-pipeline` Phase 2) use to enforce text-only resubmit microedits: no `.bib` mutations, no `.sty` / `.bst` mutations, no edits to prior-submission directories, no new `\cite{...}`, no new theorem environments, no new numerical claims.
-
-### Schema
-
-The whitelist file is YAML or JSON. All four sections are optional:
+Default off. Callers such as `/resubmit-pipeline` use it to enforce text-only microedits. YAML or JSON, all keys optional:
 
 ```yaml
-allowed_paths:
-  - sec/*.tex
-  - main.tex
-  - figures/*.tex
-forbidden_paths:
-  - "**/*.bib"
-  - "**/*.sty"
-  - "**/*.bst"
-  - "../OldSubmission/**"
-forbidden_operations:
-  - new_cite              # blocks \cite{...}, \citep{...}, \citet{...}, \citeauthor{...} additions
-  - new_bibitem           # blocks \bibitem{...} additions
-  - new_theorem_env       # blocks \begin{theorem|lemma|proposition|corollary} additions
-  - numerical_claim       # blocks adding new numbers / percentages / metrics
-forbidden_deletions:      # operations that block REMOVALS, not additions
-  - delete_existing_cite  # blocks removal of \cite{...} from the body (use citation-audit --soft-only instead)
-  - delete_theorem_env    # blocks removal of an existing \begin{theorem|...} block
-requires_user_approval_for:  # operations that don't auto-reject but pause for explicit user OK
-  - rewrite_abstract      # paraphrasing the entire abstract triggers a checkpoint
-  - rewrite_intro_first_para
-  - delete_section
-max_edits_per_round: 30   # hard cap on number of accepted edits per round (rejections are not counted; if cap is hit, remaining proposed edits are deferred to the next round with a warning)
-rationale: "Resubmit mode: text-only microedits, paper structure frozen by user constraint."
+allowed_paths: [sec/*.tex, main.tex]
+forbidden_paths: ["**/*.bib", "**/*.sty", "**/*.bst", "../OldSubmission/**"]
+forbidden_operations: [new_cite, new_bibitem, new_theorem_env, numerical_claim]
+forbidden_deletions: [delete_existing_cite, delete_theorem_env]
+requires_user_approval_for: [rewrite_abstract, rewrite_intro_first_para, delete_section]
+max_edits_per_round: 30      # accepted edits; excess is deferred to the next round with a warning
+rationale: "Resubmit mode: text-only microedits."
 ```
 
-### Resolution rules
+- Load at start (YAML, then JSON). If loading fails, abort — never proceed unconstrained. Echo `rationale` into an "Edit Whitelist" preamble in the log.
+- Paths are matched relative to the paper directory with `fnmatch` semantics (`**` = any depth). An edit is allowed iff it matches `allowed_paths` (when non-empty) and no `forbidden_paths` (which wins on overlap).
+- Operation detectors run on **added lines** only:
 
-- **`allowed_paths` empty AND `forbidden_paths` empty** → whitelist is a no-op (advisory: the file is loaded and `rationale` echoed to the log, but no path filtering is applied).
-- **`allowed_paths` empty, `forbidden_paths` non-empty** → all paths NOT matched by `forbidden_paths` are mutable.
-- **`allowed_paths` non-empty, `forbidden_paths` empty** → only paths matching `allowed_paths` are mutable.
-- **Both non-empty** → an edit is allowed iff the target matches `allowed_paths` AND does NOT match `forbidden_paths`. `forbidden_paths` always wins on overlap.
-- **`forbidden_operations` missing or empty** → no operation-level guard; only path-level filtering applies.
-
-### Glob semantics
-
-Use bash `extglob` / Python `fnmatch.fnmatch` semantics. `**` matches any depth (zero or more directory segments). Patterns are matched against the path **relative to the paper directory** (e.g. `paper/sec/intro.tex` matches `sec/*.tex` when paper-directory is `paper/`).
-
-### Forbidden-operation detectors
-
-For each candidate edit's diff (the new lines being added — deletions are exempt), the loop runs these regex checks and rejects if any forbidden operation matches:
-
-| Operation | Detector (added lines only) |
-|-----------|------------------------------|
-| `new_cite` | `\\cite[a-zA-Z]*\{[^}]+\}` (catches `\cite`, `\citep`, `\citet`, `\citeauthor`, `\citeyear`, `\citealp`, etc.) |
+| Operation | Detector |
+|---|---|
+| `new_cite` | `\\cite[a-zA-Z]*\{[^}]+\}` |
 | `new_bibitem` | `\\bibitem\{[^}]+\}` |
-| `new_theorem_env` | `\\begin\{(theorem|lemma|proposition|corollary)\*?\}` |
-| `numerical_claim` | New token matching `\b\d+(\.\d+)?%?\b` that did NOT appear in the deleted/replaced lines (i.e. genuinely new numbers, not edits to existing ones) |
+| `new_theorem_env` | `\\begin\{(theorem\|lemma\|proposition\|corollary)\*?\}` |
+| `numerical_claim` | a `\b\d+(\.\d+)?%?\b` token absent from the replaced lines |
 
-### Behavior at loop start (before Round 1 fix-implementation)
+  `forbidden_deletions` apply the cite/theorem detectors to removed lines; `requires_user_approval_for` pauses for an explicit OK.
+- A rejected edit never aborts the round. Log it under `## Rejected by edit_whitelist (Round N)` as `file`, `reason: path | operation`, `pattern` (glob or operation + matched text), `reviewer_concern`. At round end print `Edit whitelist rejected N edits this round (M path, K operation).` and include the list in the human checkpoint if enabled.
 
-1. If `— edit-whitelist <path>` is present in `$ARGUMENTS`, set `EDIT_WHITELIST = <path>`.
-2. Load the file (`yaml.safe_load`; if it fails, fall back to `json.loads`). On load failure, abort the loop with a clear error — do NOT silently proceed unconstrained.
-3. Echo `rationale` (if present) into `PAPER_IMPROVEMENT_LOG.md` under a new "Edit Whitelist" preamble section so the audit trail records why edits were constrained.
+## State Persistence
 
-### Behavior during fix-implementation (Steps 3 and 6)
-
-Before applying each proposed edit:
-
-1. Resolve target file path relative to the paper directory.
-2. Path check: if `allowed_paths` is non-empty, target must match at least one pattern. Then if `forbidden_paths` is non-empty, target must NOT match any pattern. If either fails → reject as `path` violation.
-3. Operation check: build the unified diff (or just the set of newly-added lines) for the proposed edit. For each entry in `forbidden_operations`, run its detector on the added lines. If any detector matches → reject as `operation` violation.
-4. If all checks pass, apply the edit normally.
-5. If rejected, append an entry to `PAPER_IMPROVEMENT_LOG.md` under a `## Rejected by edit_whitelist (Round N)` heading with this schema:
-   ```
-   - file: <relative path>
-     reason: path | operation
-     pattern: <the offending forbidden_path glob, OR the offending forbidden_operation name + the matched substring>
-     reviewer_concern: <the original Round-N weakness that motivated this edit>
-   ```
-6. Continue with the remaining edits in the round. Do NOT abort the whole round on a single rejection.
-
-### End-of-round surfacing
-
-At the end of each round (after the recompile, before moving to the next round), if any edits were rejected during that round's fix step:
-
-- Print a one-line summary to the round's checkpoint output: `Edit whitelist rejected N edits this round (M path, K operation). See PAPER_IMPROVEMENT_LOG.md "Rejected by edit_whitelist (Round N)".`
-- If `HUMAN_CHECKPOINT = true`, include the rejection list in the checkpoint shown to the user before they approve next-round fixes.
-
-### Example invocations
-
-```bash
-# Resubmit-pipeline Phase 2 caller (text-only mode):
-/auto-paper-improvement-loop "paper/" — edit-whitelist .resubmit/edit_whitelist.yaml
-
-# Aliased form is accepted:
-/auto-paper-improvement-loop "paper/" — edit_whitelist .resubmit/edit_whitelist.yaml
-
-# Combined with other flags:
-/auto-paper-improvement-loop "paper/" — human checkpoint: true — edit-whitelist constraints.yaml
-```
-
-### Rationale
-
-Without a whitelist, the loop's reviewer-driven fix step is free to add citations, introduce new theorem environments, or tweak numerical claims — all of which are reasonable for first-submission polish but **forbidden** in resubmit / camera-ready / rebuttal-only modes where the paper structure is frozen by external constraint. Routing those constraints through a first-class parameter (rather than relying on the LLM to "remember" not to do them) makes the constraint enforceable, auditable via `PAPER_IMPROVEMENT_LOG.md`, and visible to the user at each round's checkpoint.
-
-## Inputs
-
-1. **Compiled paper** — `paper/main.pdf` + LaTeX source files
-2. **All section `.tex` files** — concatenated for review prompt
-
-## State Persistence (Compact Recovery)
-
-If the context window fills up mid-loop, Claude Code auto-compacts. To recover, this skill writes `PAPER_IMPROVEMENT_STATE.json` after each round:
-
-```json
-{
-  "current_round": 1,
-  "last_score": 6,
-  "status": "in_progress",
-  "timestamp": "2026-03-13T21:00:00"
-}
-```
-
-**On startup**: if `PAPER_IMPROVEMENT_STATE.json` exists with `"status": "in_progress"` AND `timestamp` is within 24 hours, read it + `PAPER_IMPROVEMENT_LOG.md` to recover context, then resume from the next round. Otherwise (file absent, `"status": "completed"`, or older than 24 hours), start fresh.
-
-**After each round**: overwrite the state file. **On completion**: set `"status": "completed"`.
-
-## Reviewer Independence Protocol
-
-The reviewer must be context-naive on every round. Prior-round summaries, fix lists, and executor explanations are not evidence; they are a source of confirmation bias. If the reviewer is told what changed, scores tend to drift upward even when the manuscript itself has not materially improved.
-
-Rules:
-- Every round starts with `LlmReview`, not `LlmReview`.
-- Never carry a prior round's reviewer context into the next review prompt.
-- Never include "since last round", "we fixed", "after applying", or any fix summary in the reviewer prompt.
-- The only acceptable evidence of improvement is the current `.tex` source and compiled PDF.
-- If a fix cannot be observed in the files, the reviewer should not be told it happened.
-
-Set `REVIEWER_BIAS_GUARD = false` only if you explicitly want the legacy, context-carrying behavior for debugging.
+After each round overwrite `PAPER_IMPROVEMENT_STATE.json` (`current_round`, `last_score`, `status`, `timestamp`). On start, resume only if `status` is `in_progress` and the timestamp is within 24 hours (reread the log too); otherwise start fresh. Set `completed` at the end.
 
 ## Workflow
 
-### Step 0: Preserve Original
+### Step 0: Preserve the original
 
-```bash
-cp paper/main.pdf paper/main_round0_original.pdf
-```
+`cp paper/main.pdf paper/main_round0_original.pdf`
 
-### Step 1: Collect Paper Text
+### Step 1: Review (each round)
 
-Concatenate all section files into a single text block for the review prompt:
-
-```bash
-# Collect all sections in order
-for f in paper/sections/*.tex; do
-    echo "% === $(basename $f) ==="
-    cat "$f"
-done > /tmp/paper_full_text.txt
-```
-
-### Step 2: Round 1 Review
-
-Send the full paper text AND compiled PDF to the reviewer:
+Visually inspect `paper/main.pdf` and rendered figures yourself (`read_pdf_pages` / `ReadMediaFile`) for overflow, clipped labels, and layout issues, and record any visual observations in `paper/.aris/visual_check.md`. List all section `.tex` files, `.bib`, SVG figures, compile logs, and `paper/.aris/visual_check.md`, then call `LlmReview` (text-only read-only reviewer; do not rely on it to open binary PDFs/PNGs):
 
 ```
 LlmReview:
-  model: the configured reviewer
   prompt: |
-    You are reviewing a [VENUE] paper. Please provide a detailed, structured review.
+    You are reviewing a [VENUE] paper. This is a fresh, zero-context review:
+    judge the current LaTeX source, bibliography, SVG figures, compile log,
+    and the Executor's visual inspection log.
+    Files: [section .tex files], [bib files], [SVG figure files], paper/.aris/visual_check.md.
+    Read the LaTeX source (content/logic/tables/captions) and visual_check.md (layout/rendering).
 
-    ## Paper Files:
-    - LaTeX source: [list all section .tex files]
-    - Compiled PDF: paper/main.pdf
-    - Figures: [list figure files]
+    Act as a senior [VENUE] reviewer. Provide:
+    1. Overall score (1-10; 6 = weak accept, 7 = accept)
+    2. Summary (2-3 sentences)
+    3. Strengths (ranked)
+    4. Weaknesses (ranked CRITICAL > MAJOR > MINOR), each CRITICAL/MAJOR
+       with a specific, actionable fix
+    5. Missing references
+    6. Visual review: figure readability (labels, grayscale), caption-figure
+       match, layout (orphaned headers, figures far from references), table
+       formatting, consistent color scheme
+    7. Verdict: ready for submission? Yes / Almost / No
 
-    Read BOTH the LaTeX source (for content/logic) AND the compiled PDF (for visual presentation).
-
-    ## Review Instructions
-    Please act as a senior ML reviewer ([VENUE] level). Provide:
-    1. **Overall Score** (1-10, where 6 = weak accept, 7 = accept)
-    2. **Summary** (2-3 sentences)
-    3. **Strengths** (bullet list, ranked)
-    4. **Weaknesses** (bullet list, ranked: CRITICAL > MAJOR > MINOR)
-    5. **For each CRITICAL/MAJOR weakness**: A specific, actionable fix
-    6. **Missing References** (if any)
-    7. **Visual Review** (from the PDF):
-       - Figure quality: readable? labels legible? colors distinguishable in grayscale?
-       - Figure-caption alignment: does each caption match its figure?
-       - Layout: orphaned headers, awkward page breaks, figures far from references?
-       - Table formatting: aligned columns, consistent decimals, bold for best results?
-       - Visual consistency: same color scheme across all figures?
-    8. **Verdict**: Ready for submission? Yes / Almost / No
-
-    Focus on: theoretical rigor, claims vs evidence alignment, writing clarity,
-    self-containedness, notation consistency, AND visual presentation quality.
+    Judge claim calibration in both directions: ask for narrowing only where
+    scope or modality exceeds the evidence; flag stacked hedges, self-defence
+    ("we do not claim"), instruction confessions, and generic caveats outside
+    Limitations as defects. Also flag narrative defects: progress-report
+    structure ("we first tried A, then B"), a story built on a metric the method
+    loses, results narrated as defeats instead of explained as tradeoffs,
+    experiments with no argumentative duty, an abstract/introduction that opens
+    on background instead of problem -> gap -> idea -> strongest result, and a
+    conclusion ending on self-negation. A genuine weakness is stated neutrally
+    in Limitations; never suggest deleting unfavorable numbers.
+    [Review Round Protocol reviewer instructions]
 ```
 
+Save the raw review verbatim to the log. If `HUMAN_CHECKPOINT = true`, present score, verdict, and weaknesses by severity and wait.
 
-### Step 2b: Human Checkpoint (if enabled)
+### Step 2: Implement fixes
 
-**Skip if `HUMAN_CHECKPOINT = false`.**
+Order: CRITICAL (assumption mismatches, contradictions) → MAJOR (overclaims, missing content, notation) → MINOR (time permitting). Apply the edit-whitelist gate to every edit when set.
 
-Present the review results and wait for user input:
+Calibrate claims to evidence and state them directly; generic caveats belong in Limitations; writing instructions are never manuscript content; tone edits must not change facts, negation, modality, scope, comparison direction, or numbers.
 
-```
-📋 Round 1 review complete.
+| Issue | Fix |
+|---|---|
+| Assumption–model mismatch | Rewrite the assumption to match the model; add a bridging proposition |
+| Genuine overclaim | Narrow the claim to the supported scope/modality — not a softer synonym |
+| Supported claim wrapped in caution | Remove redundant hedges; keep qualifiers that make it true |
+| Scattered generic caveats | Consolidate into Limitations |
+| Story built on a losing metric / results narrated as defeats | Reframe around what the paper wins; explain gaps as tradeoffs only when evidence supports it; keep every number |
+| Experiment with no argumentative duty | Cut, shorten, move to appendix, or redesign it to prove something |
+| Missing metrics | Add a quantitative table with honest caveats — from existing results only |
+| Theorem not self-contained | Add an "Interpretation" paragraph listing dependencies |
+| Notation confusion | Rename globally; add a Notation paragraph |
+| Missing references | Add via `/paper-write`'s DBLP → CrossRef → `[VERIFY]` chain |
+| Theory–practice gap | Frame theory as idealized; add a synthetic-validation subsection (method, not invented numbers) |
+| Proof gap | Run `/proof-checker` if `PROOF_AUDIT.md` is missing; fix FATAL/CRITICAL |
+| Number mismatch | Run `/paper-claim-audit` if `PAPER_CLAIM_AUDIT.md` is missing; fix mismatches |
+| Clutter / passive voice | `/paper-write` Step 5 five-pass audit |
+| Keyword drift | Same term for the same thing in every section |
 
-Score: X/10 — [verdict]
-Key weaknesses (by severity):
-1. [CRITICAL] ...
-2. [MAJOR] ...
-3. [MINOR] ...
+When renaming notation or changing a claim's scope, update every restatement (abstract, intro, method, experiments, theory, conclusion, tables, captions) to the same scope — consistency means matching scope, not copying disclaimers everywhere.
 
-Reply "go" to implement all fixes, give custom instructions, "skip 2" to skip specific fixes, or "stop" to end.
-```
-
-Parse user response same as `/auto-review-loop`: approve / custom instructions / skip / stop.
-
-### Step 3: Implement Round 1 Fixes
-
-Parse the review and implement fixes by severity:
-
-**Priority order:**
-1. CRITICAL fixes (assumption mismatches, internal contradictions)
-2. MAJOR fixes (overclaims, missing content, notation issues)
-3. MINOR fixes (if time permits)
-
-**Edit-whitelist gate (if set):** If `EDIT_WHITELIST` is set, before applying each proposed edit, check the target path against `allowed_paths` / `forbidden_paths` and the new-lines diff against `forbidden_operations` per the "Optional: Edit Whitelist" section. Rejections are logged to `PAPER_IMPROVEMENT_LOG.md` under `## Rejected by edit_whitelist (Round 1)` with file, reason (`path` or `operation`), the offending pattern, and the original reviewer concern. The loop continues with remaining edits — a rejection never aborts the round. Surface a rejection summary at the end of the round.
-
-**Common fix patterns:**
-
-| Issue | Fix Pattern |
-|-------|-------------|
-| Assumption-model mismatch | Rewrite assumption to match the model, add formal proposition bridging the gap |
-| Overclaims | Soften language: "validate" → "demonstrate practical relevance", "comparable" → "qualitatively competitive" |
-| Missing metrics | Add quantitative table with honest parameter counts and caveats |
-| Theorem not self-contained | Add "Interpretation" paragraph listing all dependencies |
-| Notation confusion | Rename conflicting symbols globally, add Notation paragraph |
-| Missing references | Add to `references.bib`, cite in appropriate locations |
-| Theory-practice gap | Explicitly frame theory as idealized; add synthetic validation subsection |
-| Proof gap (theory papers) | Run `/proof-checker` if PROOF_AUDIT.md doesn't exist yet; fix FATAL/CRITICAL issues |
-| Writing clutter / passive voice | Apply sciwrite 5-pass audit: clutter extraction → active voice → sentence architecture → keyword consistency → numerical integrity. See `paper-write` Step 5 |
-| Number mismatch (paper vs results) | Run `/paper-claim-audit` if PAPER_CLAIM_AUDIT.md doesn't exist; fix any `number_mismatch` or `aggregation_mismatch` claims |
-| Keyword inconsistency | The "Banana Rule": if Methods says "obese group", Results must not say "heavier group". Extract key terms, verify consistency across all sections |
-
-### Step 4: Recompile Round 1
+### Step 3: Recompile
 
 ```bash
-cd paper && latexmk -C && latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex
-cp main.pdf main_round1.pdf
+cd paper && latexmk -C && latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex && cp main.pdf main_round<N>.pdf
 ```
 
-Verify: 0 undefined references, 0 undefined citations.
+Require 0 errors, 0 undefined references, 0 undefined citations.
 
-### Step 4.5: Restatement Regression Test
+### Step 4: Restatement regression check (after every recompile)
 
-After every recompilation, rerun a theorem-statement consistency check so fix rounds cannot reintroduce appendix drift. **Run this after Step 4 and again after Step 7 before the final format check.**
+Fix rounds reintroduce drift between theorem statements and their appendix restatements (a multi-case split in the main text vs. single-case in the appendix, renamed variables). Compare theorem/lemma/proposition/corollary **statements** (not proofs), main body = files before `\appendix` in `main.tex`, matched by label (else type + order), after normalizing:
 
-**Scope**
-- Compare only theorem/lemma/proposition/corollary statements, not proof bodies.
-- Classify files by `main.tex` input order: files before `\appendix` are main body; files after `\appendix` are appendix.
-
-**Normalized comparison logic**
-- Strip comments, `\label{...}`, `\ref{...}`, `\eqref{...}`, `\cite...{...}`, and whitespace-only differences.
-- Collapse formatting-only macros such as `\emph{}`, `\textbf{}`, `\textit{}`, `\mathrm{}`, `\mathbf{}`, `\mathcal{}`, and `\operatorname{}` to their contents.
-- Preserve quantifiers, case splits, assumptions, and the literal names of defined objects.
-- Compare by theorem label when available; otherwise compare by theorem type and order.
-- Flag any change in hypotheses, case splits, quantifier order, or terminology (`stationary` vs `terminal`) as regression drift.
-
-```bash
-python3 - <<'PY'
+```python
 import re
 def normalize(s):
     s = re.sub(r'%.*', '', s)
@@ -343,280 +169,44 @@ def normalize(s):
     s = re.sub(r'\\(?:ref|eqref|cref|Cref|cite[a-zA-Z]*)\{[^}]*\}', '', s)
     s = re.sub(r'\\(?:emph|textbf|textit|mathrm|mathbf|mathsf|mathcal|operatorname)\{([^{}]*)\}', r'\1', s)
     s = re.sub(r'\\begin\{[^}]+\}|\\end\{[^}]+\}', '', s)
-    s = re.sub(r'\s+', ' ', s)
-    return s.strip().lower()
-# Compare normalized theorem blocks from the current main-body files
-# against their appendix restatements. Any mismatch blocks completion.
-PY
+    return re.sub(r'\s+', ' ', s).strip().lower()
 ```
 
-**Empirical motivation:** in a real submission run, a key theorem had a multi-case split in the main text but a single-case statement in the appendix; a key variable was named one way in main and another in appendix. These drifted multiple times across fix rounds because no automated check caught regression.
+Any change in hypotheses, case splits, quantifier order, or defined-object names blocks completion. For drift beyond main↔appendix (abstract, summary tables, contribution lists) or classified drift signatures, also run `/proof-checker --restatement-check`.
 
-**Optional deeper check: `/proof-checker --restatement-check`**
+### Step 5: Round 2
 
-The inline Python check above is the default and is sufficient for routine main-vs-appendix consistency. For broader coverage, you may additionally invoke `/proof-checker --restatement-check` (added in PR #189), which extends the comparison to:
+Repeat Step 1 (a fresh review of the revised files), Step 2, Step 3 (`main_round2.pdf`), and Step 4. Typical round-2 work: synthetic validation of theory, re-checking calibration in both directions (do not re-soften supported claims), formalizing informal arguments, making Limitations specific where a material limit is missing.
 
-- Restatements in summary tables, abstract, "Key Contributions" lists, and discussion sections (not just main vs appendix).
-- Six named drift signatures classified by reviewer: `conditional_loss`, `scope_change`, `quantifier_loss`, `regime_envelope_change`, `constant_change`, `variable_rename`.
-- Structured findings emitted as `details.restatement_drift[]` in `PROOF_AUDIT.json`, suitable for downstream tooling or audit trails.
+### Step 5.5: Kill argument (final round, theory/scope-heavy papers)
 
-This is advisory only — the inline Step 4.5 check remains the default and continues to run on every loop round. Consider invoking `/proof-checker --restatement-check` when (a) you suspect cross-location drift outside the main↔appendix axis (e.g., abstract overclaim relative to theorem statement), or (b) you want reviewer-graded drift signatures rather than raw string mismatches. Running both is supported and they are independent: the inline check fails fast on string drift, the proof-checker pass surfaces semantic-class drift.
+If the source has ≥5 theorem-class environments or the title/abstract makes scope/generality claims, run `/kill-argument "$PAPER_DIR"` before the final fixes and read `KILL_ARGUMENT.json`:
 
-### Step 5: Round 2 Review
+- Each point that is `still_unresolved`, or `partially_answered` at `critical`, is deduplicated against the current weakness list; novel ones join the fix list with `recommended_fix` as the action.
+- Downgrade an existing weakness on `answered_by_current_text` only after checking the cited file:line yourself.
+- `NOT_APPLICABLE` → skip. `BLOCKED`/`ERROR` → log the reason and continue without merging.
+- Record the report and merge decisions in the log (and the checkpoint, if enabled).
 
-If `REVIEWER_BIAS_GUARD = true` (default), Round 2 is a **fresh** `LlmReview` call carrying none of Round 1's review text â only the revised paper and what changed.
+### Step 6: Format check
 
-```
-LlmReview:
-  model: the configured reviewer
-  prompt: |
-    You are reviewing a [VENUE] paper. This is a fresh, zero-context review.
-    Ignore any prior review rounds, prior fix lists, or executor explanations.
-    Judge the paper only from the current LaTeX source and compiled PDF.
-
-    ## Paper Files:
-    - LaTeX source: [list all section .tex files]
-    - Compiled PDF: paper/main.pdf
-    - Figures: [list figure files]
-
-    Read BOTH the LaTeX source (for content/logic) AND the compiled PDF (for visual presentation).
-
-    ## Review Instructions
-    Please act as a senior ML reviewer ([VENUE] level). Provide:
-    1. **Overall Score** (1-10, where 6 = weak accept, 7 = accept)
-    2. **Summary** (2-3 sentences)
-    3. **Strengths** (bullet list, ranked)
-    4. **Weaknesses** (bullet list, ranked: CRITICAL > MAJOR > MINOR)
-    5. **For each CRITICAL/MAJOR weakness**: A specific, actionable fix
-    6. **Missing References** (if any)
-    7. **Visual Review** (from the PDF):
-       - Figure quality: readable? labels legible? colors distinguishable in grayscale?
-       - Figure-caption alignment: does each caption match its figure?
-       - Layout: orphaned headers, awkward page breaks, figures far from references?
-       - Table formatting: aligned columns, consistent decimals, bold for best results?
-       - Visual consistency: same color scheme across all figures?
-    8. **Verdict**: Ready for submission? Yes / Almost / No
-
-    Focus on: theoretical rigor, claims vs evidence alignment, writing clarity,
-    self-containedness, notation consistency, and visual presentation quality.
-```
-
-If `REVIEWER_BIAS_GUARD = false` (legacy debugging only), replay Round 1's review verbatim inside the Round 2 prompt; this is **not** the recommended path.
-
-### Step 5.5: Kill Argument Exercise (theory / scope-heavy papers only)
-
-Run this only if the paper is theory-heavy (≥5 `\begin{theorem}|\begin{lemma}|\begin{proposition}|\begin{corollary}` environments in the source) or has explicit scope/generality claims in title/abstract, and only on the final scheduled round (`current_round == MAX_ROUNDS`).
-
-**Delegate to `/kill-argument`** — the canonical implementation lives at `skills/kill-argument/SKILL.md` (extracted in May 2026). This step does NOT re-implement the Attack-and-Adjudication prompt template; instead, invoke the skill and read its output:
+Rerun the final compile with `-file-line-error`, then:
 
 ```bash
-# Invoke the canonical adversarial-review primitive on the current paper.
-# /kill-argument runs two fresh-thread reviewer 5.5 calls and writes
-# KILL_ARGUMENT.{md,json} into the paper directory. It is detect-only —
-# it never edits the paper itself.
-/kill-argument "$PAPER_DIR"
-
-# Read the structured verdict.
-KILL_VERDICT=$(jq -r '.verdict' "$PAPER_DIR/KILL_ARGUMENT.json")
-KILL_REASON=$(jq -r '.reason_code' "$PAPER_DIR/KILL_ARGUMENT.json")
+PAGES=$(pdfinfo paper/main.pdf | awk '/^Pages:/ {print $2}')        # vs venue limit
+grep -Rho "\\\\label{[^}]*}" paper/main.tex paper/sections 2>/dev/null | sort | uniq -d   # duplicate labels
+grep -n "Overfull \\\\hbox" paper/main.log                                               # classify by source file
 ```
 
-**Merge rule** (auto-loop's responsibility — `/kill-argument` itself is detect-only):
+Blocking: any duplicate label; any main-body overfull; appendix overfull > 10pt or visibly clipping; bibliography overfull > 20pt or clipping; page count over the limit. Unclassifiable warnings count as main body. Fix equations with `aligned`/`split`/`multline`, tables by resizing or splitting, text by rephrasing (never global `\sloppy`), bibliography by fixing malformed entries/URLs, and length by moving content to the appendix or compressing tables/figures. Underfull boxes are warnings unless they visibly damage layout.
 
-- Read `details.decomposed_points` from `KILL_ARGUMENT.json`.
-- For each point with `verdict == "still_unresolved"` or `verdict == "partially_answered"` at `severity_if_unresolved == "critical"`:
-  - Dedupe against the Round 2 weakness list by semantic overlap (~85% similarity threshold).
-  - If novel, append it to the Step 6 fix list with the recommended_fix as the action description.
-- If the adjudication shows the issue is `answered_by_current_text`, only downgrade an existing weakness item after verifying the cited file:line evidence yourself.
-- Record both `KILL_ARGUMENT.md` and the merge decision in `PAPER_IMPROVEMENT_LOG.md`.
-- If `HUMAN_CHECKPOINT = true`, include the merged findings in the checkpoint summary before asking the user to proceed.
+### Step 7: Document and report
 
-This phase feeds directly into Step 6. The merged findings must land before the final recompile.
+`PAPER_IMPROVEMENT_LOG.md`: a score-progression table (round, score, verdict, key changes), then per round the verbatim review in `<details>`, the fixes implemented, whitelist rejections, kill-argument merges, and the PDF list (`main_round0_original.pdf`, `main_round1.pdf`, `main_round2.pdf`; `main.pdf` = final).
 
-If `/kill-argument` returns `verdict: NOT_APPLICABLE` (paper isn't theory- or scope-heavy enough to need this check), skip Step 5.5 entirely and proceed to Step 6. If it returns `BLOCKED` or `ERROR`, log the reason in `PAPER_IMPROVEMENT_LOG.md` and proceed without merging — the loop should not stall on an adversarial check that cannot run.
-
-**Empirical motivation:** in a real submission run, after several rounds of standard improvement (score 7-8/10), the kill-argument exercise surfaced framing weaknesses that no prior review caught (e.g., a setting being mostly conditional rather than truly general, or a baseline being irrelevant to real systems). Author rebuttal forced explicit scope qualifications in abstract and discussion.
-
-### Step 5b: Human Checkpoint (if enabled)
-
-**Skip if `HUMAN_CHECKPOINT = false`.** Same as Step 2b — present Round 2 review, wait for user input.
-
-### Step 6: Implement Round 2 Fixes
-
-Same process as Step 3. Typical Round 2 fixes:
-- Add controlled synthetic experiments validating theory
-- Further soften any remaining overclaims
-- Formalize informal arguments (e.g., truncation → formal proposition)
-- Strengthen limitations section
-
-**Edit-whitelist gate (if set):** Same as Step 3 — if `EDIT_WHITELIST` is set, run the path + forbidden-operation checks before applying each proposed edit. Rejections are logged to `PAPER_IMPROVEMENT_LOG.md` under `## Rejected by edit_whitelist (Round 2)` and the loop continues. Surface a rejection summary at the end of the round.
-
-### Step 7: Recompile Round 2
-
-```bash
-cd paper && latexmk -C && latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex
-cp main.pdf main_round2.pdf
-```
-
-### Step 8: Format Check
-
-After the final recompilation, run a **location-aware** format compliance check.
-
-```bash
-# If the log lacks file/line data, rerun the final compile once with -file-line-error.
-cd paper && latexmk -pdf -file-line-error -interaction=nonstopmode -halt-on-error main.tex
-```
-
-```bash
-# 1. Page count vs venue limit
-PAGES=$(pdfinfo paper/main.pdf | grep Pages | awk '{print $2}')
-echo "Pages: $PAGES (limit: 9 main body for ICLR/NeurIPS)"
-
-# 2. Duplicate labels: HARD BLOCK
-DUP_LABELS=$(grep -Rho "\\\\label{[^}]*}" paper/main.tex paper/sections 2>/dev/null | sort | uniq -d || true)
-if [ -n "$DUP_LABELS" ]; then
-    echo "Duplicate labels found (BLOCKING):"
-    echo "$DUP_LABELS"
-fi
-
-# 3. Overfull warnings with location classification
-OVERFULLS=$(grep -n "Overfull \\\\hbox" paper/main.log 2>/dev/null || true)
-
-# Main body = source files before \appendix in main.tex.
-# Appendix = source files after \appendix, or files whose path contains "appendix".
-# Bibliography = paper.bbl, references.bib, or bibliography-generated output.
-MAIN_BODY_OVERFULL=$(echo "$OVERFULLS" | grep -v -E 'appendix|paper\.bbl|references\.bib' || true)
-APPENDIX_OVERFULL=$(echo "$OVERFULLS" | grep -E 'appendix' || true)
-BIB_OVERFULL=$(echo "$OVERFULLS" | grep -E 'paper\.bbl|references\.bib' || true)
-
-echo "Main-body overfulls (any size BLOCKS):"
-echo "$MAIN_BODY_OVERFULL"
-echo "Appendix overfulls (>10pt blocks):"
-echo "$APPENDIX_OVERFULL"
-echo "Bibliography overfulls (>20pt blocks):"
-echo "$BIB_OVERFULL"
-```
-
-**Stop criteria:**
-- Any duplicate label blocks completion.
-- Any overfull in the main body blocks completion, regardless of size.
-- Appendix overfulls block completion only if they exceed 10pt or are visibly clipping.
-- Bibliography overfulls block completion only if they exceed 20pt or are visibly clipping.
-- Underfull hboxes remain warnings unless they create obvious layout damage.
-
-**Auto-fix patterns (location-aware):**
-
-| Issue | Fix |
-|-------|-----|
-| Main-body overfull in equation | Split with `aligned` / `split` / `multline`, or shorten notation |
-| Main-body overfull in table | Reduce font, resize table, or break table across rows |
-| Main-body overfull in text | Rephrase; do not hide it with global `\sloppy` |
-| Appendix overfull ≤ 10pt | Warn only unless visibly clipping |
-| Appendix overfull > 10pt | Apply the same fix if the spill is visible |
-| Bibliography overfull ≤ 20pt | Warn only unless caused by malformed entry or clipping |
-| Bibliography overfull > 20pt | Fix malformed entry, URL, or DOI formatting |
-| Over page limit | Move content to appendix, compress tables, reduce figure sizes |
-
-**Location-aware interpretation:**
-- Classify by the source file reported in the `-file-line-error` log.
-- If a warning cannot be classified, treat it as main body and fix it.
-
-**Empirical motivation:** in a real submission run, dozens of overfull hbox warnings (the largest well over 100pt in an appendix proof) survived multiple improvement rounds because the previous blanket "overfull > 10pt blocks" rule was too lax and treated all locations equally.
-
-### Step 9: Document Results
-
-Create `PAPER_IMPROVEMENT_LOG.md` in the paper directory:
-
-```markdown
-# Paper Improvement Log
-
-## Score Progression
-
-| Round | Score | Verdict | Key Changes |
-|-------|-------|---------|-------------|
-| Round 0 (original) | X/10 | No/Almost/Yes | Baseline |
-| Round 1 | Y/10 | No/Almost/Yes | [summary of fixes] |
-| Round 2 | Z/10 | No/Almost/Yes | [summary of fixes] |
-
-## Round 1 Review & Fixes
-
-<details>
-<summary>the reviewer Review (Round 1)</summary>
-
-[Full raw review text, verbatim]
-
-</details>
-
-### Fixes Implemented
-1. [Fix description]
-2. [Fix description]
-...
-
-## Round 2 Review & Fixes
-
-<details>
-<summary>the reviewer Review (Round 2)</summary>
-
-[Full raw review text, verbatim]
-
-</details>
-
-### Fixes Implemented
-1. [Fix description]
-2. [Fix description]
-...
-
-## PDFs
-- `main_round0_original.pdf` — Original generated paper
-- `main_round1.pdf` — After Round 1 fixes
-- `main_round2.pdf` — Final version after Round 2 fixes
-```
-
-### Step 9: Summary
-
-Report to user:
-- Score progression table
-- Number of CRITICAL/MAJOR/MINOR issues fixed per round
-- Final page count
-- Remaining issues (if any)
-
-## Output
-
-```
-paper/
-├── main_round0_original.pdf    # Original
-├── main_round1.pdf             # After Round 1
-├── main_round2.pdf             # After Round 2 (final)
-├── main.pdf                    # = main_round2.pdf
-└── PAPER_IMPROVEMENT_LOG.md    # Full review log with scores
-```
+Report to the user: score progression, CRITICAL/MAJOR/MINOR fixed per round, final page count, remaining issues.
 
 ## Key Rules
 
-- **Large file handling**: If the Write tool fails due to file size, immediately retry using Bash (`cat << 'EOF' > file`) to write in chunks. Do NOT ask the user for permission — just do it silently.
-
-- **Preserve all PDF versions** — user needs to compare progression
-- **Save FULL raw review text** — do not summarize or truncate the reviewer responses
-- **Reviewer independence (Round 2+)**: when `REVIEWER_BIAS_GUARD = true` (default), use a **fresh** `LlmReview` thread for every review round; never use `LlmReview` and never include "since last round" / fix summaries in the prompt. See the Reviewer Independence Protocol section above.
-- **Always recompile after fixes** — verify 0 errors before proceeding
-- **Do not fabricate experimental results** — synthetic validation must describe methodology, not invent numbers
-- **Respect the paper's claims** — soften overclaims rather than adding unsupported new claims
-- **Global consistency** — when renaming notation or softening claims, check ALL files (abstract, intro, method, experiments, theory sections, conclusion, tables, figure captions)
-- **Edit-whitelist rejections are LOGGED, not silently dropped** — when `EDIT_WHITELIST` is set and an edit is rejected for a path or forbidden-operation violation, the rejection MUST be appended to `PAPER_IMPROVEMENT_LOG.md` with file, reason, offending pattern, and the original reviewer concern. The loop reports a rejection summary at the end of every round (and in the checkpoint, if `HUMAN_CHECKPOINT = true`). Never silently swallow a whitelist rejection — the audit trail is the whole point of the parameter.
-
-## Typical Score Progression
-
-Based on end-to-end testing on a real theory-paper run:
-
-| Round | Score | Key Improvements |
-|-------|-------|-----------------|
-| Round 0 | 4/10 (content) | Baseline: assumption-model mismatch, overclaims, notation issues |
-| Round 1 | 6/10 (content) | Fixed assumptions, softened claims, added interpretation, renamed notation |
-| Round 2 | 7/10 (content) | Added synthetic validation, formal truncation proposition, stronger limitations |
-| Round 3 | 5→8.5/10 (format) | Removed hero fig, appendix, compressed conclusion, fixed overfull hbox |
-
-**+4.5 points across 3 rounds** (2 content + 1 format) is typical for a well-structured but rough first draft. Final state at submission: clean overfull-hbox count and venue-format-compliant length.
-
-## Review Tracing
-
-After each `LlmReview` reviewer call, save the trace following `shared-references/review-tracing.md` (Policy C — forensic; never silently skip). Use `save_trace.sh` (resolved per the chain in `shared-references/integration-contract.md` §2) or write files directly to `.aris/traces/<skill>/<date>_run<NN>/`. Respect the `--- trace:` parameter (default: `full`).
+- Keep every PDF version and the full raw review text.
+- Never fabricate results; synthetic validation describes methodology, not invented numbers. Never add claims the evidence does not support.
+- Whitelist rejections are always logged, never silently dropped.
