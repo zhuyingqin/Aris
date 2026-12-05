@@ -7,6 +7,7 @@ import {
   onChatDone,
   onChatError,
   onChatModelRetry,
+  onChatCompaction,
   onChatContextCompacted,
   onChatContextWarning,
   onChatThinkingDelta,
@@ -19,10 +20,11 @@ import {
 } from "../api/tauri";
 import type { ChatSendRequest, IndependentReviewEvent } from "../api/tauri";
 import type { PluginApprovalCard } from "../api/plugins";
-import type { ChatBlock, ChatTurn } from "../types";
+import type { ChatBlock, ChatTurn, JobApprovalCard, ScheduleApprovalCard } from "../types";
 import { appendTextDelta, appendThinkingDelta } from "./model";
 import { isExpectedStopError } from "./chatRunHelpers";
 import { foldModelRetryNotice } from "./modelRetryNotice";
+import { applyCompactionProgress } from "./modelWait";
 import { formatUserFacingError, type ErrorMessageLanguage } from "../errorMessage";
 import { tr } from "../language";
 import { setClientChatStreamActivity } from "./chatActivity";
@@ -286,6 +288,13 @@ export function useChatStream({
           ...turn,
           blocks: foldModelRetryNotice(turn.blocks, event, language),
         }));
+      }),
+      onChatCompaction((event) => {
+        if (!isCurrentListener()) return;
+        flush(event.sessionId);
+        handlersRef.current.patchAssistant(event.sessionId, (turn) => (
+          applyCompactionProgress(turn, event.phase)
+        ));
       }),
       onChatPermissionRequest((request) => {
         if (!isCurrentListener()) return;
@@ -581,13 +590,23 @@ export function appendToolOutput(
 
 export function upsertToolCall(
   blocks: ChatBlock[],
-  tool: { id?: string; name: string; input: string; ready?: boolean; pluginApproval?: PluginApprovalCard },
+  tool: {
+    id?: string;
+    name: string;
+    input: string;
+    ready?: boolean;
+    pluginApproval?: PluginApprovalCard;
+    scheduleApproval?: ScheduleApprovalCard;
+    jobApproval?: JobApprovalCard;
+  },
 ): ChatBlock[] {
   // Only the backend's waiting announcement carries these; a later streamed
   // copy of the same call must not erase them.
   const waiting = {
     ...(tool.ready === undefined ? {} : { ready: tool.ready }),
     ...(tool.pluginApproval === undefined ? {} : { pluginApproval: tool.pluginApproval }),
+    ...(tool.scheduleApproval === undefined ? {} : { scheduleApproval: tool.scheduleApproval }),
+    ...(tool.jobApproval === undefined ? {} : { jobApproval: tool.jobApproval }),
   };
   if (!tool.id) {
     return [...blocks, {

@@ -152,12 +152,13 @@ class OpenAlexClient:
             authors.append(author_name)
 
         # Extract venue/source
-        primary_location = work.get("primary_location", {})
-        source = primary_location.get("source", {})
+        # `or {}`: OpenAlex returns explicit null (not a missing key) for some works
+        primary_location = work.get("primary_location") or {}
+        source = primary_location.get("source") or {}
         venue = source.get("display_name", "Unknown")
 
         # Extract open access info
-        oa_info = work.get("open_access", {})
+        oa_info = work.get("open_access") or {}
         oa_status = oa_info.get("oa_status", "closed")
         oa_url = oa_info.get("oa_url")
 
@@ -181,7 +182,7 @@ class OpenAlexClient:
             "venue": venue,
             "venue_type": source.get("type"),
             "cited_by_count": work.get("cited_by_count", 0),
-            "is_oa": work.get("is_oa", False),
+            "is_oa": oa_info.get("is_oa", False),
             "oa_status": oa_status,
             "oa_url": oa_url,
             "abstract": abstract,

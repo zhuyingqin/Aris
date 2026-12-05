@@ -132,7 +132,10 @@ export function migrateTurn(raw: Partial<ChatTurn> & Record<string, unknown>): C
     blocks,
     readOnly: Boolean(raw.readOnly),
     // An app-inserted turn must come back as one, or it reads as the user's.
-    origin: raw.origin === "plugin-continuation" ? raw.origin : undefined,
+    origin: raw.origin === "plugin-continuation" || raw.origin === "plugin-ask" ? raw.origin : undefined,
+    originPlugin: raw.origin === "plugin-ask" && raw.originPlugin && typeof raw.originPlugin.name === "string"
+      ? { name: raw.originPlugin.name, panelTitle: String(raw.originPlugin.panelTitle ?? raw.originPlugin.name) }
+      : undefined,
     omittedTurnIndex: typeof raw.omittedTurnIndex === "number" && Number.isFinite(raw.omittedTurnIndex)
       ? raw.omittedTurnIndex
       : undefined,
@@ -259,6 +262,18 @@ export function textFromTurn(turn: ChatTurn): string {
     .filter((block): block is Extract<ChatBlock, { kind: "text" }> => block.kind === "text")
     .map((block) => block.text)
     .join("\n");
+}
+
+/** The answer a turn ends with: its text after the last tool call (all of
+ *  its text when it called none), without the narration along the way. */
+export function finalReplyFromTurn(turn: ChatTurn): string {
+  const lastTool = turn.blocks.reduce((last, block, index) => (block.kind === "text" || block.kind === "thinking" ? last : index), -1);
+  return turn.blocks
+    .slice(lastTool + 1)
+    .filter((block): block is Extract<ChatBlock, { kind: "text" }> => block.kind === "text")
+    .map((block) => block.text)
+    .join("\n")
+    .trim();
 }
 
 export function transcriptFromTurn(turn: ChatTurn): string {

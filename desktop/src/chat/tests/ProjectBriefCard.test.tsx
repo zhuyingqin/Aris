@@ -81,6 +81,18 @@ describe("ProjectBriefCard", () => {
     expect(screen.getByText("1 项变更")).toBeTruthy();
   });
 
+  it("shows this chat's context use only when it is tracked", () => {
+    const { rerender } = render(
+      <ProjectBriefCard brief={null} language="cn" onHide={vi.fn()} reviewEnabled onReviewEnabledChange={vi.fn()}
+        contextUsed={309_300} contextMax={350_000} />,
+    );
+    expect(screen.getByText("本对话上下文")).toBeTruthy();
+    expect(screen.getByText("309.3k / 350.0k tokens")).toBeTruthy();
+    expect(screen.getByText("88%")).toBeTruthy();
+    rerender(<ProjectBriefCard brief={null} language="cn" onHide={vi.fn()} reviewEnabled onReviewEnabledChange={vi.fn()} />);
+    expect(screen.queryByText("本对话上下文")).toBeNull();
+  });
+
   it("shows mission, long-term intent, milestone, and recent progress", () => {
     render(
       <ProjectBriefCard

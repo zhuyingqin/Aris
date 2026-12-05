@@ -14,9 +14,11 @@ use crate::compact::{
 };
 use crate::config::RuntimeFeatureConfig;
 use crate::event_sink::{
-    now_iso8601, EventSink, EventType, NoopEventSink, RuntimeEvent, TurnOutcome,
+    now_iso8601, CompactionPhase, EventSink, EventType, NoopEventSink, RuntimeEvent, TurnOutcome,
 };
-use crate::evidence_ledger::{evidence_guard_mode, EvidenceGuardMode, EvidenceLedger};
+use crate::evidence_ledger::{
+    evidence_guard_mode, EvidenceGuardMode, EvidenceLedger, EvidenceNovelty,
+};
 use crate::file_ops::ReadImageOutput;
 use crate::hooks::{HookRunResult, HookRunner};
 use crate::permissions::{PermissionOutcome, PermissionPolicy, PermissionPrompter};
@@ -47,10 +49,24 @@ const DEFAULT_AUTONOMOUS_MAX_TURN_ITERATIONS: usize = 300;
 const AUTONOMOUS_MAX_TURN_ITERATIONS_ENV_VAR: &str = "ARIS_AUTONOMOUS_MAX_TURN_ITERATIONS";
 const DEFAULT_AUTONOMOUS_MAX_TURN_SECONDS: u64 = 2 * 60 * 60;
 const AUTONOMOUS_MAX_TURN_SECONDS_ENV_VAR: &str = "ARIS_AUTONOMOUS_MAX_TURN_SECONDS";
-const MAX_DELIVERY_CHECKPOINT_ATTEMPTS: usize = 2;
+/// Model requests a turn may still make after its delivery checkpoint: one to
+/// save what it has, one more if a save needs a second step, one to deliver.
+const MAX_DELIVERY_CHECKPOINT_ATTEMPTS: usize = 3;
+/// Tool calls allowed after the checkpoint, only to save work the turn already
+/// has (write a file, record data through a plugin, update the plan). A
+/// checkpoint that refused every tool once landed between verifying results
+/// and writing them, and the verified results were lost (debug export 134).
+const MAX_DELIVERY_SAVE_CALLS: usize = 3;
+/// Share of a turn's iteration or time budget after which the model is told,
+/// once, to stop opening new work and save what it has.
+const DELIVERY_NOTICE_RATIO: f64 = 0.8;
 pub(crate) const DELIVERY_CHECKPOINT_PROMPT_PREFIX: &str = "Runtime delivery checkpoint reached.";
 const DELIVERY_CHECKPOINT_TOOL_RESULT: &str =
-    "Runtime delivery checkpoint reached. Do not call more tools. Deliver the current result, clearly separating completed verification from remaining or unverified work.";
+    "Runtime delivery checkpoint reached. Do not start new work: searching, fetching, shell commands, sub-agents and questions are refused. You may make up to 3 more tool calls only to save results you already have (write or edit a file, record data through a plugin tool, update TodoWrite). Then deliver the current result, clearly separating completed verification from remaining or unverified work.";
+const DELIVERY_CHECKPOINT_NEW_WORK_REFUSED: &str =
+    "Runtime delivery checkpoint: this tool starts new work and is refused. Save the results you already have, then deliver.";
+const DELIVERY_CHECKPOINT_SAVES_USED: &str =
+    "Runtime delivery checkpoint: the allowance for saving is used up. Deliver the current result now.";
 const DELIVERY_CHECKPOINT_PLACEHOLDER: &str =
     "This turn reached its delivery checkpoint. Work completed so far is preserved, but some requested work or verification may remain unfinished.";
 /// Opens the attribution header of a message another agent delivered into a
@@ -148,6 +164,10 @@ struct CompactionFlightKey {
 enum CompactionFlightState {
     Running,
     Finished(SharedCompactionSummary),
+    /// The leader was cancelled before it had an answer. Its "no summary" is
+    /// not one, so waiters try again (one of them as the new leader) instead
+    /// of degrading to the deterministic summary.
+    Abandoned,
 }
 
 #[derive(Debug)]
@@ -180,19 +200,24 @@ struct CompactionFlightLeader {
 
 impl CompactionFlightLeader {
     fn finish(mut self, result: SharedCompactionSummary) -> SharedCompactionSummary {
-        self.publish(result.clone());
+        self.publish(CompactionFlightState::Finished(result.clone()));
         self.published = true;
         result
     }
 
-    fn publish(&self, result: SharedCompactionSummary) {
+    fn abandon(mut self) {
+        self.publish(CompactionFlightState::Abandoned);
+        self.published = true;
+    }
+
+    fn publish(&self, outcome: CompactionFlightState) {
         {
             let mut state = self
                 .flight
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *state = CompactionFlightState::Finished(result);
+            *state = outcome;
             self.flight.ready.notify_all();
         }
         let mut flights = in_flight_compactions()
@@ -210,50 +235,65 @@ impl CompactionFlightLeader {
 impl Drop for CompactionFlightLeader {
     fn drop(&mut self) {
         if !self.published {
-            self.publish(None);
+            self.publish(CompactionFlightState::Finished(None));
         }
     }
 }
 
+/// Run `run` for `key` unless another runtime is already summarizing the same
+/// slice, in which case wait for and share its answer.
+///
+/// `run` returns `None` when it was cancelled; that caller gets `None` back and
+/// anyone waiting on it runs the summary itself.
 fn run_compaction_singleflight(
     key: CompactionFlightKey,
-    run: impl FnOnce() -> SharedCompactionSummary,
-) -> SharedCompactionSummary {
-    let (flight, is_leader) = {
-        let mut flights = in_flight_compactions()
+    run: impl FnOnce() -> Option<SharedCompactionSummary>,
+) -> Option<SharedCompactionSummary> {
+    loop {
+        let (flight, is_leader) = {
+            let mut flights = in_flight_compactions()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(flight) = flights.get(&key) {
+                (Arc::clone(flight), false)
+            } else {
+                let flight = Arc::new(CompactionFlight::new());
+                flights.insert(key.clone(), Arc::clone(&flight));
+                (flight, true)
+            }
+        };
+
+        if is_leader {
+            let leader = CompactionFlightLeader {
+                key,
+                flight,
+                published: false,
+            };
+            return match run() {
+                Some(result) => Some(leader.finish(result)),
+                None => {
+                    leader.abandon();
+                    None
+                }
+            };
+        }
+
+        let mut state = flight
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(flight) = flights.get(&key) {
-            (Arc::clone(flight), false)
-        } else {
-            let flight = Arc::new(CompactionFlight::new());
-            flights.insert(key.clone(), Arc::clone(&flight));
-            (flight, true)
-        }
-    };
-
-    if is_leader {
-        return CompactionFlightLeader {
-            key,
-            flight,
-            published: false,
-        }
-        .finish(run());
-    }
-
-    let mut state = flight
-        .state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    loop {
-        match &*state {
-            CompactionFlightState::Running => {
-                state = flight
-                    .ready
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match &*state {
+                CompactionFlightState::Running => {
+                    state = flight
+                        .ready
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                CompactionFlightState::Finished(result) => return Some(result.clone()),
+                // The abandoned flight is already out of the table.
+                CompactionFlightState::Abandoned => break,
             }
-            CompactionFlightState::Finished(result) => return result.clone(),
         }
     }
 }
@@ -313,6 +353,13 @@ pub trait ApiClient {
     /// Default no-op for stateless clients (Anthropic uses thinking blocks
     /// in the session itself; no out-of-band cache).
     fn on_session_compacted(&mut self, _removed_count: usize) {}
+
+    /// Optional lightweight clone for parallel read-only side requests such as
+    /// Map-phase compaction chunks. Implementations that cannot safely run
+    /// concurrently return `None` and callers fall back to serial execution.
+    fn clone_for_parallel(&self) -> Option<Box<dyn ApiClient + Send>> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -674,6 +721,11 @@ pub struct TurnSummary {
     pub iterations: usize,
     pub usage: TokenUsage,
     pub auto_compaction: Option<AutoCompactionEvent>,
+    /// Why the turn reached its delivery checkpoint (`iteration_budget` or
+    /// `duration_budget`), or `None` when it finished on its own. A turn that
+    /// stopped here may have work left, so an unattended run can be resumed
+    /// rather than treated as finished.
+    pub delivery_checkpoint: Option<String>,
 }
 
 /// The visible text of a finished turn: each iteration's answer text, in order.
@@ -756,6 +808,15 @@ pub struct ConversationRuntime<C, T> {
     /// compaction decisions so the local estimate tracks provider input more
     /// closely.
     context_overhead_estimated_tokens: usize,
+    /// Non-tool-schema portion of `context_overhead_estimated_tokens` (system
+    /// prompt plus any fixed additional overhead).
+    base_context_overhead_estimated_tokens: usize,
+    /// Per-tool serialized schema token estimates keyed by tool name. When
+    /// dynamic tool routing is active, only the currently active tool subset is
+    /// summed into `context_overhead_estimated_tokens`.
+    tool_schema_tokens_by_name: BTreeMap<String, usize>,
+    /// Fixed provider wrapper overhead when at least one tool schema is sent.
+    tool_schema_wrapper_overhead_tokens: usize,
     event_sink: Box<dyn EventSink>,
     /// Mail from other agents, folded into the turn between provider requests.
     /// See [`TurnInputSource`]. `None` leaves the loop exactly as it was.
@@ -769,6 +830,11 @@ pub struct ConversationRuntime<C, T> {
     /// this runtime. The desktop also remembers it for the rest of the session.
     summarizer_circuit_open: bool,
     summarizer_failure_event_pending: bool,
+    /// A summary request in this turn saw the turn cancelled. The compaction
+    /// is abandoned with the session untouched, and the turn loop treats the
+    /// flag as the Stop it was: the executor clears the process-wide interrupt
+    /// when it reports one, so that flag alone may already read false.
+    compaction_cancelled: bool,
     /// Stable identity used to coalesce concurrent attempts to summarize the
     /// same archived slice. Desktop supplies its real chat/session id; direct
     /// runtimes receive a process-unique fallback to avoid cross-session reuse.
@@ -810,6 +876,18 @@ pub struct ConversationRuntime<C, T> {
     evidence_ledger: EvidenceLedger,
     evidence_guard_mode: EvidenceGuardMode,
     evidence_observed_tool_uses: HashSet<String>,
+    /// Tool results this turn whose evidence the ledger had not seen before:
+    /// what counts as progress for the unfinished-plan check.
+    evidence_new_tool_uses: HashSet<String>,
+    /// Text the caller wants the model to see with this turn's user message
+    /// only (the per-turn recall block when it is placed on the user side).
+    /// It is added to the request copy of that message, never to the Session,
+    /// so history stays as the user wrote it and earlier turns keep their
+    /// cached prefix. Cleared when the turn ends.
+    turn_context: Option<String>,
+    /// The user message the context belongs to, to find it again after an
+    /// in-turn compaction moves messages around.
+    turn_context_anchor: Option<ConversationMessage>,
 }
 
 /// A turn's model-visible tool projection, as the caller computes it.
@@ -852,8 +930,25 @@ impl DynamicToolRoutingState {
     /// used; an evicted tool loses only its schema, never its authorization, so
     /// a later call to it still runs and re-activates it.
     fn activate(&mut self, names: Vec<String>) -> (Vec<String>, Vec<String>) {
-        let mut activated = Vec::new();
+        let mut expanded = Vec::with_capacity(names.len() + 3);
+        let mut needs_collab_companions = false;
         for name in names {
+            if matches!(name.as_str(), "spawn_agent" | "Agent") {
+                needs_collab_companions = true;
+            }
+            expanded.push(name);
+        }
+        if needs_collab_companions {
+            for companion in ["followup_task", "wait_agent", "list_agents"] {
+                if self.catalog.contains(companion)
+                    && !expanded.iter().any(|existing| existing == companion)
+                {
+                    expanded.push(companion.to_string());
+                }
+            }
+        }
+        let mut activated = Vec::new();
+        for name in expanded {
             if !self.catalog.contains(&name) {
                 continue;
             }
@@ -943,11 +1038,15 @@ where
             auto_compaction_input_tokens_threshold: auto_compaction_threshold_from_env(),
             context_compaction_estimated_tokens_threshold: context_compaction_threshold_from_env(),
             context_overhead_estimated_tokens,
+            base_context_overhead_estimated_tokens: context_overhead_estimated_tokens,
+            tool_schema_tokens_by_name: BTreeMap::new(),
+            tool_schema_wrapper_overhead_tokens: 0,
             event_sink: Box::new(NoopEventSink),
             turn_input_source: None,
             summarizer: None,
             summarizer_circuit_open: false,
             summarizer_failure_event_pending: false,
+            compaction_cancelled: false,
             compaction_session_id,
             focus_nudge_enabled: focus_nudge_enabled_from_env(),
             last_focus_nudge_tool_calls: None,
@@ -962,6 +1061,9 @@ where
             evidence_ledger: EvidenceLedger::default(),
             evidence_guard_mode: evidence_guard_mode(),
             evidence_observed_tool_uses: HashSet::new(),
+            evidence_new_tool_uses: HashSet::new(),
+            turn_context: None,
+            turn_context_anchor: None,
         }
     }
 
@@ -988,6 +1090,7 @@ where
             tick: 0,
             used_this_turn: BTreeSet::new(),
         });
+        self.refresh_context_overhead();
         self
     }
 
@@ -1005,6 +1108,21 @@ where
     /// prompt merely *quotes* a research request — chat-title and intent
     /// inference both quote one, and both need the bare model output. Such a
     /// turn cannot retrieve anything, so it has no coverage to declare.
+    /// Text for the next turn's request only, attached to that turn's user
+    /// message. See the `turn_context` field.
+    pub fn set_turn_context(&mut self, text: Option<String>) {
+        self.turn_context = text.filter(|text| !text.trim().is_empty());
+    }
+
+    fn attach_turn_context(&self, messages: &mut [ConversationMessage]) {
+        let (Some(text), Some(anchor)) = (&self.turn_context, &self.turn_context_anchor) else {
+            return;
+        };
+        if let Some(message) = messages.iter_mut().rev().find(|message| *message == anchor) {
+            message.blocks.push(ContentBlock::Text { text: text.clone() });
+        }
+    }
+
     #[must_use]
     pub fn without_retrieval_guard(mut self) -> Self {
         self.retrieval_guard_enabled = false;
@@ -1173,10 +1291,51 @@ where
     /// counted automatically by the constructor.
     #[must_use]
     pub fn with_additional_context_overhead_estimated_tokens(mut self, tokens: usize) -> Self {
-        self.context_overhead_estimated_tokens = self
-            .context_overhead_estimated_tokens
+        self.base_context_overhead_estimated_tokens = self
+            .base_context_overhead_estimated_tokens
             .saturating_add(tokens);
+        self.refresh_context_overhead();
         self
+    }
+
+    /// Supply per-tool serialized schema token estimates so overhead tracking
+    /// matches the actual active tool subset whenever dynamic tool routing is
+    /// enabled, rather than counting every deferred tool in the full catalog.
+    #[must_use]
+    pub fn with_tool_schema_overhead_tokens(
+        mut self,
+        per_tool_tokens: BTreeMap<String, usize>,
+        wrapper_overhead_tokens: usize,
+    ) -> Self {
+        self.tool_schema_tokens_by_name = per_tool_tokens;
+        self.tool_schema_wrapper_overhead_tokens = wrapper_overhead_tokens;
+        self.refresh_context_overhead();
+        self
+    }
+
+    fn refresh_context_overhead(&mut self) {
+        let tool_tokens = if self.tool_schema_tokens_by_name.is_empty() {
+            0
+        } else if let Some(routing) = &self.dynamic_tool_routing {
+            let active_sum: usize = routing
+                .active
+                .iter()
+                .filter_map(|name| self.tool_schema_tokens_by_name.get(name))
+                .copied()
+                .sum();
+            let wrapper = if routing.active.is_empty() {
+                0
+            } else {
+                self.tool_schema_wrapper_overhead_tokens
+            };
+            active_sum.saturating_add(wrapper)
+        } else {
+            let full_sum: usize = self.tool_schema_tokens_by_name.values().copied().sum();
+            full_sum.saturating_add(self.tool_schema_wrapper_overhead_tokens)
+        };
+        self.context_overhead_estimated_tokens = self
+            .base_context_overhead_estimated_tokens
+            .saturating_add(tool_tokens);
     }
 
     pub fn run_turn(
@@ -1193,11 +1352,14 @@ where
         user_message: ConversationMessage,
         prompter: Option<&mut dyn PermissionPrompter>,
     ) -> Result<TurnSummary, RuntimeError> {
+        self.compaction_cancelled = false;
         self.emit_event(EventType::TurnStarted);
         let result = self.run_turn_message_inner(user_message, prompter).and_then(|summary| {
             if let Some(source) = self.turn_input_source.as_mut() { source.checkpoint(&self.session)?; }
             Ok(summary)
         });
+        self.turn_context = None;
+        self.turn_context_anchor = None;
         let (outcome, last_message) = match &result {
             Ok(summary) => (TurnOutcome::Completed, last_assistant_text(summary)),
             Err(error) if error.is_interrupted() => (TurnOutcome::Interrupted, None),
@@ -1247,6 +1409,7 @@ where
         } else {
             TaskPlanCompletion::default()
         };
+        self.turn_context_anchor = self.turn_context.as_ref().map(|_| user_message.clone());
         self.session.messages.push(user_message);
 
         if self.resume_retrieval_on_next_user_message {
@@ -1273,6 +1436,7 @@ where
         self.browser_timeout_requests.clear();
         self.evidence_ledger = EvidenceLedger::default();
         self.evidence_observed_tool_uses.clear();
+        self.evidence_new_tool_uses.clear();
         if let Some(routing) = self.dynamic_tool_routing.as_mut() {
             routing.used_this_turn.clear();
         }
@@ -1296,6 +1460,9 @@ where
         let turn_started = std::time::Instant::now();
         let mut delivery_checkpoint_active = false;
         let mut delivery_checkpoint_attempts = 0_usize;
+        let mut delivery_save_calls = 0_usize;
+        let mut delivery_notice_sent = false;
+        let mut delivery_checkpoint_reason = None;
         // Whether this turn is still working and may take delivered mail. It
         // closes once the model has produced visible answer text and reopens
         // only if the same turn then does more work (a tool call).
@@ -1347,6 +1514,7 @@ where
                     DELIVERY_CHECKPOINT_TOOL_RESULT,
                 ));
                 delivery_checkpoint_active = true;
+                delivery_checkpoint_reason = Some(reason.to_string());
             }
             if delivery_checkpoint_active {
                 delivery_checkpoint_attempts += 1;
@@ -1395,9 +1563,18 @@ where
             if let Some(event) = self.prepare_context_for_request() {
                 merge_auto_compaction_event(&mut auto_compaction, event);
             }
+            // A Stop that landed while a compaction above was summarizing ends
+            // the turn here, not after a request for the uncompacted history.
+            if self.compaction_cancelled {
+                return Err(Self::interrupted_error());
+            }
 
             let mut messages = self.session.messages.clone();
             limit_request_images(&mut messages, request_image_limit);
+            // Request copy only: the session keeps the full change echoes the
+            // UI renders diffs from.
+            crate::tool_result_projection::project_tool_results_for_model(&mut messages);
+            self.attach_turn_context(&mut messages);
             let request = ApiRequest {
                 system_prompt: self.system_prompt.clone(),
                 messages,
@@ -1578,21 +1755,42 @@ where
                 break;
             }
 
-            // The finalization allowance is delivery-only. Answer every
-            // requested tool_use so provider history remains valid, but do not
-            // let the model restart work after the checkpoint.
-            if delivery_checkpoint_active {
-                let result_message = ConversationMessage {
-                    role: MessageRole::Tool,
-                    blocks: pending_tool_uses
-                        .into_iter()
-                        .map(|(tool_use_id, tool_name, _)| ContentBlock::ToolResult {
+            // After the checkpoint the model may save what it has, but not
+            // restart work: calls that start new work, and any beyond the save
+            // allowance, are answered with a refusal so provider history stays
+            // valid. The saves themselves run through the ordinary path below.
+            let mut checkpoint_refusals = Vec::new();
+            let pending_tool_uses = if delivery_checkpoint_active {
+                let mut allowed = Vec::new();
+                for (tool_use_id, tool_name, input) in pending_tool_uses {
+                    let refusal = if starts_new_work(&tool_name, &input) {
+                        Some(DELIVERY_CHECKPOINT_NEW_WORK_REFUSED)
+                    } else if delivery_save_calls >= MAX_DELIVERY_SAVE_CALLS {
+                        Some(DELIVERY_CHECKPOINT_SAVES_USED)
+                    } else {
+                        None
+                    };
+                    match refusal {
+                        Some(output) => checkpoint_refusals.push(ContentBlock::ToolResult {
                             tool_use_id,
                             tool_name,
-                            output: DELIVERY_CHECKPOINT_TOOL_RESULT.to_string(),
+                            output: output.to_string(),
                             is_error: true,
-                        })
-                        .collect(),
+                        }),
+                        None => {
+                            delivery_save_calls += 1;
+                            allowed.push((tool_use_id, tool_name, input));
+                        }
+                    }
+                }
+                allowed
+            } else {
+                pending_tool_uses
+            };
+            if pending_tool_uses.is_empty() && !checkpoint_refusals.is_empty() {
+                let result_message = ConversationMessage {
+                    role: MessageRole::Tool,
+                    blocks: std::mem::take(&mut checkpoint_refusals),
                     usage: None,
                 };
                 if let Some(listener) = self.tool_result_listener.as_mut() {
@@ -1620,7 +1818,7 @@ where
             if let Some(source) = self.turn_input_source.as_mut() {
                 source.checkpoint(&self.session)?;
             }
-            let mut turn_tool_results = Vec::new();
+            let mut turn_tool_results = checkpoint_refusals;
             let mut pending_iter = pending_tool_uses.into_iter().peekable();
             let mut interrupted = false;
             let mut browser_timeout_loop_stop = None;
@@ -1876,7 +2074,11 @@ where
                                 .get(tool_use_id)
                                 .map(String::as_str)
                                 .unwrap_or("{}");
-                            self.observe_tool_evidence(tool_name, input, output, *is_error);
+                            if self.observe_tool_evidence(tool_name, input, output, *is_error)
+                                == Some(EvidenceNovelty::New)
+                            {
+                                self.evidence_new_tool_uses.insert(tool_use_id.clone());
+                            }
                         }
                     }
                     turn_tool_results.extend(blocks);
@@ -1892,7 +2094,16 @@ where
             }
             if !turn_tool_results.is_empty() {
                 for block in &turn_tool_results {
-                    task_plan_completion.observe(block);
+                    let progress = self.counts_as_progress(block);
+                    task_plan_completion.observe(block, progress);
+                }
+                let budget_notice = if delivery_checkpoint_active || delivery_notice_sent {
+                    None
+                } else {
+                    self.delivery_notice(iterations, turn_started.elapsed())
+                };
+                if budget_notice.is_some() {
+                    delivery_notice_sent = true;
                 }
                 // Carried on the last tool result rather than as its own
                 // message: a `Tool` message converts to an Anthropic `user`
@@ -1906,6 +2117,7 @@ where
                         .then(|| self.evidence_ledger.take_nudge())
                         .flatten(),
                     self.maybe_focus_nudge(),
+                    budget_notice,
                 ]
                 .into_iter()
                 .flatten()
@@ -1956,6 +2168,7 @@ where
             iterations,
             usage: self.usage_tracker.cumulative_usage(),
             auto_compaction,
+            delivery_checkpoint: delivery_checkpoint_reason,
         })
     }
 
@@ -1969,20 +2182,11 @@ where
         {
             config.preserve_target_tokens = Some(self.compaction_preserve_target_tokens());
         }
+        if self.compaction_cancelled {
+            return self.uncompacted_result();
+        }
         let Some(plan) = plan_compaction(&self.session, &config) else {
-            let tokens = estimate_session_tokens(&self.session);
-            return CompactionResult {
-                summary: String::new(),
-                formatted_summary: String::new(),
-                compacted_session: self.session.clone(),
-                removed_message_count: 0,
-                preserved_message_count: self.session.messages.len(),
-                tokens_before: tokens,
-                tokens_after: tokens,
-                summary_source: CompactionSummarySource::Skipped,
-                summary_output_tokens: None,
-                token_estimate_source: CompactionTokenEstimateSource::Heuristic,
-            };
+            return self.uncompacted_result();
         };
         let overflow = config.source == crate::compact::CompactionSource::Overflow;
         // A minimal pinned block for the overflow path — bounded to a share of
@@ -1997,8 +2201,31 @@ where
             None
         };
 
+        let summarizing = self.summarizer.is_some();
+        if summarizing {
+            self.emit_event(EventType::CompactionProgress {
+                phase: CompactionPhase::Started,
+            });
+        }
+        let llm_summary = self.llm_summarize(
+            &plan.removed,
+            config.instruction.as_deref(),
+            overflow_pinned.as_deref(),
+            overflow,
+        );
+        if summarizing {
+            self.emit_event(EventType::CompactionProgress {
+                phase: CompactionPhase::Finished,
+            });
+        }
+        // Stopped mid-summary: keep the session exactly as it was. A
+        // deterministic summary here would replace history that the next turn
+        // can still summarize properly.
+        if self.compaction_cancelled {
+            return self.uncompacted_result();
+        }
         let (mut summary, summary_source, summary_output_tokens) = if let Some((summary, usage)) =
-            self.llm_summarize(&plan.removed, config.instruction.as_deref())
+            llm_summary
         {
             (summary, CompactionSummarySource::Llm, usage)
         } else {
@@ -2067,6 +2294,23 @@ where
         result
     }
 
+    /// The result of a compaction that removed nothing.
+    fn uncompacted_result(&self) -> CompactionResult {
+        let tokens = estimate_session_tokens(&self.session);
+        CompactionResult {
+            summary: String::new(),
+            formatted_summary: String::new(),
+            compacted_session: self.session.clone(),
+            removed_message_count: 0,
+            preserved_message_count: self.session.messages.len(),
+            tokens_before: tokens,
+            tokens_after: tokens,
+            summary_source: CompactionSummarySource::Skipped,
+            summary_output_tokens: None,
+            token_estimate_source: CompactionTokenEstimateSource::Heuristic,
+        }
+    }
+
     #[must_use]
     pub fn estimated_tokens(&self) -> usize {
         estimate_session_tokens(&self.session)
@@ -2088,7 +2332,7 @@ where
     }
 
     fn cancellation_requested(&self) -> bool {
-        crate::is_interrupted() || self.tool_executor.is_cancelled()
+        crate::is_interrupted() || self.compaction_cancelled || self.tool_executor.is_cancelled()
     }
 
     /// Fold everything the source has ready into the session as one message,
@@ -2226,7 +2470,11 @@ where
         {
             self.activate_tools(vec![crate::pdf_render::READ_PDF_PAGES_TOOL.to_string()]);
         }
-        self.observe_tool_evidence(&tool_name, &input, &evidence_output, is_error);
+        if self.observe_tool_evidence(&tool_name, &input, &evidence_output, is_error)
+            == Some(EvidenceNovelty::New)
+        {
+            self.evidence_new_tool_uses.insert(tool_use_id.clone());
+        }
         self.evidence_observed_tool_uses.insert(tool_use_id.clone());
         if read_file_image.is_none() {
             let artifact_threshold = self.tool_output_artifact_threshold_chars();
@@ -2326,6 +2574,7 @@ where
         let (activated, evicted) = routing.activate(names);
         self.api_client.set_active_tools(Some(&routing.active));
         let active_tool_count = routing.active.len();
+        self.refresh_context_overhead();
         if !activated.is_empty() || !evicted.is_empty() {
             self.event_sink.emit(&RuntimeEvent {
                 timestamp: now_iso8601(),
@@ -2480,20 +2729,22 @@ where
         Some(nudge)
     }
 
+    /// Record a tool result in the evidence ledger; `None` when the ledger is
+    /// off or the result is the ledger's own refusal.
     fn observe_tool_evidence(
         &mut self,
         tool_name: &str,
         input: &str,
         output: &str,
         is_error: bool,
-    ) {
+    ) -> Option<EvidenceNovelty> {
         if self.evidence_guard_mode == EvidenceGuardMode::Off {
-            return;
+            return None;
         }
         if output.contains("\"reason\": \"no_new_evidence_loop\"") {
             // The refusal describes the ledger; it is not evidence gathered
             // from the requested tool and must not reset the stalled streak.
-            return;
+            return None;
         }
         let observation = self
             .evidence_ledger
@@ -2510,6 +2761,45 @@ where
                 total_observations: observation.total_observations,
             },
         });
+        Some(observation.novelty)
+    }
+
+    /// Whether a tool result moved the work forward, for the unfinished-plan
+    /// check: a result whose evidence this turn had not seen. Re-reading a
+    /// file or repeating a search that returns the same thing is not progress.
+    /// With the evidence ledger switched off, any successful result counts.
+    fn counts_as_progress(&self, block: &ContentBlock) -> bool {
+        let ContentBlock::ToolResult { tool_use_id, .. } = block else {
+            return false;
+        };
+        self.evidence_guard_mode == EvidenceGuardMode::Off
+            || self.evidence_new_tool_uses.contains(tool_use_id)
+    }
+
+    /// Told once when a turn has used most of its iteration or time budget, so
+    /// the model saves what it has before the delivery checkpoint arrives.
+    fn delivery_notice(&self, iterations: usize, elapsed: std::time::Duration) -> Option<String> {
+        #[allow(clippy::cast_precision_loss)]
+        let by_iterations = self.max_iterations != usize::MAX
+            && iterations as f64 >= self.max_iterations as f64 * DELIVERY_NOTICE_RATIO;
+        let by_time = self
+            .max_turn_duration
+            .is_some_and(|budget| elapsed.as_secs_f64() >= budget.as_secs_f64() * DELIVERY_NOTICE_RATIO);
+        if !by_iterations && !by_time {
+            return None;
+        }
+        let remaining = self.max_turn_duration.map_or_else(String::new, |budget| {
+            let left = budget.saturating_sub(elapsed).as_secs().div_ceil(60);
+            format!(", about {left} minute(s)")
+        });
+        let requests = if self.max_iterations == usize::MAX {
+            String::new()
+        } else {
+            format!("{} model request(s)", self.max_iterations.saturating_sub(iterations))
+        };
+        Some(format!(
+            "Runtime budget notice: this turn has {requests}{remaining} left before its delivery checkpoint. Do not open new lines of work. Save the results you have already verified now (write or edit files, record data through plugin tools, update TodoWrite); after the checkpoint only a few saving calls are allowed. Unfinished work can continue in a later turn."
+        ).replace("has , about", "has about"))
     }
 
     fn tool_output_artifact_threshold_chars(&self) -> usize {
@@ -2597,13 +2887,38 @@ where
         // and lossy tool-history shrinking — is reserved for a request that is
         // actually at or over the budget. When the recent turns are all there
         // is, nothing is removed and the budget-time path takes over later.
-        let event = self.compact_now(CompactionConfig {
+        let mut config = CompactionConfig {
             max_estimated_tokens: 0,
             source: crate::compact::CompactionSource::Auto,
             instruction: None,
             ..CompactionConfig::default()
-        })?;
+        };
+        config.preserve_target_tokens = Some(self.compaction_preserve_target_tokens());
+        let plan = plan_compaction(&self.session, &config)?;
+        // Require real non-summary content to be removed before paying for a
+        // summarizer call and breaking the provider's prompt prefix cache.
+        let non_summary_removed_tokens: usize = plan
+            .removed
+            .iter()
+            .filter(|message| !crate::compact::is_compaction_continuation_message(message))
+            .map(crate::compact::estimate_message_tokens)
+            .sum();
+        let min_non_summary_tokens =
+            ((self.context_compaction_estimated_tokens_threshold as f64) * 0.03)
+                .round()
+                .min(4_000.0) as usize;
+        if non_summary_removed_tokens < min_non_summary_tokens.max(1) {
+            return None;
+        }
+        let prior_session = self.session.clone();
+        let event = self.compact_now(config)?;
         let tokens_after = self.estimated_request_tokens();
+        if tokens_after >= tokens_before {
+            // Never commit a soft checkpoint that failed to reduce request
+            // size; keep the intact session and prompt cache instead.
+            self.session = prior_session;
+            return None;
+        }
         self.event_sink.emit(&RuntimeEvent {
             timestamp: now_iso8601(),
             session_id: String::new(),
@@ -2744,6 +3059,8 @@ where
         &mut self,
         removed: &[ConversationMessage],
         instruction: Option<&str>,
+        overflow_pinned: Option<&str>,
+        overflow: bool,
     ) -> Option<(String, Option<u32>)> {
         if self.summarizer.is_none() {
             return None;
@@ -2757,8 +3074,16 @@ where
             slice_hash: compaction_slice_hash(&segments, instruction),
         };
         run_compaction_singleflight(key, || {
-            self.llm_summarize_segments(removed, &segments, instruction)
+            let summary = self.llm_summarize_segments(
+                removed,
+                &segments,
+                instruction,
+                overflow_pinned,
+                overflow,
+            );
+            (!self.compaction_cancelled).then_some(summary)
         })
+        .flatten()
     }
 
     fn llm_summarize_segments(
@@ -2766,8 +3091,10 @@ where
         removed: &[ConversationMessage],
         segments: &[String],
         instruction: Option<&str>,
+        overflow_pinned: Option<&str>,
+        overflow: bool,
     ) -> Option<(String, Option<u32>)> {
-        let preamble = crate::compact::pinned_preamble(removed);
+        let preamble = crate::compact::pinned_preamble(removed, overflow_pinned, overflow);
         let coverage = crate::compact::coverage_target(removed);
         let mut remaining_calls = MAX_SUMMARY_CALLS;
         self.map_reduce_summarize(
@@ -2833,10 +3160,88 @@ where
             return None;
         }
         let mut partial_summaries = Vec::with_capacity(chunks.len());
-        for chunk in &chunks {
-            let request = build_summary_request("", chunk, None, SummaryPass::Map);
-            let (summary, _) = self.summarize_once(&request, None, false, None, remaining_calls)?;
-            partial_summaries.push(summary);
+        let parallel_workers = self.clone_summarizer_workers(chunks.len());
+        if parallel_workers.len() >= 2 {
+            let mut workers = parallel_workers;
+            for batch in chunks.chunks(workers.len()) {
+                if self.cancellation_requested() {
+                    self.compaction_cancelled = true;
+                    return None;
+                }
+                let budget_per_chunk = (*remaining_calls / batch.len()).min(2);
+                if budget_per_chunk == 0 {
+                    return None;
+                }
+                let requests = batch
+                    .iter()
+                    .map(|chunk| build_summary_request("", chunk, None, SummaryPass::Map))
+                    .collect::<Vec<_>>();
+                let active_workers = &mut workers[..batch.len()];
+                let outcomes = std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(batch.len());
+                    for (worker, request) in active_workers.iter_mut().zip(&requests) {
+                        handles.push(scope.spawn(move || {
+                            summarize_once_with_client(
+                                worker.as_mut(),
+                                request,
+                                None,
+                                false,
+                                None,
+                                budget_per_chunk,
+                                crate::is_interrupted,
+                            )
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            handle
+                                .join()
+                                .unwrap_or(SummarizeOnceOutcome::Failed { attempts: 1 })
+                        })
+                        .collect::<Vec<_>>()
+                });
+                let mut batch_failed = false;
+                for outcome in outcomes {
+                    match outcome {
+                        SummarizeOnceOutcome::Success {
+                            summary, attempts, ..
+                        } => {
+                            *remaining_calls = remaining_calls.saturating_sub(attempts);
+                            partial_summaries.push(summary);
+                        }
+                        SummarizeOnceOutcome::Cancelled { attempts } => {
+                            *remaining_calls = remaining_calls.saturating_sub(attempts);
+                            self.compaction_cancelled = true;
+                            return None;
+                        }
+                        SummarizeOnceOutcome::PermanentError { attempts } => {
+                            *remaining_calls = remaining_calls.saturating_sub(attempts);
+                            self.summarizer = None;
+                            self.summarizer_circuit_open = true;
+                            self.summarizer_failure_event_pending = true;
+                            return None;
+                        }
+                        SummarizeOnceOutcome::Failed { attempts } => {
+                            *remaining_calls = remaining_calls.saturating_sub(attempts);
+                            batch_failed = true;
+                        }
+                    }
+                }
+                if batch_failed || self.cancellation_requested() {
+                    if self.cancellation_requested() {
+                        self.compaction_cancelled = true;
+                    }
+                    return None;
+                }
+            }
+        } else {
+            for chunk in &chunks {
+                let request = build_summary_request("", chunk, None, SummaryPass::Map);
+                let (summary, _) =
+                    self.summarize_once(&request, None, false, None, remaining_calls)?;
+                partial_summaries.push(summary);
+            }
         }
         self.map_reduce_summarize(
             &partial_summaries,
@@ -2846,6 +3251,24 @@ where
             depth + 1,
             remaining_calls,
         )
+    }
+
+    fn clone_summarizer_workers(&self, chunk_count: usize) -> Vec<Box<dyn ApiClient + Send>> {
+        let Some(summarizer) = self.summarizer.as_ref() else {
+            return Vec::new();
+        };
+        let target = chunk_count.min(MAX_PARALLEL_MAP_CHUNKS);
+        if target < 2 {
+            return Vec::new();
+        }
+        let mut workers = Vec::with_capacity(target);
+        for _ in 0..target {
+            let Some(worker) = summarizer.clone_for_parallel() else {
+                return Vec::new();
+            };
+            workers.push(worker);
+        }
+        workers
     }
 
     /// Run one summarizer request with a bounded retry, applying the
@@ -2865,53 +3288,132 @@ where
         if *remaining_calls == 0 {
             return None;
         }
-        let mut current = request;
-        for _attempt in 0..2 {
-            if *remaining_calls == 0 {
-                return None;
-            }
-            *remaining_calls -= 1;
-            let response = self.summarizer.as_mut()?.stream(current.clone());
-            let events = match response {
-                Ok(events) => events,
-                Err(error) if is_permanent_summarizer_error(&error) => {
-                    self.summarizer = None;
-                    self.summarizer_circuit_open = true;
-                    self.summarizer_failure_event_pending = true;
-                    return None;
-                }
-                Err(_) => continue,
-            };
-            let (text, output_tokens, stop_reason) = collect_summary_output(&events);
-            if text.trim().is_empty() {
-                continue;
-            }
-            // A summary cut off by the output-token limit is unsafe to keep: it
-            // loses whatever came after the cut. The events already carry the
-            // stop reason — honor it instead of accepting a partial summary.
-            if stop_reason
-                .as_deref()
-                .is_some_and(is_recoverable_stop_reason)
-            {
-                continue;
-            }
-            let Some(summary) = normalize_summary(text.trim()) else {
-                continue;
-            };
-            if !summary_structurally_ok(&summary, is_final) {
-                continue;
-            }
-            if !summary_covers(&summary, coverage) {
-                // Coverage failure is recoverable: retry once with an escalated
-                // instruction demanding the request be restated, before degrading
-                // to the bulkier deterministic summary.
-                current = escalated.unwrap_or(request);
-                continue;
-            }
-            return Some((summary, output_tokens));
+        if self.cancellation_requested() {
+            self.compaction_cancelled = true;
+            return None;
         }
-        None
+        let max_attempts = (*remaining_calls).min(2);
+        let outcome = {
+            let tool_executor = &self.tool_executor;
+            let cancel_probe = || crate::is_interrupted() || tool_executor.is_cancelled();
+            let Some(summarizer) = self.summarizer.as_mut() else {
+                return None;
+            };
+            summarize_once_with_client(
+                summarizer,
+                request,
+                escalated,
+                is_final,
+                coverage,
+                max_attempts,
+                cancel_probe,
+            )
+        };
+        match outcome {
+            SummarizeOnceOutcome::Success {
+                summary,
+                output_tokens,
+                attempts,
+            } => {
+                *remaining_calls = remaining_calls.saturating_sub(attempts);
+                Some((summary, output_tokens))
+            }
+            SummarizeOnceOutcome::Cancelled { attempts } => {
+                *remaining_calls = remaining_calls.saturating_sub(attempts);
+                self.compaction_cancelled = true;
+                None
+            }
+            SummarizeOnceOutcome::PermanentError { attempts } => {
+                *remaining_calls = remaining_calls.saturating_sub(attempts);
+                self.summarizer = None;
+                self.summarizer_circuit_open = true;
+                self.summarizer_failure_event_pending = true;
+                None
+            }
+            SummarizeOnceOutcome::Failed { attempts } => {
+                *remaining_calls = remaining_calls.saturating_sub(attempts);
+                if self.cancellation_requested() {
+                    self.compaction_cancelled = true;
+                }
+                None
+            }
+        }
     }
+}
+
+enum SummarizeOnceOutcome {
+    Success {
+        summary: String,
+        output_tokens: Option<u32>,
+        attempts: usize,
+    },
+    Cancelled {
+        attempts: usize,
+    },
+    PermanentError {
+        attempts: usize,
+    },
+    Failed {
+        attempts: usize,
+    },
+}
+
+fn summarize_once_with_client<F>(
+    client: &mut dyn ApiClient,
+    request: &ApiRequest,
+    escalated: Option<&ApiRequest>,
+    is_final: bool,
+    coverage: Option<&str>,
+    max_attempts: usize,
+    is_cancelled: F,
+) -> SummarizeOnceOutcome
+where
+    F: Fn() -> bool,
+{
+    let mut current = request;
+    let mut attempts = 0usize;
+    for _ in 0..max_attempts {
+        if is_cancelled() {
+            return SummarizeOnceOutcome::Cancelled { attempts };
+        }
+        attempts += 1;
+        let events = match client.stream(current.clone()) {
+            Ok(events) => events,
+            Err(error) if error.is_interrupted() => {
+                return SummarizeOnceOutcome::Cancelled { attempts };
+            }
+            Err(error) if is_permanent_summarizer_error(&error) => {
+                return SummarizeOnceOutcome::PermanentError { attempts };
+            }
+            Err(_) => continue,
+        };
+        let (text, output_tokens, stop_reason) = collect_summary_output(&events);
+        if text.trim().is_empty() {
+            continue;
+        }
+        if stop_reason
+            .as_deref()
+            .is_some_and(is_recoverable_stop_reason)
+        {
+            continue;
+        }
+        let Some(summary) = normalize_summary(text.trim()) else {
+            continue;
+        };
+        if !summary_structurally_ok(&summary, is_final) {
+            continue;
+        }
+        if !summary_covers(&summary, coverage) {
+            current = escalated.unwrap_or(request);
+            continue;
+        }
+        return SummarizeOnceOutcome::Success {
+            summary,
+            output_tokens,
+            attempts,
+        };
+    }
+    SummarizeOnceOutcome::Failed { attempts }
 }
 
 fn is_permanent_summarizer_error(error: &RuntimeError) -> bool {
@@ -3026,8 +3528,9 @@ If the transcript contains a previous context-compaction continuation or summary
 Ignore Aris-generated continuation prompts such as "Continue the unfinished task..." or "Your latest assistant message is empty" when identifying the user's active goal.
 If a custom compaction instruction is supplied, prioritize it above the default compression priorities while still preserving the active task state and safety constraints.
 If the transcript contains a TodoWrite result, preserve its latest structured task statuses and unfinished items.
-Record what was ruled out, not only what was achieved. An approach that was tried and failed is as expensive to lose as a result: without it the resumed conversation retries it. Never drop a MUST-PRESERVE dead end, and never soften one into a pending issue.
+Record what was ruled out, not only what was achieved: a failed approach is as expensive to lose as a result, because the resumed conversation would retry it. Keep a dead end a dead end; do not soften it into a pending issue.
 Do not judge whether the work served the project's main line — you cannot see it. Report the observable shape of the work and leave the judgement to the resumed conversation, which has the main line in its own context.
+Keep the entire <summary> concise (aim for under 10,000 characters): condense already-completed or superseded earlier sub-tasks to one line each, deduplicate repeated file/hash listings, and reserve detail for the active goal, unresolved issues, dead ends, and concrete state needed for the next step.
 
 Inside <summary>, use this exact structure:
 
@@ -3078,9 +3581,6 @@ Leave this section out when the conversation involves no literature, data, exper
 
 ## Important Context
 - [Facts that would be expensive or risky to lose.]
-
-## All User Messages
-- [Detailed non-tool user messages from the compacted range.]
 "#;
 
 /// Map-phase system prompt: condense ONE slice of a longer conversation into a
@@ -3124,12 +3624,36 @@ const MAX_MAP_REDUCE_DEPTH: usize = 3;
 /// summary.
 const MAX_SUMMARY_CALLS: usize = 24;
 
+/// Maximum number of Map chunks summarized concurrently when the summarizer
+/// client supports parallel clones. Bounded so a large transcript gets a 3–4x
+/// latency speedup without bursting provider rate limits.
+const MAX_PARALLEL_MAP_CHUNKS: usize = 4;
+
 /// How reasoning appears in a summarizer transcript. The summary prompts refer
 /// to this exact text.
 const SUMMARY_REASONING_LABEL: &str = "[reasoning, not shown to the user]";
 
 /// Per-block cap on the reasoning a summarizer sees.
 const MAX_SUMMARY_REASONING_CHARS: usize = 2_000;
+/// Per-block caps on serialized tool inputs and outputs fed into the
+/// summarizer so a handful of large JSON payloads cannot bloat a transcript
+/// into 7–8 Map-Reduce slices. Head and tail are both kept so leading metadata
+/// and trailing errors/totals/artifact paths survive.
+const MAX_SUMMARY_TOOL_USE_CHARS: usize = 3_000;
+const MAX_SUMMARY_TOOL_RESULT_CHARS: usize = 8_000;
+
+fn bound_tool_block_for_summary(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let head_len = (max_chars * 2) / 3;
+    let tail_len = max_chars.saturating_sub(head_len);
+    let head: String = text.chars().take(head_len).collect();
+    let tail: String = text.chars().skip(total.saturating_sub(tail_len)).collect();
+    let omitted = total.saturating_sub(head_len + tail_len);
+    format!("{head}\n...[truncated {omitted} chars for summary]...\n{tail}")
+}
 
 /// The last `max_chars` characters of `text`, marked when anything was cut.
 fn char_tail(text: &str, max_chars: usize) -> String {
@@ -3147,7 +3671,7 @@ fn char_tail(text: &str, max_chars: usize) -> String {
 /// most this much — negligible against the (large) transcript an overflow removes.
 const OVERFLOW_MIN_PIN_CHARS: usize = 450;
 
-/// Build a summarizer request for one pass. `preamble` is the MUST-PRESERVE
+/// Build a summarizer request for one pass. `preamble` is the
 /// pinned-context block (empty for Map chunks); `body` is the transcript slice
 /// (Single/Map) or the concatenated partial summaries (Reduce).
 fn build_summary_request(
@@ -3197,7 +3721,10 @@ fn build_transcript_segments(removed: &[ConversationMessage]) -> Vec<String> {
                 _ => None,
             });
             if let Some(summary) = canonical_prior {
-                segments.push(format!("user: {summary}"));
+                let cleaned = crate::compact::strip_pinned_section(&summary);
+                if !cleaned.is_empty() {
+                    segments.push(format!("user: {cleaned}"));
+                }
                 continue;
             }
         }
@@ -3223,15 +3750,19 @@ fn build_transcript_segments(removed: &[ConversationMessage]) -> Vec<String> {
                     )
                 }
                 ContentBlock::Thinking { .. } => String::new(),
-                ContentBlock::ToolUse { name, input, .. } => format!("[tool_use {name}] {input}"),
+                ContentBlock::ToolUse { name, input, .. } => format!(
+                    "[tool_use {name}] {}",
+                    bound_tool_block_for_summary(input, MAX_SUMMARY_TOOL_USE_CHARS)
+                ),
                 ContentBlock::ToolResult {
                     tool_name,
                     output,
                     is_error,
                     ..
                 } => format!(
-                    "[tool_result {tool_name}{}] {output}",
-                    if *is_error { " error" } else { "" }
+                    "[tool_result {tool_name}{}] {}",
+                    if *is_error { " error" } else { "" },
+                    bound_tool_block_for_summary(output, MAX_SUMMARY_TOOL_RESULT_CHARS)
                 ),
                 ContentBlock::Image { media_type, .. } => format!("[image {media_type}]"),
             };
@@ -3358,7 +3889,7 @@ fn summary_covers(summary: &str, coverage: Option<&str>) -> bool {
 fn escalated_coverage_preamble(preamble: &str, target: &str) -> String {
     let request = target.chars().take(200).collect::<String>();
     format!(
-        "{preamble}\nCRITICAL: your summary MUST explicitly restate and address the user's most recent request: \"{request}\"\n"
+        "{preamble}\nYour previous summary did not cover the user's most recent request. Restate and address it explicitly in Current Focus: \"{request}\"\n"
     )
 }
 
@@ -3636,6 +4167,50 @@ fn build_assistant_message(
         usage,
         stop_reason,
     ))
+}
+
+/// Tools that open new work rather than save what a turn already has: external
+/// retrieval, sub-agents, shells and notebooks, browsers and desktop control,
+/// questions to the user, and loading more tools or skills. After the delivery
+/// checkpoint these are refused; anything else (writing or editing a file,
+/// TodoWrite, a plugin tool that records data, reading back what was saved)
+/// may still run within the save allowance.
+fn starts_new_work(tool_name: &str, input: &str) -> bool {
+    if crate::retrieval_guard::is_retrieval_call(tool_name, input) {
+        return true;
+    }
+    if matches!(
+        tool_name,
+        "spawn_agent"
+            | "Agent"
+            | "followup_task"
+            | "wait_agent"
+            | "send_message"
+            | "bash"
+            | "PowerShell"
+            | "REPL"
+            | "NotebookExecute"
+            | "NotebookRun"
+            | "NotebookSweep"
+            | "LlmReview"
+            | "SomniImage"
+            | "ChatGptWebImage"
+            | "Sleep"
+            | "ScheduleCreate"
+            | "ScheduleEdit"
+            | "AskUserQuestion"
+            | "ToolSearch"
+            | "Skill"
+            | "WebSearch"
+            | "WebFetch"
+    ) {
+        return true;
+    }
+    let mut segments = tool_name.split("__");
+    let browser = segments.next() == Some("mcp")
+        && segments.next().is_some()
+        && segments.next().is_some_and(|raw| raw.starts_with("browser_"));
+    browser || tool_name.starts_with("computer_")
 }
 
 fn is_recoverable_stop_reason(reason: &str) -> bool {

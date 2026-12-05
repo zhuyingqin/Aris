@@ -1,13 +1,19 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { ChatBlock, ChatTurn, NoticeRetryState } from "../types";
+import ContextMenu, { type ContextMenuEntry } from "../ui/ContextMenu";
+import { detectFilePath } from "./useChatComposer";
 import { chatChangeRevert } from "../api/tauri";
 import { chatPluginApprovalRespond, type PluginApprovalCard } from "../api/plugins";
 import PluginUpgradeReview from "../extensions/PluginUpgradeReview";
 import { officialPluginName } from "../extensions/officialPlugins";
 import { uiText } from "../extensions/useChatPluginPanels";
+import { panelCapabilityNotes } from "../extensions/pluginPanelNotes";
+import { CapabilityChanges, EnforcementLegend, ServerCapabilities, SkillScriptsNote } from "../extensions/PluginCapabilities";
 import { SvgIcon } from "../SvgIcon";
 import ChatImagePreview, { isDirectImageSource } from "./ChatImagePreview";
 import ChatImageReference from "./ChatImageReference";
+import ScheduleApprovalCall, { hasScheduleApproval } from "./ScheduleApprovalCard";
+import JobApprovalCall, { hasJobApproval } from "./JobApprovalCard";
 import { imagePreviewKey, normalizeImagePreviewSource, type ImagePreviewScope, type ToolImagePreviews } from "./imagePreviewIdentity";
 import MarkdownContent, { markdownImageSources, ThinkBlock, type MarkdownEvidenceSource } from "./MarkdownContent";
 import IndependentReviewBadge from "./IndependentReviewBadge";
@@ -20,6 +26,7 @@ import { retryNoticeView } from "./modelRetryNotice";
 import { textFromTurn } from "./model";
 import { useStore, type Language } from "../store";
 import { tr } from "../language";
+import { pluginAskSource } from "./pluginChatBridge";
 import { useDisclosure } from "./disclosureState";
 import { useOpenChatFile } from "./openChatFile";
 import { displayLocalFilePath } from "./localFileLinks";
@@ -739,6 +746,58 @@ function ToolGroup({ blocks, imagePreviews, compact = false }: { blocks: Extract
   );
 }
 
+/**
+ * One line standing for a stretch of routine work — reasoning and tool calls
+ * with no answer text between them. A long agentic turn otherwise stacks a
+ * "Thought / Succeeded bash" card pair per step and buries the answer under
+ * dozens of rows. Expanding reveals the exact rows that used to render here.
+ */
+function ActivityFold({ disclosureKey, blocks, children }: { disclosureKey: string; blocks: ChatBlock[]; children: () => ReactNode }) {
+  const [open, setOpen] = useDisclosure(disclosureKey);
+  const language = useStore((state) => state.language);
+  const copy = CHAT_COPY[language];
+  const tools = blocks.filter((block): block is ChatToolBlock => block.kind === "tool" && block.name !== "TodoWrite");
+  const thoughts = blocks.filter((block) => block.kind === "thinking" && block.thinking.trim()).length;
+  const failed = tools.filter((block) => block.isError).length;
+  const running = tools.some((block) => block.output === undefined);
+  const counts = new Map<string, number>();
+  for (const tool of tools) counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  const shownTools = ranked.slice(0, 3).map(([name, count]) => (count > 1 ? `${name} ×${count}` : name));
+  if (ranked.length > 3) shownTools.push(`+${ranked.length - 3}`);
+  const steps = thoughts + tools.length;
+  // Own modifiers, not tool-running/tool-error: those style every status icon
+  // beneath them and would paint the successful rows inside the fold red.
+  const className = running ? "is-running" : failed ? "is-error" : "is-done";
+  const toggle = () => setOpen((value) => !value);
+  return (
+    <div className={`chat-tool chat-activity-fold ${className}`}>
+      <div
+        className="chat-tool-header"
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        onClick={toggle}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            toggle();
+          }
+        }}
+      >
+        <span className="tool-status-icon">{running ? <SvgIcon name="spinner" size={11} /> : failed ? <SvgIcon name="error" size={11} /> : <SvgIcon name="check" size={11} />}</span>
+        <span className="chat-activity-fold-steps">{copy.activitySteps(steps, running)}</span>
+        <span className="chat-activity-fold-detail">
+          {[thoughts ? copy.activityThoughts(thoughts) : "", ...shownTools].filter(Boolean).join(" · ")}
+        </span>
+        {failed > 0 && <span className="chat-activity-fold-failed">{copy.activityFailed(failed)}</span>}
+        <span className="tool-collapse-btn"><SvgIcon name={open ? "chevronDown" : "chevronRight"} size={11} /></span>
+      </div>
+      {open && <div className="chat-activity-fold-body">{children()}</div>}
+    </div>
+  );
+}
+
 function PermissionCall({
   block,
   onPermissionRespond,
@@ -995,13 +1054,11 @@ const PLUGIN_APPROVAL_COPY = {
     failed: "没有完成",
     skills: "Skill",
     panels: "侧栏面板",
-    ownPage: "（自绘页面：运行插件自带的页面代码，在沙箱内，不能联网）",
-    webPage: (url: string) => `（嵌入网页：${url}）`,
-    proposesTasks: "（可提议后台任务，每次都需你确认）",
     rubrics: "审查细则",
     rubricsNote: "独立 Reviewer 每次审查都会检查这些条目，Executor 看不到它们",
     commands: "会在这台电脑上运行的命令",
     envKeys: "环境变量（只列名称）",
+    envValues: "值改了的环境变量（只列名称）",
     requires: "依赖的官方插件（关闭时它不运行）",
     upgradeFrom: (version: string) => `从 ${version} 升级`,
     executionUnchanged: "运行的命令和环境变量都没有变化",
@@ -1024,13 +1081,11 @@ const PLUGIN_APPROVAL_COPY = {
     failed: "Not completed",
     skills: "Skills",
     panels: "Sidebar panels",
-    ownPage: " (own page: runs the package's page code, sandboxed, no network)",
-    webPage: (url: string) => ` (embeds the web page ${url})`,
-    proposesTasks: " (may propose background tasks; you confirm each one)",
     rubrics: "Review rubrics",
     rubricsNote: "The independent Reviewer checks these on every review; the Executor never sees them",
     commands: "Commands this computer will run",
     envKeys: "Environment variables (names only)",
+    envValues: "Environment variables whose value changed (names only)",
     requires: "Official plugins it needs (it does not run while one is off)",
     upgradeFrom: (version: string) => `Upgrade from ${version}`,
     executionUnchanged: "No command or environment variable changes",
@@ -1053,13 +1108,11 @@ const PLUGIN_APPROVAL_COPY = {
     failed: "No se completó",
     skills: "Skills",
     panels: "Paneles laterales",
-    ownPage: " (página propia: ejecuta el código de página del paquete, en un sandbox y sin red)",
-    webPage: (url: string) => ` (incrusta la página web ${url})`,
-    proposesTasks: " (puede proponer tareas en segundo plano; confirmas cada una)",
     rubrics: "Rúbricas de revisión",
     rubricsNote: "El Revisor independiente las comprueba en cada revisión; el Ejecutor nunca las ve",
     commands: "Comandos que ejecutará este equipo",
     envKeys: "Variables de entorno (solo nombres)",
+    envValues: "Variables de entorno cuyo valor cambió (solo nombres)",
     requires: "Plugins oficiales que necesita (no se ejecuta mientras alguno esté desactivado)",
     upgradeFrom: (version: string) => `Actualizar desde ${version}`,
     executionUnchanged: "Sin cambios en comandos ni variables de entorno",
@@ -1176,6 +1229,15 @@ function PluginApprovalCall({
             <>
               {listChange(copy.commands, diff.commands)}
               {listChange(copy.envKeys, diff.envKeys)}
+              {/* Same name, new value: a different address or flag the server runs with. */}
+              {(() => {
+                const changed = [...new Set((diff.mcpServers ?? []).flatMap((server) => server.envChanged.map((key) => `${key} (${server.name})`)))];
+                return changed.length > 0 && <div className="chat-plugin-approval-change">
+                  <span className="chat-plugin-approval-label">{copy.envValues}</span>
+                  {changed.map((item) => <code key={item}>~ {item}</code>)}
+                </div>;
+              })()}
+              {(diff.mcpServers ?? []).map((server) => <CapabilityChanges key={server.name} server={server.name} changes={server.capabilities} language={language} />)}
             </>
           )
         ) : null}
@@ -1191,7 +1253,7 @@ function PluginApprovalCall({
           ) : (
             <dl className="chat-plugin-approval-capabilities">
               {skills.length > 0 && <><dt>{copy.skills}</dt><dd>{skills.join(", ")}</dd></>}
-              {uiPanels.length > 0 && <><dt>{copy.panels}</dt><dd>{uiPanels.map((panel) => uiText(panel.title, language) + (panel.page ? copy.ownPage : "") + (panel.web ? copy.webPage(panel.web) : "") + (panel.proposeTasks ? copy.proposesTasks : "")).join(", ")}</dd></>}
+              {uiPanels.length > 0 && <><dt>{copy.panels}</dt><dd>{panelCapabilityNotes(uiPanels, language).join(", ")}</dd></>}
               {(card.capabilities.reviewRubrics?.length ?? 0) > 0 && (
                 <>
                   <dt>{copy.rubrics}</dt>
@@ -1211,6 +1273,20 @@ function PluginApprovalCall({
                 <>
                   <dt>{copy.envKeys}</dt>
                   <dd>{mcpServers.flatMap((server) => server.envKeys).join(", ")}</dd>
+                </>
+              )}
+              {mcpServers.length > 0 && (
+                <>
+                  {/* Each server's declared needs, with how far this computer enforces each. */}
+                  <dt>{tr(language, "能做什么", "What it may do", "Lo que puede hacer")}</dt>
+                  <dd>
+                    {mcpServers.map((server) => <div key={server.name} className="chat-plugin-approval-server">
+                      <strong>{server.name}</strong>
+                      <ServerCapabilities capability={server.capability} launch={server.launch} enforcement={card.capabilities.enforcement} language={language} />
+                    </div>)}
+                    <SkillScriptsNote scripts={card.capabilities.skillScripts} language={language} />
+                    {card.capabilities.enforcement && <EnforcementLegend declared language={language} />}
+                  </dd>
                 </>
               )}
               {(card.capabilities.requires?.length ?? 0) > 0 && (
@@ -1355,6 +1431,12 @@ function renderSingleBlock(
   if (hasPluginApproval(block)) {
     return <PluginApprovalCall key={block.id ?? index} block={block} active={Boolean(turn.streaming)} />;
   }
+  if (hasScheduleApproval(block)) {
+    return <ScheduleApprovalCall key={block.id ?? index} block={block} active={Boolean(turn.streaming)} />;
+  }
+  if (hasJobApproval(block)) {
+    return <JobApprovalCall key={block.id ?? index} block={block} active={Boolean(turn.streaming)} />;
+  }
   if (block.kind === "tool" && block.name === "AskUserQuestion") {
     return (
       <QuestionCall
@@ -1416,6 +1498,8 @@ function renderAssistantTextRun(
  * tool into a single {@link ToolGroup}. Other blocks render individually.
  */
 const INSPECTION_TOOLS = new Set(["read_file", "grep_search", "glob_search", "list_dir"]);
+/** Fewer steps than this read fine as plain rows; folding them only adds a click. */
+const ACTIVITY_FOLD_MIN_STEPS = 3;
 
 function renderBlocks(
   turn: ChatTurn,
@@ -1429,7 +1513,6 @@ function renderBlocks(
   const evidenceSources = blocks
     .filter((block): block is ChatToolBlock => block.kind === "tool")
     .flatMap(evidenceSourcesFromTool);
-  const out: ReactNode[] = [];
   let latestThinkingIndex = -1;
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     if (blocks[index].kind === "thinking") {
@@ -1437,11 +1520,93 @@ function renderBlocks(
       break;
     }
   }
+  // Text and reasoning that arrive interleaved render as one merged run, so
+  // they fold or stay as a unit: a run holding any answer text stays visible.
+  const unitEnd = (start: number): number => {
+    const kind = blocks[start].kind;
+    if (kind !== "text" && kind !== "thinking") return start + 1;
+    let end = start + 1;
+    while (end < blocks.length && (blocks[end].kind === "text" || blocks[end].kind === "thinking")) end += 1;
+    return end;
+  };
+  // What can hide inside an activity fold: reasoning and tool calls that need
+  // nothing from the reader. Anything the user must answer or look at
+  // (approvals, questions, permissions, images, sub-agents, answer text,
+  // notices, review state) stays on the transcript and ends the fold.
+  // Typeset keeps its own quieter inspection summary, which deliberately leaves
+  // failures and live calls on the transcript; the fold is the main Chat's.
+  const unitFoldable = (start: number, end: number): boolean => {
+    if (turn.role !== "assistant" || compactTools) return false;
+    const block = blocks[start];
+    if (block.kind === "text" || block.kind === "thinking") {
+      return blocks.slice(start, end).every((item) => item.kind !== "text" || !item.text.trim());
+    }
+    if (block.kind !== "tool") return false;
+    if (hasPluginApproval(block) || hasScheduleApproval(block) || hasJobApproval(block)) return false;
+    if (block.name === "AskUserQuestion" || isAgentSpawn(block)) return false;
+    // A call still running (e.g. one of several parallel calls) is live progress.
+    if (turn.streaming && block.output === undefined) return false;
+    const previews = imagePreviews.tools.get(block);
+    return !previews?.paths.length && !previews?.references.length;
+  };
+  const isStep = (block: ChatBlock): boolean =>
+    (block.kind === "thinking" && Boolean(block.thinking.trim()))
+    || (block.kind === "tool" && block.name !== "TodoWrite");
+  // Find the folds first, then render everything else in one pass per gap, so
+  // only a real fold splits a run (a same-tool group must not break just
+  // because one of its calls cannot fold).
+  const folds: Array<[number, number]> = [];
+  let i = 0;
+  while (i < blocks.length) {
+    let j = i;
+    const units: number[] = [];
+    while (j < blocks.length) {
+      const end = unitEnd(j);
+      if (!unitFoldable(j, end)) break;
+      units.push(j);
+      j = end;
+    }
+    if (j === i) {
+      i = unitEnd(i);
+      continue;
+    }
+    // While the turn is still working on this stretch, its newest unit stays
+    // on the transcript below the fold so live progress remains visible.
+    let foldEnd = j;
+    if (turn.streaming && j === blocks.length) {
+      foldEnd = i;
+      for (let u = units.length - 1; u >= 0; u -= 1) {
+        const end = u + 1 < units.length ? units[u + 1] : j;
+        if (blocks.slice(units[u], end).some(isStep)) {
+          foldEnd = units[u];
+          break;
+        }
+      }
+    }
+    if (blocks.slice(i, foldEnd).filter(isStep).length >= ACTIVITY_FOLD_MIN_STEPS) folds.push([i, foldEnd]);
+    i = j;
+  }
+  const out: ReactNode[] = [];
+  let cursor = 0;
+  for (const [start, end] of folds) {
+    out.push(...renderRange(cursor, start));
+    out.push(
+      <ActivityFold key={`activity-${start}`} disclosureKey={`activity:${turn.id}:${start}`} blocks={blocks.slice(start, end)}>
+        {() => renderRange(start, end)}
+      </ActivityFold>,
+    );
+    cursor = end;
+  }
+  out.push(...renderRange(cursor, blocks.length));
+  return out;
+
+  function renderRange(from: number, to: number): ReactNode[] {
+  const out: ReactNode[] = [];
   // Multiple AskUserQuestion calls can land in one turn. Each card is gated
   // independently by the backend `ready` handshake because a later card may
   // be registered before an earlier card's result event is rendered.
-  let i = 0;
-  while (i < blocks.length) {
+  let i = from;
+  while (i < to) {
     const block = blocks[i];
     // Keep writes, errors, pending calls and image output on their own surface.
     // Only routine successful inspection calls share the quieter disclosure.
@@ -1453,7 +1618,7 @@ function renderBlocks(
         return !previews?.paths.length && !previews?.references.length;
       };
       let j = i;
-      while (j < blocks.length && canCompact(blocks[j])) j += 1;
+      while (j < to && canCompact(blocks[j])) j += 1;
       if (j - i > 1) {
         const run = blocks.slice(i, j) as ChatToolBlock[];
         out.push(<ToolGroup key={block.id ?? `inspection-${i}`} blocks={run} compact
@@ -1464,7 +1629,7 @@ function renderBlocks(
     }
     if (block.kind === "tool" && isAgentSpawn(block)) {
       let j = i + 1;
-      while (j < blocks.length && isAgentSpawn(blocks[j])) j += 1;
+      while (j < to && isAgentSpawn(blocks[j])) j += 1;
       const run = blocks.slice(i, j) as Extract<ChatBlock, { kind: "tool" }>[];
       out.push(<AgentSpawnNotice key={block.id ?? `agents-${i}`} blocks={run}
         fallbacks={run.map(tool => <ToolCall key={tool.id ?? run.indexOf(tool)} block={tool} imagePreviews={imagePreviews.tools.get(tool)} />)} />);
@@ -1473,7 +1638,7 @@ function renderBlocks(
     }
     if (turn.role === "assistant" && (block.kind === "text" || block.kind === "thinking")) {
       let j = i + 1;
-      while (j < blocks.length && (blocks[j].kind === "text" || blocks[j].kind === "thinking")) {
+      while (j < to && (blocks[j].kind === "text" || blocks[j].kind === "thinking")) {
         j += 1;
       }
       out.push(renderAssistantTextRun(
@@ -1493,15 +1658,17 @@ function renderBlocks(
       block.kind === "tool"
       && !(compactTools && INSPECTION_TOOLS.has(block.name))
       && !hasPluginApproval(block)
+      && !hasScheduleApproval(block)
+      && !hasJobApproval(block)
       && block.name !== "TodoWrite"
       && block.name !== "AskUserQuestion"
       && block.name !== "ProjectEvidenceSearch"
       && block.name !== "WebSearch"
     ) {
       let j = i + 1;
-      while (j < blocks.length) {
+      while (j < to) {
         const next = blocks[j];
-        if (next.kind !== "tool" || next.name !== block.name || hasPluginApproval(next)) break;
+        if (next.kind !== "tool" || next.name !== block.name || hasPluginApproval(next) || hasScheduleApproval(next) || hasJobApproval(next)) break;
         j += 1;
       }
       if (j - i > 1) {
@@ -1525,6 +1692,7 @@ function renderBlocks(
     i += 1;
   }
   return out;
+  }
 }
 
 function hasRenderableContent(turn: ChatTurn): boolean {
@@ -1563,9 +1731,42 @@ interface Props {
   onEdit: (turn: ChatTurn) => void;
   onRetry: (turn: ChatTurn) => void;
   onContinue: () => void;
+  onQuote?: (text: string) => void;
   onPermissionRespond?: (promptId: string, allow: boolean) => void;
   onQuestionRespond?: (toolUseId: string, answer: string) => Promise<void>;
   onOpenIndependentReview?: () => void;
+}
+
+function isEditableContextTarget(node: HTMLElement | null): boolean {
+  if (!node) return false;
+  return Boolean(node.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']"));
+}
+
+function isFileOrImageContextTarget(target: HTMLElement | null, boundary: HTMLElement): boolean {
+  if (!target) return false;
+  if (target.closest("[data-image-path]")) return true;
+  const semanticTarget = target.closest("a, code") as HTMLElement | null;
+  if (semanticTarget && detectFilePath(semanticTarget)) return true;
+  let current: HTMLElement | null = target;
+  while (current) {
+    if (detectFilePath(current)) return true;
+    if (current === boundary) break;
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function selectedTextWithin(boundary: HTMLElement): string {
+  const selection = window.getSelection?.();
+  if (!selection || selection.isCollapsed) return "";
+  const selected = selection.toString().trim();
+  if (!selected) return "";
+  const anchor = selection.anchorNode;
+  const focus = selection.focusNode;
+  if (anchor && boundary.contains(anchor) && focus && boundary.contains(focus)) {
+    return selected;
+  }
+  return "";
 }
 
 function ChatMessage({
@@ -1574,6 +1775,7 @@ function ChatMessage({
   onEdit,
   onRetry,
   onContinue,
+  onQuote,
   onPermissionRespond = () => undefined,
   onQuestionRespond = async () => undefined,
   onOpenIndependentReview = () => undefined,
@@ -1585,6 +1787,8 @@ function ChatMessage({
   const compactTools = useStore((state) => state.tab === "typeset");
   const text = textFromTurn(turn);
   const hasContent = hasRenderableContent(turn);
+  const [messageMenu, setMessageMenu] = useState<{ x: number; y: number; selection: string } | null>(null);
+  const [markerExpanded, setMarkerExpanded] = useState(false);
   const blockNodes = renderBlocks(
     turn,
     imagePreviews,
@@ -1595,15 +1799,104 @@ function ChatMessage({
   );
   // The app, not the user, started this turn: show it as a marker.
   if (turn.role === "user" && turn.origin) {
+    const longAsk = turn.origin === "plugin-ask" && text.length > 600;
+    const shown = longAsk && !markerExpanded ? `${text.slice(0, 600)}…` : text;
     return (
       <article className="chat-turn chat-system-marker" role="note" data-origin={turn.origin}>
-        <SvgIcon name="sparkle" size={13} />
-        <span>{text}</span>
+        <SvgIcon name={turn.origin === "plugin-ask" ? "box" : "sparkle"} size={13} />
+        {turn.origin === "plugin-ask" && turn.originPlugin && <strong className="chat-system-marker-source">{pluginAskSource(turn.originPlugin.panelTitle, language)}</strong>}
+        <span>{shown}</span>
+        {longAsk && (
+          <button
+            type="button"
+            className="chat-system-marker-toggle"
+            onClick={() => setMarkerExpanded((value) => !value)}
+          >
+            {markerExpanded ? tr(language, "收起", "Show less", "Mostrar menos") : tr(language, "展开完整内容", "Show full prompt", "Mostrar completo")}
+          </button>
+        )}
       </article>
     );
   }
+  const canEditTurn = turn.role === "user" && !turn.readOnly && !turn.streaming;
+  const canRetryTurn = turn.role === "assistant" && (canRetry || Boolean(turn.error)) && !turn.streaming;
+  const canContinueTurn = turn.role === "assistant" && Boolean(turn.stopped);
+
+  const handleMessageContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
+    if (event.defaultPrevented) return;
+    const target = event.target as HTMLElement | null;
+    if (isEditableContextTarget(target)) return;
+    // Let FilePathMenu on the parent Chat surface handle file paths and images.
+    if (isFileOrImageContextTarget(target, event.currentTarget)) return;
+    const selection = selectedTextWithin(event.currentTarget);
+    if (!selection && !text && !canEditTurn && !canRetryTurn && !canContinueTurn) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setMessageMenu({ x: event.clientX, y: event.clientY, selection });
+  };
+
+  const menuItems: ContextMenuEntry[] = [];
+  if (messageMenu) {
+    if (messageMenu.selection) {
+      menuItems.push({
+        id: "copy-selection",
+        label: tr(language, "复制选中内容", "Copy selection", "Copiar selección"),
+        onSelect: () => { void navigator.clipboard.writeText(messageMenu.selection).catch(() => undefined); },
+      });
+      if (onQuote) {
+        menuItems.push({
+          id: "quote-selection",
+          label: tr(language, "引用选中内容", "Quote selection", "Citar selección"),
+          onSelect: () => onQuote(messageMenu.selection),
+        });
+      }
+      if (text) menuItems.push({ kind: "divider", id: "div-selection" });
+    }
+    if (text) {
+      menuItems.push({
+        id: "copy-message",
+        label: tr(language, "复制消息", "Copy message", "Copiar mensaje"),
+        onSelect: () => { void navigator.clipboard.writeText(text).catch(() => undefined); },
+      });
+      if (onQuote) {
+        menuItems.push({
+          id: "quote-message",
+          label: tr(language, "引用回复", "Quote reply", "Citar respuesta"),
+          onSelect: () => onQuote(text),
+        });
+      }
+    }
+    if (canEditTurn || canRetryTurn || canContinueTurn) {
+      if (menuItems.length > 0) menuItems.push({ kind: "divider", id: "div-actions" });
+      if (canEditTurn) {
+        menuItems.push({
+          id: "edit",
+          label: copy.editAndResend,
+          onSelect: () => onEdit(turn),
+        });
+      }
+      if (canRetryTurn) {
+        menuItems.push({
+          id: "retry",
+          label: copy.retry,
+          onSelect: () => onRetry(turn),
+        });
+      }
+      if (canContinueTurn) {
+        menuItems.push({
+          id: "continue",
+          label: copy.continue,
+          onSelect: () => onContinue(),
+        });
+      }
+    }
+  }
+
   return (
-    <article className={`chat-turn chat-${turn.role}${turn.error ? " chat-turn-error" : ""}`}>
+    <article
+      className={`chat-turn chat-${turn.role}${turn.error ? " chat-turn-error" : ""}`}
+      onContextMenu={handleMessageContextMenu}
+    >
       {turn.role === "user" && turn.attachments && turn.attachments.length > 0 && (
         <div className="chat-message-attachments">
           {turn.attachments.map((attachment) => renderAttachment(attachment, copy.image, copy.file))}
@@ -1630,10 +1923,19 @@ function ChatMessage({
       )}
       <div className="chat-message-actions">
         {text && <CopyButton text={text} />}
-        {turn.role === "user" && !turn.readOnly && !turn.streaming && <button onClick={() => onEdit(turn)}>{copy.editAndResend}</button>}
+        {canEditTurn && <button onClick={() => onEdit(turn)}>{copy.editAndResend}</button>}
         {turn.role === "assistant" && canRetry && !turn.streaming && !turn.error && <button onClick={() => onRetry(turn)}>{copy.retry}</button>}
-        {turn.role === "assistant" && turn.stopped && <button onClick={onContinue}>{copy.continue}</button>}
+        {canContinueTurn && <button onClick={onContinue}>{copy.continue}</button>}
       </div>
+      {messageMenu && menuItems.length > 0 && (
+        <ContextMenu
+          x={messageMenu.x}
+          y={messageMenu.y}
+          label={tr(language, "消息选项", "Message options", "Opciones del mensaje")}
+          items={menuItems}
+          onClose={() => setMessageMenu(null)}
+        />
+      )}
     </article>
   );
 }

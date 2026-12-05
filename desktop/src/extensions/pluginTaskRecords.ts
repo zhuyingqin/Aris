@@ -119,10 +119,12 @@ export function pluginTaskRecord(task: WorkTask): PluginTaskRecord {
   return record;
 }
 
-/** The tasks a page proposed, newest first. */
-export function pluginTaskRecords(tasks: WorkTask[], pluginName: string, panelId: string): PluginTaskRecord[] {
+/** The tasks this plugin package proposed, newest first. Sharing across panels
+ *  of the same package lets e.g. a full page and a Chat sidebar stay in sync
+ *  while keeping other plugins' and manual tasks strictly separate. */
+export function pluginTaskRecords(tasks: WorkTask[], pluginName: string, _panelId: string): PluginTaskRecord[] {
   return tasks
-    .filter((task) => task.origin?.pluginName === pluginName && task.origin.panelId === panelId)
+    .filter((task) => task.origin?.pluginName === pluginName)
     .sort((left, right) => right.createdAt - left.createdAt)
     .map(pluginTaskRecord);
 }

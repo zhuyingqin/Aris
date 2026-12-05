@@ -10,7 +10,7 @@ use super::{
     llm_review_override_section, mcp_result_to_tool_output, mcp_tool_timeout_policy_with_defaults,
     mcp_tool_timeout_with_default, merge_mcp_tool_search_results, model_developer,
     model_identity_section, permission_policy_for_tools, resolve_settings_executor_config,
-    resolve_summarizer_model, route_chat_tools, tool_schema_context_overhead_tokens,
+    resolve_summarizer_model, route_chat_tools, summarizer_observer, tool_schema_context_overhead_tokens,
     ChatExecutorConfig, ChatToolSpec, McpToolTimeoutPolicy, ToolRoutingMode, MAX_ACTIVE_TOOLS,
     MAX_ROUTED_TOOLS,
 };
@@ -193,6 +193,77 @@ fn word_requests_route_native_docx_tools_without_using_partial_keywords() {
             "{request}: {plan:?}"
         );
     }
+}
+
+/// The regression: asked to do something every morning, a model saw only the
+/// shell and built a Windows Task Scheduler job. The schedule tools must be in
+/// view for such requests and stay out for data that merely recurs.
+#[test]
+fn scheduling_requests_route_the_schedule_tools() {
+    let mut specs = desktop_like_catalog();
+    specs.extend(
+        ["ScheduleCreate", "ScheduleList", "ScheduleView", "ScheduleEdit"]
+            .into_iter()
+            .map(routing_spec),
+    );
+    for request in [
+        "帮我建一个定时任务，每天早上9点总结邮件",
+        "每周一自动检查一下新论文",
+        "提醒我明天下午三点交报告",
+        "把那个定时任务暂停",
+        "Every morning, summarise the new arXiv papers for me",
+        "remind me tomorrow at 9 to submit the review",
+        "schedule a weekly check of the citation counts",
+        "Recuérdame revisar los resultados mañana",
+    ] {
+        let plan = route_chat_tools(request, &specs, ToolRoutingMode::Active);
+        for name in ["ScheduleCreate", "ScheduleList", "ScheduleEdit"] {
+            assert!(plan.active_names.contains(name), "{request}: {plan:?}");
+        }
+        assert!(plan.active_names.len() <= MAX_ROUTED_TOOLS);
+    }
+    for request in [
+        "画出每天的数据分布",
+        "compute the daily returns from prices.csv",
+        "tune the learning rate schedule",
+        "plot weekly sales",
+    ] {
+        let plan = route_chat_tools(request, &specs, ToolRoutingMode::Active);
+        assert!(
+            !plan.active_names.contains("ScheduleCreate"),
+            "{request}: {plan:?}"
+        );
+    }
+}
+
+/// The research team's tools come as one block when the user talks about the
+/// team, and never form a group while the official plugin is off.
+#[test]
+fn team_requests_route_the_team_tools_only_when_the_plugin_is_on() {
+    const TEAM: [&str; 6] = [
+        "team_status",
+        "team_assign",
+        "team_report",
+        "team_check",
+        "team_acknowledge",
+        "team_remember",
+    ];
+    let mut specs = desktop_like_catalog();
+    specs.extend(TEAM.into_iter().map(routing_spec));
+    for request in [
+        "把基线复现派给工程师",
+        "看看研究团队现在的进度",
+        "assign the ablation to the engineer role",
+        "check what the research team reported",
+    ] {
+        let plan = route_chat_tools(request, &specs, ToolRoutingMode::Active);
+        for name in TEAM {
+            assert!(plan.active_names.contains(name), "{request}: {plan:?}");
+        }
+        assert!(plan.active_names.len() <= MAX_ROUTED_TOOLS);
+    }
+    let off = route_chat_tools("把基线复现派给工程师", &desktop_like_catalog(), ToolRoutingMode::Active);
+    assert!(!off.active_names.iter().any(|name| name.starts_with("team_")));
 }
 
 #[test]
@@ -1487,9 +1558,14 @@ fn llm_review_is_the_default_reviewer_backend() {
     assert!(section.contains("`LlmReview` is SomniQ's reviewer backend"));
     assert!(section.contains("reviewer the user configured in SomniQ settings"));
     assert!(section.contains("call `LlmReview` instead"));
-    assert!(section.contains("fresh, isolated Reviewer sub-agent for each call"));
     assert!(section.contains("no caller-visible conversation continuation"));
-    assert!(section.contains("include the material inline when project tools are unavailable"));
+    // How a call is run (fresh sub-agent, inline material) is the tool's own
+    // description; the section only routes reviews to it.
+    let spec = tools::mvp_tool_specs()
+        .into_iter()
+        .find(|spec| spec.name == "LlmReview")
+        .expect("LlmReview spec");
+    assert!(spec.description.contains("fresh, isolated, read-only Reviewer sub-agent"));
 }
 
 #[test]
@@ -1528,6 +1604,7 @@ fn final_assistant_text_keeps_text_from_all_model_iterations() {
         iterations: 2,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
     };
 
     assert_eq!(
@@ -2161,4 +2238,155 @@ fn language_preference_names_the_fallback_language() {
     assert!(super::language_preference_section("es").contains("use Spanish."));
     assert!(super::language_preference_section("en").contains("use English."));
     assert!(super::language_preference_section("").contains("use English."));
+}
+
+#[test]
+fn the_summarizer_stops_when_the_turn_observer_is_cancelled() {
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&stopped);
+    let observer = summarizer_observer(Some(std::sync::Arc::new(move || {
+        flag.load(std::sync::atomic::Ordering::SeqCst)
+    })));
+    assert!(!observer.is_cancelled());
+    stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(observer.is_cancelled(), "Stop must reach a summary in flight");
+
+    // A turn whose observer cannot be cancelled gives the summarizer nothing to watch.
+    assert!(!summarizer_observer(None).is_cancelled());
+}
+
+#[test]
+fn summaries_default_to_a_low_reasoning_level() {
+    assert_eq!(super::DEFAULT_SUMMARIZER_REASONING_LEVEL, "low");
+}
+
+#[test]
+fn derive_session_tool_carry_forward_recovers_recent_tools_ignoring_internal_prompts() {
+    let mut session = runtime::Session::new();
+    // Old turn (outside 2-turn window)
+    session
+        .messages
+        .push(runtime::ConversationMessage::user_text("old turn"));
+    session
+        .messages
+        .push(runtime::ConversationMessage::assistant(vec![
+            runtime::ContentBlock::ToolUse {
+                id: "old-1".to_string(),
+                name: "very_old_mcp_tool".to_string(),
+                input: "{}".to_string(),
+            },
+        ]));
+    // Turn 1 in window
+    session
+        .messages
+        .push(runtime::ConversationMessage::user_text("first recent turn"));
+    session
+        .messages
+        .push(runtime::ConversationMessage::assistant(vec![
+            runtime::ContentBlock::ToolUse {
+                id: "recent-1".to_string(),
+                name: "mcp__elsevier__lookup".to_string(),
+                input: "{}".to_string(),
+            },
+            runtime::ContentBlock::ToolUse {
+                id: "recent-2".to_string(),
+                name: "ToolSearch".to_string(),
+                input: "{}".to_string(),
+            },
+        ]));
+    // Runtime internal prompt must not consume a user turn slot
+    session
+        .messages
+        .push(runtime::ConversationMessage::user_text(
+            "Continue the unfinished task from the exact point where the previous response stopped (incomplete_task_plan).",
+        ));
+    // Turn 2 in window
+    session
+        .messages
+        .push(runtime::ConversationMessage::user_text("second recent turn"));
+    session
+        .messages
+        .push(runtime::ConversationMessage::assistant(vec![
+            runtime::ContentBlock::ToolUse {
+                id: "recent-3".to_string(),
+                name: "spawn_agent".to_string(),
+                input: "{}".to_string(),
+            },
+        ]));
+
+    let derived = super::derive_session_tool_carry_forward(&session, 2);
+    assert!(derived.contains("mcp__elsevier__lookup"));
+    assert!(derived.contains("spawn_agent"));
+    assert!(
+        !derived.contains("ToolSearch"),
+        "pinned ToolSearch should not clutter carry-forward"
+    );
+    assert!(
+        !derived.contains("very_old_mcp_tool"),
+        "tools older than the recent-turn window must expire"
+    );
+}
+
+#[test]
+fn route_chat_tools_expands_collaboration_companions_when_spawn_agent_is_active() {
+    let mut names = vec![
+        "ToolSearch",
+        "read_file",
+        "read_files",
+        "glob_search",
+        "grep_search",
+        "bash",
+        "edit_file",
+        "multi_edit",
+        "Skill",
+        "spawn_agent",
+        "followup_task",
+        "wait_agent",
+        "list_agents",
+    ];
+    for idx in 0..16 {
+        names.push(Box::leak(format!("extra_tool_{idx}").into_boxed_str()));
+    }
+    let specs = names
+        .into_iter()
+        .map(|name| ChatToolSpec {
+            name: name.to_string(),
+            description: format!("tool {name}"),
+            input_schema: serde_json::json!({ "type": "object" }),
+            required_permission: PermissionMode::ReadOnly,
+        })
+        .collect::<Vec<_>>();
+    let carry = BTreeSet::from(["spawn_agent".to_string()]);
+    let plan = super::route_chat_tools_with_carry_forward(
+        "继续抓剩下的",
+        &specs,
+        ToolRoutingMode::Active,
+        &carry,
+    );
+    assert!(plan.active_names.contains("spawn_agent"));
+    assert!(plan.active_names.contains("followup_task"));
+    assert!(plan.active_names.contains("wait_agent"));
+    assert!(plan.active_names.contains("list_agents"));
+}
+
+#[test]
+fn per_tool_schema_overhead_tokens_maps_each_tool_individually() {
+    let tools = vec![
+        ChatToolSpec {
+            name: "alpha".to_string(),
+            description: "short".to_string(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            required_permission: PermissionMode::ReadOnly,
+        },
+        ChatToolSpec {
+            name: "beta".to_string(),
+            description: "long ".repeat(200),
+            input_schema: serde_json::json!({ "type": "object" }),
+            required_permission: PermissionMode::ReadOnly,
+        },
+    ];
+    assert!(super::per_tool_schema_overhead_tokens(&tools, false).is_empty());
+    let map = super::per_tool_schema_overhead_tokens(&tools, true);
+    assert_eq!(map.len(), 2);
+    assert!(map["beta"] > map["alpha"]);
 }

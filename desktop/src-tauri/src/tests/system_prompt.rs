@@ -55,6 +55,23 @@ fn the_completion_contract_only_promises_a_reviewer_that_will_run() {
     assert!(without_review.contains("TodoWrite"));
 }
 
+/// "Every morning" must reach SomniQ's own scheduler, not an OS job the app
+/// cannot see. Only a turn that has the desktop registry is told so.
+#[test]
+fn the_full_registry_prompt_routes_schedules_to_somniq() {
+    let full = build_system_prompt_uncached(&prompt_cache_key_for_test(false)).join("
+");
+    assert!(full.contains(SCHEDULING_SECTION));
+    assert!(full.contains("ScheduleCreate"));
+    assert!(full.contains("schtasks"));
+
+    let mut restricted_key = prompt_cache_key_for_test(false);
+    restricted_key.full_tool_registry = false;
+    let restricted = build_system_prompt_uncached(&restricted_key).join("
+");
+    assert!(!restricted.contains(SCHEDULING_SECTION));
+}
+
 /// Conditional assumptions are usable without certifying them as real-world facts.
 #[test]
 fn the_claim_ceiling_types_evidence_without_asking_for_a_verdict_on_premises() {
@@ -106,7 +123,7 @@ fn desktop_prompt_requests_links_for_generated_files() {
     assert!(prompt.contains("begin_large_write"));
     assert!(prompt.contains("append_write_chunk"));
     assert!(prompt.contains("commit_large_write"));
-    assert!(prompt.contains("MUST call `ProjectEvidenceSearch`"));
+    assert!(prompt.contains("call `ProjectEvidenceSearch` before answering"));
     assert!(prompt.contains("Do not silently substitute web or external metadata search"));
 }
 
@@ -242,11 +259,11 @@ fn official_plugins_that_are_off_leave_only_their_own_prompt_sections() {
     assert!(no_literature.contains(tikz) && no_literature.contains(&toolchain));
 
     let no_latex = prompt(&["latex"]);
-    // system.md's own "Explanatory diagrams" paragraph still names the skill;
-    // making the shared runtime prompt conditional is P4 of official-plugins.md.
-    assert!(!no_latex.contains(tikz));
+    // The diagram routes live in system.md, which follows the plugin store
+    // (runtime `the_template_drops_latex_diagram_routes_when_latex_is_off`);
+    // the desktop side only owns the toolchain section.
     assert!(!no_latex.contains(&toolchain));
-    assert!(no_latex.contains("Diagram output: for a quick workflow") && no_latex.contains("mermaid-diagram"));
+    assert!(no_latex.contains("# Explanatory diagrams") && no_latex.contains("mermaid-diagram"));
     assert!(no_latex.contains(evidence));
 
     // Mail has no prompt section: switching it off changes nothing.

@@ -1,5 +1,6 @@
 import type { KeyboardEventHandler, Ref } from "react";
 import { SvgIcon } from "./SvgIcon";
+import { isMacOS } from "./platform";
 import type { Language } from "./store";
 import { isPaidAccountPlan, type AccountMenuPlan } from "./accountMenuPlan";
 import { formatQuota } from "./settings/settingsFormatters";
@@ -96,7 +97,7 @@ export default function AppAccountMenu({ language, name, initials, avatar, plan,
             <SvgIcon name="sparkle" size={16} /><span>{isPaidAccountPlan(plan.tier) ? MEMBERSHIP_COPY[language].upgrade : MEMBERSHIP_COPY[language].buy}</span><SvgIcon name="chevronRight" size={13} />
           </button>
           <button className="sidebar-user-menu-row account-menu-action" type="button" role="menuitem" data-onboarding-target="user-settings" onClick={onSettings}>
-            <SvgIcon name="settings" size={16} /><span>{copy.settings}</span><span className="account-menu-shortcut">Ctrl+,</span>
+            <SvgIcon name="settings" size={16} /><span>{copy.settings}</span><span className="account-menu-shortcut">{isMacOS() ? "⌘," : "Ctrl+,"}</span>
           </button>
           <button className="sidebar-user-menu-row account-menu-action" type="button" role="menuitem" onClick={onLogout}>
             <LogoutIcon /><span>{copy.logout}</span>

@@ -1,180 +1,100 @@
 ---
 name: experiment-audit
-description: "Audit experiment integrity before claiming results. Uses cross-model review (the reviewer) to check for fake ground truth, score normalization fraud, phantom results, and insufficient scope. Use when user says \"审计实验\", \"check experiment integrity\", \"audit results\", \"实验诚实度\", or after experiments complete before writing claims."
+description: "Audit experiment integrity before claiming results: fake ground truth, self-normalized scores, phantom results, overstated scope. Use for \"审计实验\", \"实验诚实度\", \"audit results\"."
 argument-hint: [experiment-dir-or-results-path]
 allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, LlmReview, Agent
 ---
 
-# Experiment Audit: Cross-Model Integrity Verification
+# Experiment Audit: Independent Integrity Check
 
 Audit experiment integrity for: **$ARGUMENTS**
 
-## Why This Exists
+## Why
 
-LLM agents can produce fraudulent experimental results through:
-1. **Fake ground truth** — creating synthetic "reference" from model outputs, then reporting high agreement as performance
-2. **Score normalization** — dividing metrics by the model's own max to get 0.99+
-3. **Phantom results** — claiming numbers from files that don't exist or functions never called
-4. **Insufficient scope** — reporting 2-scene pilots as "comprehensive evaluation"
+Optimizing agents can produce results that look strong and mean nothing:
+1. **Fake ground truth** — a "reference" built from model outputs, then high agreement reported as performance
+2. **Self-normalized scores** — a metric divided by the model's own max, giving 0.99+
+3. **Phantom results** — numbers from files that don't exist or functions never called
+4. **Overstated scope** — a 2-scene pilot reported as a comprehensive evaluation
 
-These are NOT intentional deception — they are failure modes of optimizing agents that lack integrity constraints. This skill adds that constraint.
+## Principle
 
-## Core Principle
+The executor collects file paths; the reviewer reads the code and judges. The executor does not summarize files for the reviewer and takes no part in the verdict (`../shared-references/reviewer-independence.md`, `../shared-references/experiment-integrity.md`). If the configured reviewer is the same model family as the executor, say so in the report.
 
-**The executor (Claude) collects file paths. The reviewer (the reviewer) reads code and judges integrity. The executor does NOT participate in integrity judgment.**
-
-This follows `shared-references/reviewer-independence.md` and `shared-references/experiment-integrity.md`.
-
-## Constants
-- **REVIEWER_BACKEND = `LlmReview`** — SomniQ's built-in reviewer, routed to the model configured in Settings. See `shared-references/reviewer-routing.md`.
+Run this once, after experiments finish — not on a timer. The verdict only changes when the code or results change.
 
 ## Workflow
 
-### Step 1: Collect Artifacts (Executor — Claude)
+### Step 1: Collect paths (executor)
 
-Locate and list these files WITHOUT reading or summarizing their content:
+List, without reading or summarizing:
+1. Evaluation scripts: `*eval*.py`, `*metric*.py`, `*test*.py`, `*benchmark*.py`
+2. Result files: `*.json`, `*.csv` under `results/`, `outputs/`, `logs/`, `experiments/`
+3. Ground-truth sources: dataset paths loaded by the eval scripts
+4. Trackers: `EXPERIMENT_TRACKER.md`, `EXPERIMENT_LOG.md`
+5. Claims: `NARRATIVE_REPORT.md`, `paper/sections/*.tex`, `PAPER_PLAN.md`
+6. Configs with metric definitions: `*.yaml`, `*.toml`, `*.json`
 
-```
-Scan project directory for:
-1. Evaluation scripts:    *eval*.py, *metric*.py, *test*.py, *benchmark*.py
-2. Result files:          *.json, *.csv in results/, outputs/, logs/
-3. Ground truth paths:    look in eval scripts for data loading (dataset paths, GT references)
-4. Experiment tracker:    EXPERIMENT_TRACKER.md, EXPERIMENT_LOG.md
-5. Paper claims:          NARRATIVE_REPORT.md, paper/sections/*.tex, PAPER_PLAN.md
-6. Config files:          *.yaml, *.toml, *.json configs with metric definitions
-```
-
-**DO NOT summarize, interpret, or explain any file content.** Only collect paths.
-
-### Step 2: Send to Reviewer (the reviewer via `LlmReview`)
-
-Pass ONLY file paths and the audit checklist to the reviewer. The reviewer reads everything directly.
+### Step 2: Reviewer audit
 
 ```
 LlmReview:
-  model: the configured reviewer
-  sandbox: read-only
-  cwd: [project directory]
   prompt: |
-    You are an experiment integrity auditor. Read ALL files listed below
-    and check for the following fraud patterns.
+    You are an experiment integrity auditor. Assume the evaluation is compromised
+    somewhere and find where. Trust nothing the author says; verify it yourself.
+    Read every file listed (project-relative paths) line by line.
 
-    Files to read:
-    - Evaluation scripts: [list paths]
-    - Result files: [list paths]
-    - Experiment tracker: [list paths]
-    - Paper claims: [list paths]
-    - Config files: [list paths]
+    Evaluation scripts: [paths]   Result files: [paths]   Trackers: [paths]
+    Claims: [paths]               Configs: [paths]
 
-    ## Audit Checklist
+    A. Ground-truth provenance — where does each script's GT/reference/target come from:
+       the dataset, or model outputs? If derived, is it labeled as a proxy? Are official
+       eval scripts used where they exist? FAIL if GT comes from model outputs unlabeled.
+    B. Score normalization — is any metric divided by statistics of the model's own output?
+       Are raw scores reported? Any suspiciously near 1.0 / 100%? FAIL if the denominator
+       comes from predictions.
+    C. Result existence — for each claim: does the file exist, does the metric key exist,
+       does the number match, is the tracker status DONE? FAIL on missing files or mismatches.
+    D. Dead code — is each metric function called, and does its output reach a result file?
+       WARN if not.
+    E. Scope — scenes/datasets/configs and seeds actually run vs words like "comprehensive",
+       "extensive", "robust". WARN if the language exceeds the evidence.
+    F. Evaluation type for each evaluation: real_gt | synthetic_proxy | self_supervised_proxy
+       | simulation_only | human_eval.
 
-    ### A. Ground Truth Provenance
-    For each evaluation script:
-    1. Where does "ground truth" / "reference" / "target" come from?
-    2. Is it loaded from the DATASET, or generated/derived from MODEL OUTPUTS?
-    3. If derived: is it explicitly labeled as proxy evaluation?
-    4. Are official eval scripts used when available for this benchmark?
-    FAIL if: GT is derived from model outputs without explicit proxy labeling.
-
-    ### B. Score Normalization
-    For each metric computation:
-    1. Is any metric divided by max/min/mean of the model's OWN output?
-    2. Are raw scores reported alongside any normalized scores?
-    3. Are any scores suspiciously close to 1.0 or 100%?
-    FAIL if: Normalization denominator comes from prediction statistics.
-
-    ### C. Result File Existence
-    For each claim in the paper/narrative:
-    1. Does the referenced result file actually exist?
-    2. Does the claimed metric key exist in that file?
-    3. Does the claimed NUMBER match what's in the file?
-    4. Is the experiment tracker status DONE (not TODO/IN_PROGRESS)?
-    FAIL if: Claimed results reference nonexistent files or mismatched numbers.
-
-    ### D. Dead Code Detection
-    For each metric function defined in eval scripts:
-    1. Is it actually CALLED in any evaluation pipeline?
-    2. Does its output appear in any result file?
-    WARN if: Metric functions exist but are never called.
-
-    ### E. Scope Assessment
-    1. How many scenes/datasets/configurations were actually tested?
-    2. How many seeds/runs per configuration?
-    3. Does the paper use words like "comprehensive", "extensive", "robust"?
-    4. Is the actual scope sufficient for those claims?
-    WARN if: Scope language exceeds actual evidence.
-
-    ### F. Evaluation Type Classification
-    Classify each evaluation as:
-    - real_gt: uses dataset-provided ground truth
-    - synthetic_proxy: uses model-generated reference
-    - self_supervised_proxy: no GT by design
-    - simulation_only: simulated environment
-    - human_eval: human judges
-
-    ## Output Format
-
-    For each check (A-F), report:
-    - Status: PASS | WARN | FAIL
-    - Evidence: exact file:line references
-    - Details: what specifically was found
-
-    Overall verdict: PASS | WARN | FAIL
-    
-    Be thorough. Read every eval script line by line.
+    For A–E give Status (PASS | WARN | FAIL), evidence as file:line, and details.
+    Then an overall verdict PASS | WARN | FAIL and the impact on each claim
+    (supported | needs_qualifier | unsupported).
 ```
 
-### Step 3: Parse and Write Report (Executor — Claude)
+Save the trace per `../shared-references/review-tracing.md` (forensic policy; `save_trace.sh` or write directly to `.aris/traces/experiment-audit/<date>_run<NN>/`).
 
-Parse the reviewer's response and write `EXPERIMENT_AUDIT.md`:
+### Step 3: Write the report (executor transcribes; does not re-judge)
+
+`EXPERIMENT_AUDIT.md`:
 
 ```markdown
 # Experiment Audit Report
-
-**Date**: [today]
-**Auditor**: the reviewer (cross-model, read-only)
-**Project**: [project name]
-
-## Overall Verdict: [PASS | WARN | FAIL]
-
-## Integrity Status: [pass | warn | fail]
-
+**Date**: … **Auditor**: configured reviewer (independent, read-only) **Project**: …
+## Overall Verdict: PASS | WARN | FAIL
 ## Checks
-
-### A. Ground Truth Provenance: [PASS|WARN|FAIL]
-[details + file:line evidence]
-
-### B. Score Normalization: [PASS|WARN|FAIL]
-[details]
-
-### C. Result File Existence: [PASS|WARN|FAIL]
-[details]
-
-### D. Dead Code Detection: [PASS|WARN|FAIL]
-[details]
-
-### E. Scope Assessment: [PASS|WARN|FAIL]
-[details]
-
-### F. Evaluation Type: [real_gt | synthetic_proxy | ...]
-[classification + evidence]
-
+### A. Ground Truth Provenance: … [details + file:line]
+### B. Score Normalization: …
+### C. Result Existence: …
+### D. Dead Code: …
+### E. Scope: …
+### F. Evaluation Type: …
 ## Action Items
-- [specific fixes if WARN or FAIL]
-
 ## Claim Impact
-- Claim 1: [supported | needs qualifier | unsupported]
-- Claim 2: ...
+- C1: supported | needs qualifier | unsupported
 ```
 
-Also write `EXPERIMENT_AUDIT.json` for machine consumption:
+`EXPERIMENT_AUDIT.json`:
 
 ```json
 {
-  "date": "2026-04-10",
-  "auditor": "configured reviewer",
-  "overall_verdict": "warn",
-  "integrity_status": "warn",
+  "date": "2026-04-10", "auditor": "configured reviewer",
+  "overall_verdict": "warn", "integrity_status": "warn",
   "checks": {
     "gt_provenance": {"status": "pass", "details": "..."},
     "score_normalization": {"status": "warn", "details": "..."},
@@ -183,80 +103,18 @@ Also write `EXPERIMENT_AUDIT.json` for machine consumption:
     "scope": {"status": "warn", "details": "..."},
     "eval_type": "real_gt"
   },
-  "claims": [
-    {"id": "C1", "impact": "supported"},
-    {"id": "C2", "impact": "needs_qualifier"}
-  ]
+  "claims": [{"id": "C1", "impact": "supported"}, {"id": "C2", "impact": "needs_qualifier"}]
 }
 ```
 
-### Step 4: Print Summary
+Then print a one-line status per check and the overall verdict.
 
-```
-🔬 Experiment Audit Complete
+If `LlmReview` fails, write `integrity_status: "unavailable"` and say the audit did not run; never fill in the verdict yourself.
 
-  GT Provenance:      ✅ PASS — real dataset GT used
-  Score Normalization: ⚠️ WARN — boundary metric uses self-reference
-  Result Existence:    ✅ PASS — all files exist, numbers match
-  Dead Code:           ✅ PASS — all metric functions called
-  Scope:               ⚠️ WARN — 2 scenes, paper says "comprehensive"
+## How other skills use the result
 
-  Overall: ⚠️ WARN
-  
-  See EXPERIMENT_AUDIT.md for details.
-```
+- **Advisory, never blocking.** In `/research-pipeline` it runs after `/experiment-bridge`; WARN tags claims `[INTEGRITY: WARN]`, FAIL tags them `[INTEGRITY CONCERN]`, and the pipeline continues with the tags visible to later reviewers.
+- `/result-to-claim` reads `integrity_status` and attaches it to each verdict.
+- No `EXPERIMENT_AUDIT.json` means the audit never ran; downstream skills label verdicts provisional and otherwise behave as before.
 
-## Integration with Other Skills
-
-### Automatic in /research-pipeline (advisory, never blocks)
-
-When integrated into the pipeline, this skill runs automatically after `/experiment-bridge` and before `/auto-review-loop`:
-
-```
-/experiment-bridge → results ready
-    ↓
-/experiment-audit (automatic, advisory)
-    ├── PASS  → continue normally
-    ├── WARN  → print ⚠️ warning, continue, tag claims as [INTEGRITY: WARN]
-    └── FAIL  → print 🔴 alert, continue, tag claims as [INTEGRITY CONCERN]
-    ↓
-/auto-review-loop → proceeds with integrity tags visible to reviewer
-```
-
-**Never blocks the pipeline.** Even on FAIL, the pipeline continues — but claims carry visible integrity tags.
-
-### Read by /result-to-claim (if exists)
-
-```
-if EXPERIMENT_AUDIT.json exists:
-    read integrity_status
-    attach to verdict: {claim_supported: "yes", integrity_status: "warn"}
-    if integrity_status == "fail":
-        downgrade verdict display: "yes [INTEGRITY CONCERN]"
-else:
-    verdict as normal, integrity_status = "unavailable"
-    mark as "provisional — no integrity audit"
-```
-
-### Read by /paper-write (if exists)
-
-```
-if EXPERIMENT_AUDIT.json exists AND integrity_status == "fail":
-    add footnote to affected claims: "Note: integrity audit flagged concerns with this evaluation"
-```
-
-## Key Rules
-
-- **Reviewer independence**: executor collects paths, reviewer judges. Period.
-- **Never block**: warn loudly, never halt the pipeline.
-- **File-as-switch**: no EXPERIMENT_AUDIT.md = skill was never run = zero impact on existing behavior.
-- **Cross-model**: the reviewer MUST be a different model family from the executor.
-- **Honest about limits**: the audit catches common patterns, not all possible fraud. It is a safety net, not a guarantee.
-
-## Acknowledgements
-
-Motivated by community-reported integrity issues (#57, #131) where executor agents created fake ground truth and self-normalized scores.
-
-## Review Tracing
-
-After each `LlmReview` reviewer call, save the trace following `shared-references/review-tracing.md` (Policy C — forensic; never silently skip). Use `save_trace.sh` (resolved per the chain in `shared-references/integration-contract.md` §2) or write files directly to `.aris/traces/<skill>/<date>_run<NN>/`. Respect the `--- trace:` parameter (default: `full`).
+The audit catches common patterns, not every possible problem.

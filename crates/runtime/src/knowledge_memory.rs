@@ -73,7 +73,7 @@ fn render_knowledge_catalog(entries: &[KnowledgeMemoryEntry], dir: &Path) -> Str
         return format!(
             "# SomniQ Knowledge Memory\n\
              Long-form reference notes belong in `{}` as individual Markdown files. \
-             This store is loaded on demand with read_file; do not use it for user preferences or short stable facts.",
+             This store is loaded on demand with read_file.",
             dir.display()
         );
     }
@@ -107,8 +107,7 @@ fn render_knowledge_catalog(entries: &[KnowledgeMemoryEntry], dir: &Path) -> Str
     };
     format!(
         "# SomniQ Knowledge Memory\n\
-         These are long-form reference notes. Load a relevant file on demand with read_file. \
-         Stable facts/preferences belong in the `memory` tool; task history belongs in `session_search`.\n\n{catalog}{overflow}"
+         These are long-form reference notes. Load a relevant file on demand with read_file.\n\n{catalog}{overflow}"
     )
 }
 

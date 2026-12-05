@@ -589,21 +589,6 @@ export interface PdfDownloadResult {
   bytes: number;
 }
 
-export interface RemoteLiteraturePaper {
-  id: string;
-  title: string;
-  authors: string[];
-  year?: number;
-  venue: string;
-  doi?: string;
-  arxivId?: string;
-  abstract: string;
-  url?: string;
-  pdfUrl?: string;
-  source: string;
-  published?: string;
-  citedBy?: number;
-}
 
 export interface LiteratureQueryVariant {
   kind: string;

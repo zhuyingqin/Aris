@@ -281,6 +281,7 @@ interface Props {
   onEdit: (turn: ChatTurn) => void;
   onRetry: (turn: ChatTurn) => void;
   onContinue: () => void;
+  onQuote?: (text: string) => void;
   onLoadOmittedTurn?: (turnIndex: number) => void;
   isOmittedTurnLoading?: (turnIndex: number) => boolean;
   hasEarlierTurns?: boolean;
@@ -404,6 +405,7 @@ export default function ChatThread({
   onEdit,
   onRetry,
   onContinue,
+  onQuote,
   onLoadOmittedTurn,
   isOmittedTurnLoading = () => false,
   hasEarlierTurns = false,
@@ -843,6 +845,7 @@ export default function ChatThread({
                       onEdit={onEdit}
                       onRetry={onRetry}
                       onContinue={onContinue}
+                      onQuote={onQuote}
                       onPermissionRespond={onPermissionRespond}
                       onQuestionRespond={onQuestionRespond}
                       onOpenIndependentReview={onOpenIndependentReview}

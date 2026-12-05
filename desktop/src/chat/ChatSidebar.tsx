@@ -55,6 +55,8 @@ interface Props {
   onOpenRemote?: (nodeId: string, projectId: string, sessionId: string) => void | Promise<void>;
 }
 
+export const CHAT_SIDEBAR_SEARCH_EVENT = "somniq:chat-sidebar-search";
+
 const COLLAPSED_SESSION_COUNT = 5;
 const PINNED_SESSION_GROUP_ID = "__pinned__";
 const EMPTY_RUNNING_SESSION_IDS: ReadonlySet<string> = new Set<string>();
@@ -202,10 +204,13 @@ export default function ChatSidebar({
   const [expandedSessionGroups, setExpandedSessionGroups] = useState<Set<string>>(new Set());
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(new Set());
   const [selectedRemoteProjectId, setSelectedRemoteProjectId] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const language = useStore((s) => s.language);
   const tab = useStore((s) => s.tab);
   const copy = CHAT_COPY[language];
   const sessionListRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const groupRefs = useRef(new Map<string, HTMLElement>());
   const selectedWorkspaceRef = useRef<string | null>(null);
@@ -222,11 +227,25 @@ export default function ChatSidebar({
     moved: boolean;
   } | null>(null);
   const openMenuId = openMenu?.id ?? null;
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const isSearching = normalizedSearch.length > 0;
+  useEffect(() => {
+    const handleOpenSearch = () => {
+      setSearchOpen(true);
+      window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      });
+    };
+    window.addEventListener(CHAT_SIDEBAR_SEARCH_EVENT, handleOpenSearch);
+    return () => window.removeEventListener(CHAT_SIDEBAR_SEARCH_EVENT, handleOpenSearch);
+  }, []);
   const pinnedSessions = useMemo(
     () => sessions
       .filter((session) => session.pinned && !session.remoteAgent)
+      .filter((session) => !isSearching || session.title.toLowerCase().includes(normalizedSearch))
       .sort((left, right) => right.updatedAt - left.updatedAt),
-    [sessions],
+    [isSearching, normalizedSearch, sessions],
   );
   const groups = useMemo(
     () => groupSessionsByProject(
@@ -241,13 +260,23 @@ export default function ChatSidebar({
       (projectOrderPreview ?? projects.map((project) => project.id))
         .map((id, index) => [id, index]),
     );
-    return groups
+    const sorted = groups
       .slice()
       .sort((left, right) =>
         (order.get(left.id) ?? Number.MAX_SAFE_INTEGER) -
         (order.get(right.id) ?? Number.MAX_SAFE_INTEGER),
       );
-  }, [groups, projectOrderPreview, projects]);
+    if (!isSearching) return sorted;
+    return sorted
+      .map((group) => {
+        if (group.label.toLowerCase().includes(normalizedSearch)) return group;
+        const matchingSessions = group.sessions.filter((session) =>
+          session.title.toLowerCase().includes(normalizedSearch),
+        );
+        return { ...group, sessions: matchingSessions };
+      })
+      .filter((group) => group.sessions.length > 0);
+  }, [groups, isSearching, normalizedSearch, projectOrderPreview, projects]);
   const attentionIds = useMemo(
     () => new Set([...runningSessionIds, ...unreadIds]),
     [runningSessionIds, unreadIds],
@@ -455,6 +484,7 @@ export default function ChatSidebar({
         return;
       }
       if ((event.target as HTMLElement)?.tagName === "INPUT") return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (openMenu.kind === "session") {
         const session = sessions.find((s) => s.id === openMenu.id);
         if (!session) return;
@@ -877,7 +907,7 @@ export default function ChatSidebar({
         <div className="chat-sidebar-top-group">
           <ChatWorkspaceSwitcher
             language={language}
-            visible={tab === "chat" || tab === "scheduled" || tab === "tasks"}
+            visible={tab === "chat" || tab === "scheduled" || tab === "tasks" || tab === "team"}
             workspaceName={workspaceName}
             workspaceDescription={workspaceDescription}
             selectedNodeId={selectedWorkspaceNodeId}
@@ -904,6 +934,37 @@ export default function ChatSidebar({
               </button>
               <button className="chat-sidebar-close" onClick={onClose} aria-label={copy.closeSidebar}><SvgIcon name="close" size={15} /></button>
             </div>
+            {(searchOpen || isSearching) && (
+              <div className="chat-sidebar-search">
+                <SvgIcon name="search" size={13} className="chat-sidebar-search-icon" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchQuery}
+                  placeholder={tr(language, "搜索对话…", "Search chats…", "Buscar chats…")}
+                  aria-label={tr(language, "搜索对话", "Search chats", "Buscar chats")}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      setSearchQuery("");
+                      setSearchOpen(false);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="chat-sidebar-search-clear"
+                  aria-label={tr(language, "关闭搜索", "Close search", "Cerrar búsqueda")}
+                  onClick={() => {
+                    setSearchQuery("");
+                    setSearchOpen(false);
+                  }}
+                >
+                  <SvgIcon name="close" size={12} />
+                </button>
+              </div>
+            )}
           </div>
         </div>
         <div className="chat-session-list" ref={sessionListRef}>
@@ -972,7 +1033,9 @@ export default function ChatSidebar({
                             {tr(language, "正在读取远程会话…", "Loading remote conversations…", "Cargando conversaciones remotas…")}
                           </div>
                         )}
-                        {history?.sessions.map(renderRemoteSessionItem)}
+                        {history?.sessions
+                          .filter((session) => !isSearching || (session.title || "").toLowerCase().includes(normalizedSearch) || (session.model || "").toLowerCase().includes(normalizedSearch))
+                          .map(renderRemoteSessionItem)}
                         {history && history.sessions.length === 0 && (
                           <div className="chat-session-empty">
                             {tr(language, "这个项目还没有对话。", "No conversations in this project yet.", "Este proyecto aún no tiene conversaciones.")}
@@ -992,7 +1055,7 @@ export default function ChatSidebar({
           ) : (
             <>
               {pinnedSessions.length > 0 && (() => {
-                const expanded = expandedSessionGroups.has(PINNED_SESSION_GROUP_ID);
+                const expanded = isSearching || expandedSessionGroups.has(PINNED_SESSION_GROUP_ID);
                 const visibleSessions = expanded
                   ? pinnedSessions
                   : sessionsForCollapsedGroup(pinnedSessions, currentId, attentionIds);
@@ -1000,7 +1063,7 @@ export default function ChatSidebar({
                   <section className="chat-session-group chat-pinned-group">
                     <div className="chat-sidebar-label">{copy.pinnedSection}</div>
                     {visibleSessions.map((session) => renderSessionItem(session))}
-                    {renderSessionGroupToggle(
+                    {!isSearching && renderSessionGroupToggle(
                       PINNED_SESSION_GROUP_ID,
                       pinnedSessions.length,
                       visibleSessions.length,
@@ -1012,10 +1075,12 @@ export default function ChatSidebar({
               <div className="chat-sidebar-label chat-projects-label">
                 {tr(language, "本机项目", "Local projects", "Proyectos locales")}
               </div>
-              {groups.length === 0 && <div className="chat-session-empty">{copy.noMatchingChats}</div>}
+              {orderedGroups.length === 0 && (isSearching ? pinnedSessions.length === 0 : groups.length === 0) && (
+                <div className="chat-session-empty">{copy.noMatchingChats}</div>
+              )}
               {orderedGroups.map((group) => {
-                const collapsed = collapsedProjectIds.has(group.id);
-                const expanded = expandedSessionGroups.has(group.id);
+                const collapsed = !isSearching && collapsedProjectIds.has(group.id);
+                const expanded = isSearching || expandedSessionGroups.has(group.id);
                 const visibleSessions = expanded
                   ? group.sessions
                   : sessionsForCollapsedGroup(group.sessions, currentId, attentionIds);
@@ -1084,7 +1149,7 @@ export default function ChatSidebar({
                       hidden={collapsed}
                     >
                       {visibleSessions.map((session) => renderSessionItem(session))}
-                      {renderSessionGroupToggle(
+                      {!isSearching && renderSessionGroupToggle(
                         group.id,
                         group.sessions.length,
                         visibleSessions.length,
@@ -1105,6 +1170,7 @@ export default function ChatSidebar({
           role="menu"
           style={menuStyle}
           onClick={(event) => event.stopPropagation()}
+          onContextMenu={(event) => event.preventDefault()}
         >
           {openMenu.kind === "session" && (() => {
             const session = sessions.find((s) => s.id === openMenu.id);
@@ -1185,7 +1251,7 @@ export default function ChatSidebar({
                     role="menuitem"
                     onClick={(event) => {
                       event.stopPropagation();
-                      void fileReveal(project.path);
+                      void fileReveal(project.path).catch(() => undefined);
                       closeMenu();
                     }}
                   >

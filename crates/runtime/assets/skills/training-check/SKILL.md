@@ -1,122 +1,67 @@
 ---
 name: training-check
-description: Periodically check WandB metrics during training to catch problems early (NaN, loss divergence, idle GPUs). Avoids wasting GPU hours on broken runs. Use when training is running and you want automated health checks.
+description: Periodically check WandB metrics during training to catch problems early (NaN, loss divergence, plateaus). Use when training is running and you want automated health checks, "检查训练".
 argument-hint: [wandb-run-path]
 allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, LlmReview
 ---
 
 # Training Check
 
-Periodically read WandB metrics during training to catch problems early. Do not wait until training finishes to discover it was a waste of GPU time.
+Read training metrics while a run is in progress so a broken run is stopped early instead of discovered at the end.
 
 ## Context: $ARGUMENTS
 
 ## Constants
 
-- WANDB_ENTITY and WANDB_PROJECT: read from CLAUDE.md or passed as argument (format: `entity/project/run_id`)
-- CHECK_INTERVAL: starts at 10 minutes, then gradually increases if consistently healthy: 10 min → 20 min → 30 min → 60 min (cap)
-- REVIEWER_MODEL = `configured reviewer` — used via `LlmReview` for ambiguous cases only
+- **Run path:** `entity/project/run_id`, from the argument or the project notes (`wandb_entity`, `wandb_project`).
+- **CHECK_INTERVAL:** 10 min, widened while healthy (10 → 20 → 30 → 60 min cap), reset to 10 after any anomaly.
 
-## When to Use
-
-- After training is confirmed running (session alive, loss decreasing for first few steps)
-- Set up via CronCreate to fire periodically during training
-- **This skill checks training QUALITY, not process HEALTH.** Process health (session alive, GPU utilization) is [watchdog.py](../../tools/watchdog.py)'s job.
+This skill checks training **quality**. Process health (session alive, GPU busy) belongs to `../../tools/watchdog.py` or `/monitor-experiment`.
 
 ## Workflow
 
-### Step 1: Read WandB Metrics
+### Step 1: Read metrics
 
 ```python
 import wandb
-api = wandb.Api()
-run = api.run("<entity>/<project>/<run_id>")
+run = wandb.Api().run("<entity>/<project>/<run_id>")
 history = run.history()
 ```
 
-If WandB is unreachable (API error, network issue), fall back to reading the log file directly via SSH:
-```bash
-ssh server "tail -100 /path/to/training.log"
-```
+If W&B is unreachable, read the log instead: `ssh <server> "tail -100 /path/to/training.log"`. If both are unreachable, report the connectivity problem and try at the next interval — do not assume the run is broken.
 
-Check these signals:
-- **Loss trend**: Is training loss decreasing over the last N steps?
-- **Eval metrics**: Are evaluation metrics improving (or at least not degrading)?
-- **NaN / Inf**: Any NaN or Inf values in loss or gradients?
-- **Spikes**: Sudden large jumps in loss (>10x normal variance)?
-- **Learning rate**: Is the schedule behaving as expected?
-- **Gradient norm**: Exploding or vanishing?
+Look at: training-loss trend, eval metrics, NaN/Inf, spikes (>10× normal variance), LR schedule, gradient norm.
 
-### Step 2: Judgment
+### Step 2: Judge
 
-| Signal | Judgment | Action |
-|--------|----------|--------|
-| NaN/Inf in loss | **Clearly bad** | Stop training, investigate |
-| Loss diverging (increasing for >N steps) | **Clearly bad** | Stop training, investigate |
-| Eval metrics significantly worse than baseline | **Clearly bad** | Stop training, investigate |
-| Loss decreasing, metrics improving | **Clearly fine** | Continue, increase check interval |
-| Loss flat but not diverging | **Unsure** | → Step 3 (Reviewer judgment) |
-| Metrics noisy, can't tell trend | **Unsure** | → Step 3 (Reviewer judgment) |
-| Slightly worse than baseline but still early | **Unsure** | → Step 3 (Reviewer judgment) |
+| Signal | Judgment |
+|--------|----------|
+| NaN/Inf in loss; loss rising for many steps; eval clearly worse than baseline | **Stop** |
+| Loss falling, metrics improving | **Continue**, widen the interval |
+| Loss flat, metrics noisy, or slightly behind baseline but early | **Unsure** → Step 3 |
 
-### Step 3: Reviewer Judgment (only when unsure)
+Judge trends over several checkpoints; a single spike is normal.
 
-Only escalate to Reviewer when the signal is ambiguous. For clearly good or clearly bad signals, act directly.
+### Step 3: Reviewer (only when unsure)
 
 ```
 LlmReview:
   prompt: |
-    TRAINING HEALTH CHECK — need your judgment on ambiguous metrics.
-
-    Run: <entity>/<project>/<run_id>
-    Current epoch/step: X / Y total
+    TRAINING HEALTH CHECK — ambiguous metrics.
+    Run: <entity>/<project>/<run_id>, step X / Y
     Training loss (last 10 checkpoints): [values]
     Eval metrics (last 3 evals): [values]
-    Baseline reference: [numbers from paper/reproduction]
-
-    What I'm unsure about: [specific concern]
-
-    Please respond with exactly one of:
-    - STOP: clearly problematic, should kill training
-    - CONTINUE: looks fine, check again next interval
-    - WAIT: not enough data to judge, check again sooner
+    Baseline reference: [numbers and source]
+    Concern: [what is ambiguous]
+    Reply with exactly one of: STOP | CONTINUE | WAIT (not enough data, check again sooner).
 ```
 
 ### Step 4: Act
 
-| Decision | Action |
-|----------|--------|
-| **Stop** | Kill the training session. Save the WandB run URL, key metrics, and reason for stopping. Log to project notes for debugging. |
-| **Continue** | Do nothing. Will be invoked again at next interval (increase interval if consistently healthy). |
-| **Wait** | Do nothing but keep the current short interval (don't increase). |
+- **Stop:** kill the training session; record the W&B URL, key metrics and reason in the project notes.
+- **Continue:** nothing; widen the interval.
+- **Wait:** nothing; keep the short interval.
 
-## Integration with Watchdog
+## Scheduling
 
-Training-check and [watchdog.py](../../tools/watchdog.py) operate at different levels:
-
-| Layer | Tool | What it checks | Frequency |
-|-------|------|----------------|-----------|
-| Process health | watchdog.py | Session alive? GPU active? | Every 60s (continuous) |
-| Training quality | training-check | Loss trend? Metrics improving? | Every 10-60 min (periodic) |
-
-Use both together:
-- Watchdog catches crashes and idle GPUs immediately
-- Training-check catches subtle quality issues (loss plateau, metric degradation)
-
-## Rules
-
-- Do not stop training on first sign of noise — some loss spikes are normal. Look at **trends over multiple checkpoints**.
-- When stopping training, always save the WandB run URL and key metrics as evidence.
-- If both WandB and log files are unreachable, report the connectivity issue and try again next interval. Do not assume training is broken.
-- Gradually increase check interval when healthy (10 → 20 → 30 → 60 min). Reset to 10 min after any anomaly.
-- This skill is meant to be automated via CronCreate — do not ask the user whether to set it up. Just set it.
-
-## CronCreate Setup Example
-
-```
-After training is confirmed stable:
-  CronCreate (recurring, every 10 minutes initially):
-    "Run /training-check for wandb run <entity>/<project>/<run_id>"
-```
-
-As the check interval increases, delete the old CronCreate job and create a new one with the longer interval.
+To run this periodically, offer the user a `ScheduleCreate` interval task (`"Run /training-check for <entity>/<project>/<run_id>"`, target `this_session`); it takes effect only after they confirm the card. When the interval should widen, update the task with `ScheduleEdit`; delete it when training ends.

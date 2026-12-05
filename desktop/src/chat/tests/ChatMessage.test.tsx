@@ -72,6 +72,93 @@ describe("ChatMessage rendering", () => {
     expect(screen.getByText("chapter content")).toBeTruthy();
   });
 
+  it("folds a finished stretch of reasoning and tool calls into one activity line", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<ChatMessage
+      turn={{ id: "activity-fold", role: "assistant", blocks: [
+        { kind: "thinking", thinking: "Check the upstream repo." },
+        { kind: "tool", id: "b1", name: "bash", input: "{}", output: "upstream ok" },
+        { kind: "thinking", thinking: "Look for the default branch." },
+        { kind: "tool", id: "b2", name: "bash", input: "{}", output: "no master", isError: true },
+        { kind: "text", text: "" },
+        { kind: "thinking", thinking: "Try main." },
+        { kind: "tool", id: "r1", name: "read_file", input: "{}", output: "main ok" },
+        { kind: "thinking", thinking: "Ready to answer." },
+        { kind: "text", text: "The farm needs two updates." },
+      ] }}
+      canRetry={false} onEdit={() => undefined} onRetry={() => undefined} onContinue={() => undefined}
+    />);
+    const fold = screen.getByRole("button", { name: /6 steps/ });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(fold.textContent).toContain("Thought ×3 · bash ×2 · read_file");
+    expect(fold.textContent).toContain("1 failed");
+    expect(container.querySelectorAll(".chat-activity-fold")).toHaveLength(1);
+    expect(container.querySelectorAll(".chat-activity-fold .tool-name")).toHaveLength(0);
+    // The reasoning that leads straight into the answer stays beside it.
+    expect(screen.getByText("The farm needs two updates.")).toBeTruthy();
+    const outside = [...container.querySelectorAll(".md-think")].filter((node) => !node.closest(".chat-activity-fold"));
+    expect(outside).toHaveLength(1);
+    expect(outside[0].textContent).toContain("Ready to answer.");
+    await user.click(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelectorAll(".chat-activity-fold-body .tool-name")).toHaveLength(3);
+  });
+
+  it("keeps short work, interactive cards and the live step outside the fold", () => {
+    const { container, rerender } = render(<ChatMessage
+      turn={{ id: "activity-short", role: "assistant", blocks: [
+        { kind: "thinking", thinking: "One look." },
+        { kind: "tool", id: "s1", name: "bash", input: "{}", output: "ok" },
+        { kind: "text", text: "Done." },
+      ] }}
+      canRetry={false} onEdit={() => undefined} onRetry={() => undefined} onContinue={() => undefined}
+    />);
+    expect(container.querySelector(".chat-activity-fold")).toBeNull();
+
+    rerender(<ChatMessage
+      turn={{ id: "activity-live", role: "assistant", streaming: true, blocks: [
+        { kind: "thinking", thinking: "Step one." },
+        { kind: "tool", id: "l1", name: "bash", input: "{}", output: "ok" },
+        { kind: "thinking", thinking: "Step two." },
+        { kind: "tool", id: "l2", name: "grep_search", input: "{}", output: "ok" },
+        { kind: "thinking", thinking: "Step three." },
+        { kind: "tool", id: "l3", name: "bash", input: "{}" },
+      ] }}
+      canRetry={false} onEdit={() => undefined} onRetry={() => undefined} onContinue={() => undefined}
+    />);
+    const fold = container.querySelector(".chat-activity-fold")!;
+    expect(fold.textContent).toContain("5 steps");
+    // The call in flight renders as its own running card after the fold.
+    const running = container.querySelectorAll(".chat-tool.tool-running");
+    expect(running).toHaveLength(1);
+    expect(fold.compareDocumentPosition(running[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    rerender(<ChatMessage
+      turn={{ id: "activity-question", role: "assistant", blocks: [
+        { kind: "thinking", thinking: "a" },
+        { kind: "tool", id: "q1", name: "bash", input: "{}", output: "ok" },
+        { kind: "tool", id: "q2", name: "AskUserQuestion", input: "{\"question\":\"Which?\"}", output: "A" },
+        { kind: "thinking", thinking: "b" },
+        { kind: "tool", id: "q3", name: "bash", input: "{}", output: "ok" },
+      ] }}
+      canRetry={false} onEdit={() => undefined} onRetry={() => undefined} onContinue={() => undefined}
+    />);
+    // The question splits the work into two stretches of two steps: nothing folds.
+    expect(container.querySelector(".chat-activity-fold")).toBeNull();
+  });
+
+  it("still groups parallel calls to one tool while one of them is running", () => {
+    const { container } = render(<ChatMessage
+      turn={{ id: "parallel-live", role: "assistant", streaming: true, blocks: [
+        { kind: "tool", id: "p1", name: "bash", input: "{}", output: "ok" },
+        { kind: "tool", id: "p2", name: "bash", input: "{}" },
+      ] }}
+      canRetry={false} onEdit={() => undefined} onRetry={() => undefined} onContinue={() => undefined}
+    />);
+    expect(container.querySelectorAll(".chat-tool-group")).toHaveLength(1);
+    expect(container.querySelector(".chat-tool-group .tool-group-count")?.textContent).toBe("2/2");
+  });
+
   it("keeps live LaTeX output in one stable viewport and follows it only from the end", () => {
     const message = (stdoutTail: string, stderrTail: string | null = null) => (
       <ChatMessage

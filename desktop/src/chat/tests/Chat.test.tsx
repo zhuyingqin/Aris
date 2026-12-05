@@ -25,6 +25,12 @@ const apiMocks = vi.hoisted(() => ({
   chatPermissionGet: vi.fn(() => Promise.resolve({ mode: "workspace-write", label: "Accept edits", description: "Read and edit workspace files" })),
   chatPermissionSet: vi.fn((_sessionId: string, mode: string) => Promise.resolve({ mode, label: mode, description: "" })),
   chatPermissionRespond: vi.fn(() => Promise.resolve()),
+  chatComputerUseGet: vi.fn(() => Promise.resolve(false)),
+  chatComputerUseSet: vi.fn((_sessionId: string, enabled: boolean) => Promise.resolve(enabled)),
+  computerControlStatus: vi.fn(() => Promise.resolve({ active: false, sessionIds: [], sinceMs: null, language: "en" })),
+  computerControlStop: vi.fn(() => Promise.resolve(0)),
+  computerAccessPending: vi.fn(() => Promise.resolve([])),
+  computerAccessRespond: vi.fn(() => Promise.resolve()),
   chatQuestionRespond: vi.fn(() => Promise.resolve()),
   chatCommandSpecs: vi.fn(() => Promise.resolve([])),
   skillsList: vi.fn(() => Promise.resolve([])),
@@ -109,6 +115,7 @@ const apiMocks = vi.hoisted(() => ({
   onChatToolProgress: vi.fn(() => Promise.resolve(() => undefined)),
   onChatToolResult: vi.fn(() => Promise.resolve(() => undefined)),
   onChatModelRetry: vi.fn(() => Promise.resolve(() => undefined)),
+  onChatCompaction: vi.fn(() => Promise.resolve(() => undefined)),
   onChatPermissionRequest: vi.fn(() => Promise.resolve(() => undefined)),
   onChatPermissionResolved: vi.fn(() => Promise.resolve(() => undefined)),
   onChatReview: vi.fn(() => Promise.resolve(() => undefined)),
@@ -481,7 +488,8 @@ describe("Chat export action", () => {
   });
 
   it("clamps a remembered side-panel width so the main task remains visible", () => {
-    expect(clampSidePanelWidth(1_400, 1_150)).toBe(730);
+    expect(clampSidePanelWidth(1_400, 1_150)).toBe(670);
+    expect(clampSidePanelWidth(500, 1_150)).toBe(500);
     expect(clampSidePanelWidth(200, 1_150)).toBe(320);
     expect(clampSidePanelWidth(900, 600)).toBe(320);
   });
