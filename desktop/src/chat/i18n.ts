@@ -64,6 +64,9 @@ export const CHAT_COPY: Record<Language, {
   toolModified: string;
   inspectedFiles: (count: number) => string;
   inspectionDetails: string;
+  activitySteps: (count: number, running: boolean) => string;
+  activityThoughts: (count: number) => string;
+  activityFailed: (count: number) => string;
   thinking: string;
   thought: string;
   responseStopped: string;
@@ -150,6 +153,9 @@ export const CHAT_COPY: Record<Language, {
     toolModified: "已修改文件",
     inspectedFiles: (count) => `已完成 ${count} 次读取与搜索`,
     inspectionDetails: "展开查看记录",
+    activitySteps: (count, running) => running ? `进行中 · ${count} 步` : `已完成 ${count} 步`,
+    activityThoughts: (count) => `思考 ${count} 次`,
+    activityFailed: (count) => `${count} 次失败`,
     thinking: "正在思考",
     thought: "已思考",
     responseStopped: "回复已停止",
@@ -235,6 +241,9 @@ export const CHAT_COPY: Record<Language, {
     toolModified: "Modified file",
     inspectedFiles: (count) => `Ran ${count} ${count === 1 ? "read or search" : "reads and searches"}`,
     inspectionDetails: "Show activity details",
+    activitySteps: (count, running) => running ? `Working · ${count} ${count === 1 ? "step" : "steps"}` : `${count} ${count === 1 ? "step" : "steps"}`,
+    activityThoughts: (count) => `Thought ×${count}`,
+    activityFailed: (count) => `${count} failed`,
     thinking: "Thinking",
     thought: "Thought",
     responseStopped: "Response stopped",
@@ -320,6 +329,9 @@ export const CHAT_COPY: Record<Language, {
     toolModified: "Archivo modificado",
     inspectedFiles: (count) => `${count} ${count === 1 ? "lectura o búsqueda completada" : "lecturas y búsquedas completadas"}`,
     inspectionDetails: "Ver detalles de la actividad",
+    activitySteps: (count, running) => running ? `En curso · ${count} ${count === 1 ? "paso" : "pasos"}` : `${count} ${count === 1 ? "paso" : "pasos"}`,
+    activityThoughts: (count) => `Pensado ×${count}`,
+    activityFailed: (count) => `${count} ${count === 1 ? "fallido" : "fallidos"}`,
     thinking: "Pensando",
     thought: "Pensado",
     responseStopped: "Respuesta detenida",

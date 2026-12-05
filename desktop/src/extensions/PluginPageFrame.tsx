@@ -294,7 +294,10 @@ export default function PluginPageFrame({ panel, store, projectPath, language, o
      * again against the reviewed declaration.
      */
     const runTool = async (args: { calls?: unknown; single?: unknown } | undefined, gesture: boolean) => {
-      if (draft) throw new Error("A draft being tried does not run tools");
+      // A draft runs only what the page runs by itself on load, and the
+      // backend runs it from the installed version, which must declare the
+      // same tool `auto` on this panel: approved code, never the draft's.
+      if (draft && gesture) throw new Error("A draft being tried does not run tools on a click");
       if (!hasNativeBackend()) throw new Error("Tools need the SomniQ desktop app");
       const asked = Array.isArray(args?.calls) ? args.calls as { tool?: unknown; arguments?: unknown }[] : [];
       if (!asked.length || asked.length > MAX_PAGE_TOOL_CALLS) throw new Error(`somniq.tool runs 1..${MAX_PAGE_TOOL_CALLS} calls at a time`);

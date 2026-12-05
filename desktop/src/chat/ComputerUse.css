@@ -194,3 +194,14 @@
   opacity: 0.5;
   cursor: default;
 }
+
+/* Off: an icon-only circle beside the attach button, so the composer footer
+   stays quiet until the mode is on. */
+.chat-pill.chat-computer-use-pill.is-compact {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  justify-content: center;
+  padding: 0;
+  border-radius: 50%;
+}

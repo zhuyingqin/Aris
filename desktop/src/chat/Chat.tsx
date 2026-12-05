@@ -43,8 +43,11 @@ import {
   type SidePanelEvidenceTarget,
 } from "../store";
 import { tr } from "../language";
+import type { TeamRoleView } from "../api/team";
+import { roleLabel } from "../team/roleLabel";
 import { SvgIcon } from "../SvgIcon";
 import { useComputerUse } from "./ComputerUseControls";
+import { useComputerUseAllowed } from "./computerUsePrefs";
 import type {
   ChatTurn,
   ChatTodoItem,
@@ -58,6 +61,7 @@ import { publishGitWorkspaceStatus } from "../git/workspaceStatusEvents";
 import { TASKS_COPY } from "../tasks/i18n";
 
 const Tasks = lazy(() => import("../tasks/Tasks"));
+const TeamPage = lazy(() => import("../team/TeamPage"));
 import ChatComposer from "./ChatComposer";
 import { ChatHeaderControls } from "./ChatSessionControls";
 import CommandSelection from "./CommandSelection";
@@ -87,6 +91,8 @@ import { MAX_SESSION_PLAN_STEPS, MAX_SESSION_REPLY_CHARS, publishChatSession, re
 import type { ActiveUiPanel } from "../api/plugins";
 import ScheduledTasks from "../scheduled/ScheduledTasks";
 import { useChatSessions } from "./useChatSessions";
+import ChatTurnDoneNotice from "./ChatTurnDoneNotice";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useChatComposer } from "./useChatComposer";
 import { useChatRun } from "./useChatRun";
 import { NO_QUEUED_MESSAGES, queuePausedByTurns, useMessageQueue, type QueuedMessage } from "./useMessageQueue";
@@ -266,7 +272,8 @@ type SidePanelTab =
 const SIDE_PANEL_WIDTH_KEY = "somniq-side-panel-width";
 const SIDE_PANEL_STATE_KEY = "somniq-side-panel-state-v1";
 const SIDE_PANEL_MIN_WIDTH = 320;
-const SIDE_PANEL_RESERVED_WIDTH = 420;
+/** Minimum width the main conversation keeps while the side panel is open. */
+const SIDE_PANEL_MAIN_MIN_WIDTH = 480;
 
 type StoredSidePanelState = {
   tabs: SidePanelTab[];
@@ -312,10 +319,15 @@ function readStoredSidePanelState(key: string, projectId: string, sessionId: str
   }
 }
 
-export function clampSidePanelWidth(width: number, viewportWidth: number): number {
+/**
+ * `sharedWidth` is the width the main conversation and the side panel split
+ * between them (the chat root minus the rail and a docked session list), so a
+ * narrow window can never squeeze the conversation below its minimum.
+ */
+export function clampSidePanelWidth(width: number, sharedWidth: number): number {
   const maximum = Math.max(
     SIDE_PANEL_MIN_WIDTH,
-    Math.floor(viewportWidth) - SIDE_PANEL_RESERVED_WIDTH,
+    Math.floor(sharedWidth) - SIDE_PANEL_MAIN_MIN_WIDTH,
   );
   return Math.max(SIDE_PANEL_MIN_WIDTH, Math.min(Math.round(width), maximum));
 }
@@ -325,9 +337,7 @@ function storedSidePanelWidth(): number | null {
   try {
     const raw = window.localStorage?.getItem(SIDE_PANEL_WIDTH_KEY);
     const parsed = raw ? Number(raw) : NaN;
-    return Number.isFinite(parsed) && parsed >= SIDE_PANEL_MIN_WIDTH
-      ? clampSidePanelWidth(parsed, window.innerWidth)
-      : null;
+    return Number.isFinite(parsed) && parsed >= SIDE_PANEL_MIN_WIDTH ? Math.round(parsed) : null;
   } catch {
     return null;
   }
@@ -421,6 +431,15 @@ function workTaskStatusDescription(task: WorkTask | null, language: Language): s
 export interface ChatProps {
   embedded?: boolean;
   prepareEditorContext?: (projectId: string) => Promise<import("../api/tauri").ChatEditorContext | undefined>;
+}
+
+function isPrimaryChatWindow() {
+  if (!isTauri()) return true;
+  try {
+    return getCurrentWindow().label === "main";
+  } catch {
+    return false;
+  }
 }
 
 export default function Chat({ embedded = false, prepareEditorContext }: ChatProps = {}) {
@@ -565,6 +584,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     setEditingTurnId: composer.setEditingTurnId,
   });
   const computerUse = useComputerUse(currentId, setError);
+  const computerUseAllowed = useComputerUseAllowed();
   const commands = useChatCommands({
     currentId,
     currentSessionRef,
@@ -599,7 +619,11 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
   const sideSlotRef = useRef<HTMLElement>(null);
   const panelToolsRef = useRef<HTMLDivElement>(null);
   const [hydratedSidePanelKey, setHydratedSidePanelKey] = useState<string | null>(null);
+  // The remembered preference; the applied width is clamped to the space the
+  // conversation and the panel currently share, so shrinking the window never
+  // rewrites the preference.
   const [sidePanelWidth, setSidePanelWidth] = useState<number | null>(storedSidePanelWidth);
+  const [sidePanelSharedWidth, setSidePanelSharedWidth] = useState<number | null>(null);
   const [agentPeers, setAgentPeers] = useState<ComputePeer[]>([]);
   const [agentWorkspaces, setAgentWorkspaces] = useState<Record<string, RemoteAgentWorkspace>>({});
   const [agentSessionLists, setAgentSessionLists] = useState<Record<string, RemoteAgentSessions>>({});
@@ -909,6 +933,33 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
   }, [allSessions, currentProject, restoreSession, setCurrentId, setTab]);
 
   /**
+   * Open a research team role's resident conversation as an ordinary chat on
+   * the role's model, so the user can talk to that member directly. Its
+   * background tasks' turns are in the same conversation.
+   */
+  const openTeamSession = useCallback((role: TeamRoleView) => {
+    if (!currentProject || !role.session) return;
+    const sessionId = role.session;
+    setCurrentId(sessionId);
+    if (!allSessions.some((session) => session.id === sessionId)) {
+      const now = Date.now();
+      restoreSession({
+        id: sessionId,
+        projectId: currentProject.id,
+        title: tr(language, `团队 · ${roleLabel(role.role, language)}`, `Team · ${roleLabel(role.role, language)}`, `Equipo · ${roleLabel(role.role, language)}`),
+        model: role.model,
+        turns: [],
+        draft: "",
+        draftAttachments: [],
+        pinned: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    setTab("chat");
+  }, [allSessions, currentProject, language, restoreSession, setCurrentId, setTab]);
+
+  /**
    * Bring the session the user just picked into view.
    *
    * From the standalone Chat tab that means switching to it. Embedded in
@@ -1154,10 +1205,15 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     const pointerId = event.pointerId;
     const handle = event.currentTarget;
     handle.setPointerCapture?.(pointerId);
+    const slot = sideSlotRef.current;
+    const main = chatMainRef.current;
+    const slotRight = slot?.getBoundingClientRect().right ?? window.innerWidth;
+    const shared = main && slot
+      ? slotRight - main.getBoundingClientRect().left
+      : window.innerWidth;
     const onMove = (moveEvent: PointerEvent) => {
-      const available = window.innerWidth;
-      const next = Math.round(available - moveEvent.clientX);
-      setSidePanelWidth(clampSidePanelWidth(next, available));
+      const next = Math.round(slotRight - moveEvent.clientX);
+      setSidePanelWidth(clampSidePanelWidth(next, shared));
     };
     const onUp = () => {
       handle.releasePointerCapture?.(pointerId);
@@ -1172,18 +1228,32 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     handle.addEventListener("pointercancel", onUp);
   }, []);
 
+  // Track the width the conversation and the side panel share (the main
+  // column plus the open panel), so the applied width follows window resizes,
+  // session-list drags and sidebar collapse alike.
+  const sidePanelVisible = sideTaskPaneOpen && tab === "chat";
   useEffect(() => {
-    const clampToViewport = () => {
-      setSidePanelWidth((current) => {
-        if (current === null) return null;
-        const next = clampSidePanelWidth(current, window.innerWidth);
-        return next === current ? current : next;
-      });
+    const main = chatMainRef.current;
+    if (!main) return;
+    const measure = () => {
+      const slot = sideSlotRef.current;
+      const slotWidth = sidePanelVisible && slot && !slot.hidden ? slot.getBoundingClientRect().width : 0;
+      const shared = Math.round(main.getBoundingClientRect().width + slotWidth);
+      if (shared > 0) setSidePanelSharedWidth((current) => (current === shared ? current : shared));
     };
-    clampToViewport();
-    window.addEventListener("resize", clampToViewport);
-    return () => window.removeEventListener("resize", clampToViewport);
-  }, []);
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(main);
+    if (sideSlotRef.current) observer.observe(sideSlotRef.current);
+    return () => observer.disconnect();
+  }, [sidePanelVisible]);
+  const appliedSidePanelWidth = sidePanelWidth === null || sidePanelSharedWidth === null
+    ? sidePanelWidth
+    : clampSidePanelWidth(sidePanelWidth, sidePanelSharedWidth);
 
   useEffect(() => {
     if (sidePanelWidth === null) return;
@@ -1816,7 +1886,11 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
 
   // A running background process is worth showing even before the first brief
   // exists — that is exactly when an unnoticed dev server is easiest to lose.
+  // Context usage lives in the project summary rather than the window header.
+  const sessionContextTracked = !(currentSession?.remoteAgent || workflowSession);
+  const briefContextMax = sessionContextTracked && run.contextMax != null && run.contextMax > 0 ? run.contextMax : null;
   const projectBriefAvailable = projectBrief.brief !== null
+    || briefContextMax !== null
     || projectBrief.repository !== null
     || background.processes.length > 0
     || agentTasks.agents.length > 0
@@ -1838,7 +1912,6 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
   // run elsewhere or unattended.
   const computerUseAvailable = !(currentSession?.remoteAgent || workflowSession || workTaskSession);
   const sessionGitWorkspace = !currentSession?.remoteAgent && currentProject ? projectBrief.repository : undefined;
-  const sessionContextTracked = !(currentSession?.remoteAgent || workflowSession);
 
   // With the side panel open, the header's last group (project summary, panel
   // toggle) spans exactly the panel's width, so everything before it — this
@@ -1916,14 +1989,39 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     sessionGitWorkspace?.files?.length,
   ]);
 
+  // Only the primary window's standalone Chat rings when a turn ends; the
+  // Typeset rail and the companion window run the same listeners.
+  const turnDoneNoticeHost = !embedded && isPrimaryChatWindow();
+  const openSessionFromNotice = useCallback(async (id: string) => {
+    const target = allSessions.find((session) => session.id === id);
+    if (target && target.projectId !== currentProject?.id) {
+      try {
+        await switchProject(target.projectId);
+      } catch {
+        return;
+      }
+    }
+    setCurrentId(id);
+    setTab("chat");
+  }, [allSessions, currentProject?.id, setCurrentId, setTab, switchProject]);
+
   return (
     <div
       className={`chat-root chat-background-surface${projectBriefVisible ? " chat-project-brief-open" : ""}${sideTaskPaneOpen && tab === "chat" ? " side-task-open" : ""}`}
       style={{
         "--chat-sidebar-w": `${sessionCtl.chatSidebarWidth}px`,
-        ...(sidePanelWidth === null ? {} : { "--side-panel-w": `${sidePanelWidth}px` }),
+        ...(appliedSidePanelWidth === null ? {} : { "--side-panel-w": `${appliedSidePanelWidth}px` }),
       } as CSSProperties}
     >
+      {turnDoneNoticeHost && (
+        <ChatTurnDoneNotice
+          language={language}
+          sessions={allSessions}
+          currentId={currentId}
+          chatVisible={tab === "chat"}
+          onOpen={(id) => void openSessionFromNotice(id)}
+        />
+      )}
       {sessionCtl.sidebarOpen && (
         <button
           className="chat-sidebar-backdrop"
@@ -2053,17 +2151,12 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
               permission={sessionPermission}
               permissionBusy={run.permissionBusy}
               onPermissionChange={run.changePermission}
-              computerUse={computerUseAvailable
-                ? { enabled: computerUse.enabled, busy: computerUse.busy, onChange: (enabled) => void computerUse.change(enabled) }
-                : null}
               gitWorkspace={sessionGitWorkspace}
               onOpenGit={addCodeReview}
               onRefreshGit={async () => { await projectBrief.refresh(); }}
               onInitializeGit={initializeGitWorkspace}
               onSwitchGitBranch={switchGitBranch}
               onCreateGitBranch={createGitBranch}
-              contextUsed={sessionContextTracked ? run.estimatedTokens : undefined}
-              contextMax={sessionContextTracked ? run.contextMax : null}
             />
           )}
           <div className="chat-head-actions" data-tauri-drag-region style={{ display: "flex", alignItems: "center", gap: "6px" }}>
@@ -2172,6 +2265,10 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
         ) : tab === "tasks" ? (
           <Suspense fallback={<div className="tasks-empty"><span className="app-loading-spinner" /></div>}>
             <Tasks onOpenSession={openWorkTaskSession} />
+          </Suspense>
+        ) : tab === "team" ? (
+          <Suspense fallback={<div className="tasks-empty"><span className="app-loading-spinner" /></div>}>
+            <TeamPage language={language} onOpenSession={openTeamSession} />
           </Suspense>
         ) : (
           <>
@@ -2286,6 +2383,9 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
             ? null
             : {
                 enabled: computerUse.enabled,
+                // The Plugins page decides whether Chat offers the mode; a chat
+                // already in it keeps the switch so it can always leave.
+                showToggle: computerUseAllowed || computerUse.enabled,
                 busy: computerUse.busy,
                 controlling: computerUse.controlling,
                 controlSinceMs: computerUse.controlSinceMs,
@@ -2477,6 +2577,8 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
             reviewSaving={projectBrief.reviewSaving}
             reviewError={projectBrief.reviewError}
             onReviewEnabledChange={(enabled) => void projectBrief.setReviewEnabled(enabled)}
+            contextUsed={briefContextMax !== null ? run.estimatedTokens : undefined}
+            contextMax={briefContextMax}
             agentTasks={<AgentTaskCards agents={agentTasks.agents} error={agentTasks.error} language={language} onOpenList={openAgentList} />}
             glances={pluginProjectPath && briefGlances.panels.length > 0
               ? <ChatBriefGlances panels={briefGlances.panels} all={briefGlances.all} projectPath={pluginProjectPath} language={language} onPrompt={runPanelPrompt} onOpenFile={openPanelFile} />

@@ -12,7 +12,7 @@ import { tr } from "../language";
 import ChatPluginPanel from "./ChatPluginPanel";
 import PluginEditButton from "./PluginEditButton";
 import PluginPageFrame, { type PluginPageReport } from "./PluginPageFrame";
-import PluginWebFrame, { PluginWebControls, useWebPanelReload } from "./PluginWebFrame";
+import PluginWebFrame, { PluginWebControls, useWebPanel } from "./PluginWebFrame";
 import PluginPanelIcon from "./PluginPanelIcon";
 import { SvgIcon } from "../SvgIcon";
 import { uiText, type PluginPageAction } from "./useChatPluginPanels";
@@ -74,7 +74,7 @@ export default function PluginPage({ panel, store, projectPath, language, onActi
   preview?: PluginPagePreview;
 }) {
   const title = uiText(panel.title, language);
-  const web = useWebPanelReload();
+  const web = useWebPanel(panel, projectPath);
   const edit = <PluginEditButton panel={panel} language={language} onPrompt={(text) => onAction({ type: "prompt", text, send: false })} />;
   if (sharesPageWithWeb(panel)) return <SplitPage key={`${panel.pluginName}:${panel.id}`} panel={panel} store={store} projectPath={projectPath} language={language} onAction={onAction} preview={preview} />;
   // The host's header stays above a page that draws itself, so the user can
@@ -85,10 +85,10 @@ export default function PluginPage({ panel, store, projectPath, language, onActi
       <span className="plugin-page-icon" aria-hidden="true"><PluginPanelIcon panel={panel} size={16} /></span>
       <h1>{title}</h1>
       <span className="plugin-page-source" title={panel.pluginName}>{tr(language, "插件网页", "Plugin web page", "Página web del plugin")} · {panel.pluginName}</span>
-      <PluginWebControls url={panel.web} language={language} onReload={web.reload} />
+      <PluginWebControls url={panel.web} language={language} onReload={web.reload} web={web} />
       {edit}
     </header>
-    <PluginWebFrame panel={panel} language={language} reloadKey={web.reloadKey} />
+    <PluginWebFrame panel={panel} language={language} web={web} />
   </div>;
   if (panel.page) return <div className="plugin-page plugin-page-own" aria-label={title}>
     <header className="plugin-page-head">
@@ -130,7 +130,7 @@ function SplitPage({ panel, store, projectPath, language, onAction, preview }: {
   preview?: PluginPagePreview;
 }) {
   const title = uiText(panel.title, language);
-  const web = useWebPanelReload();
+  const web = useWebPanel(panel, projectPath);
   const layout = panel.webLayout === "right" ? "right" : "below";
   const key = splitKey(panel);
   // The divider the user chose; until then, above a site, the page's own height.
@@ -228,7 +228,7 @@ function SplitPage({ panel, store, projectPath, language, onAction, preview }: {
       <span className="plugin-page-icon" aria-hidden="true"><PluginPanelIcon panel={panel} size={16} /></span>
       <h1>{title}</h1>
       <span className="plugin-page-source" title={panel.pluginName}>{tr(language, "插件页面", "Plugin page", "Página del plugin")} · {panel.pluginName}</span>
-      {panel.web && <PluginWebControls url={panel.web} language={language} onReload={web.reload} />}
+      {panel.web && <PluginWebControls url={panel.web} language={language} onReload={web.reload} web={web} />}
       <button type="button" className="plugin-web-button" onClick={toggleCollapsed} aria-pressed={collapsed}
         title={collapsed ? tr(language, "显示插件区域", "Show the plugin's area", "Mostrar el área del plugin") : tr(language, "收起插件区域，只看网页", "Fold the plugin's area to see only the site", "Plegar el área del plugin y ver solo la web")}>
         <SvgIcon name={collapsed ? "chevronDown" : "chevronUp"} size={13} />
@@ -257,7 +257,7 @@ function SplitPage({ panel, store, projectPath, language, onAction, preview }: {
         onDoubleClick={resetSplit}
       />
       <section className="plugin-page-split-web" aria-label={panel.web}>
-        <PluginWebFrame panel={panel} language={language} reloadKey={web.reloadKey} />
+        <PluginWebFrame panel={panel} language={language} web={web} />
       </section>
     </div>
   </div>;

@@ -24,7 +24,7 @@ fn binding(projects: &ProjectState) -> Result<(String, PathBuf), String> {
 /// A new task id. Time-ordered so the default board order is creation order,
 /// with a random suffix so two cards created in the same millisecond do not
 /// collide on a filesystem path.
-fn new_task_id(now: u64) -> String {
+pub(crate) fn new_task_id(now: u64) -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);

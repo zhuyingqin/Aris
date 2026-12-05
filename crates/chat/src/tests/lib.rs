@@ -236,6 +236,36 @@ fn scheduling_requests_route_the_schedule_tools() {
     }
 }
 
+/// The research team's tools come as one block when the user talks about the
+/// team, and never form a group while the official plugin is off.
+#[test]
+fn team_requests_route_the_team_tools_only_when_the_plugin_is_on() {
+    const TEAM: [&str; 6] = [
+        "team_status",
+        "team_assign",
+        "team_report",
+        "team_check",
+        "team_acknowledge",
+        "team_remember",
+    ];
+    let mut specs = desktop_like_catalog();
+    specs.extend(TEAM.into_iter().map(routing_spec));
+    for request in [
+        "把基线复现派给工程师",
+        "看看研究团队现在的进度",
+        "assign the ablation to the engineer role",
+        "check what the research team reported",
+    ] {
+        let plan = route_chat_tools(request, &specs, ToolRoutingMode::Active);
+        for name in TEAM {
+            assert!(plan.active_names.contains(name), "{request}: {plan:?}");
+        }
+        assert!(plan.active_names.len() <= MAX_ROUTED_TOOLS);
+    }
+    let off = route_chat_tools("把基线复现派给工程师", &desktop_like_catalog(), ToolRoutingMode::Active);
+    assert!(!off.active_names.iter().any(|name| name.starts_with("team_")));
+}
+
 #[test]
 fn plugin_panel_requests_pin_the_panel_tool_but_panel_data_does_not() {
     let mut specs = desktop_like_catalog();

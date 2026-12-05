@@ -7,6 +7,7 @@ import { hasNativeBackend } from "../api/transport";
 import { tr } from "../language";
 import type { Language } from "../store";
 import { SvgIcon } from "../SvgIcon";
+import { officialPluginName } from "../extensions/officialPlugins";
 import "./PluginEventsBar.css";
 
 /** The project's pending plugin updates, kept current. */
@@ -93,7 +94,9 @@ export default function PluginEventsBar({ events, language, busy, onDismiss, onS
           return (
             <li key={event.id}>
               <div className="chat-plugin-events-row">
-                <span className="chat-plugin-events-source">{event.plugin.replace(/^@[^/]+\//, "")}</span>
+                <span className="chat-plugin-events-source">
+                  {event.source === "official" ? officialPluginName(event.plugin, language) : event.plugin.replace(/^@[^/]+\//, "")}
+                </span>
                 <span className="chat-plugin-events-text">{event.title ? <b>{event.title}：</b> : null}{event.text}</span>
                 {hasData && (
                   <button

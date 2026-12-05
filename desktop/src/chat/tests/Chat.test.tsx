@@ -488,7 +488,8 @@ describe("Chat export action", () => {
   });
 
   it("clamps a remembered side-panel width so the main task remains visible", () => {
-    expect(clampSidePanelWidth(1_400, 1_150)).toBe(730);
+    expect(clampSidePanelWidth(1_400, 1_150)).toBe(670);
+    expect(clampSidePanelWidth(500, 1_150)).toBe(500);
     expect(clampSidePanelWidth(200, 1_150)).toBe(320);
     expect(clampSidePanelWidth(900, 600)).toBe(320);
   });

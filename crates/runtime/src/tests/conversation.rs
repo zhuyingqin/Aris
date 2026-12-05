@@ -6521,3 +6521,89 @@ fn parallel_map_reduce_summarization_preserves_chunk_order_and_caps_oversized_to
         "merged partial summaries must preserve original chunk order: {merged}"
     );
 }
+
+#[test]
+fn file_change_echoes_are_shortened_in_requests_but_kept_in_the_session() {
+    struct EditThenAnswer {
+        requests: std::rc::Rc<std::cell::RefCell<Vec<ApiRequest>>>,
+    }
+    impl ApiClient for EditThenAnswer {
+        fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            let mut requests = self.requests.borrow_mut();
+            requests.push(request);
+            Ok(if requests.len() == 1 {
+                vec![
+                    AssistantEvent::ToolUse {
+                        id: "edit-1".to_string(),
+                        name: "multi_edit".to_string(),
+                        input: "{}".to_string(),
+                    },
+                    AssistantEvent::MessageStop,
+                ]
+            } else {
+                vec![
+                    AssistantEvent::TextDelta("done".to_string()),
+                    AssistantEvent::MessageStop,
+                ]
+            })
+        }
+    }
+
+    let diff: String = (0..300)
+        .map(|index| format!("-old {index} padding padding\n+new {index} padding padding\n"))
+        .collect();
+    let tool_output = serde_json::to_string_pretty(&serde_json::json!({
+        "editsApplied": 1,
+        "changes": {
+            "src/app.ts": {
+                "type": "update",
+                "unified_diff": format!("--- a/src/app.ts\n+++ b/src/app.ts\n{diff}"),
+                "changeId": "chg_1",
+                "revision": "rev-1"
+            }
+        },
+        "changeId": "chg_1"
+    }))
+    .unwrap();
+    let stored_output = tool_output.clone();
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut runtime = ConversationRuntime::new(
+        Session::new(),
+        EditThenAnswer {
+            requests: requests.clone(),
+        },
+        StaticToolExecutor::new().register("multi_edit", move |_| Ok(tool_output.clone())),
+        PermissionPolicy::new(PermissionMode::Allow),
+        vec!["system".to_string()],
+    );
+    runtime
+        .run_turn("edit the app", None)
+        .expect("turn completes");
+
+    let session_output = runtime
+        .session()
+        .messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .find_map(|block| match block {
+            ContentBlock::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .expect("tool result stored");
+    assert_eq!(session_output, stored_output, "the session keeps the full echo for the UI");
+
+    let requests = requests.borrow();
+    let sent_output = requests[1]
+        .messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .find_map(|block| match block {
+            ContentBlock::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .expect("tool result sent");
+    assert!(!sent_output.contains("unified_diff"));
+    assert!(sent_output.contains("\"lines\": \"+300/-300\""));
+    assert!(sent_output.contains("rev-1"));
+    assert!(sent_output.len() < stored_output.len() / 5);
+}

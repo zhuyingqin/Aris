@@ -112,6 +112,12 @@ pub struct UiPanel {
     /// page or widgets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_layout: Option<UiWebLayout>,
+    /// The local service behind `web`: the host checks whether the address
+    /// answers and, while it does not, offers to start it with a tool of the
+    /// package (and to stop it while it runs). A panel that only wraps a
+    /// local tool's site needs no page of its own for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<UiWebService>,
     /// Another panel of the same package whose data this panel's page reads
     /// and writes, instead of keeping its own: a glance in the summary and
     /// the full page it summarizes then show one store.
@@ -179,6 +185,38 @@ pub enum UiWebLayout {
 }
 
 pub const UI_WEB_LAYOUTS: &[&str] = &["below", "right"];
+
+/// The local service a web panel shows (`"service"` on a panel with `web`).
+/// The host draws its state and the start / stop control; the calls come from
+/// this reviewed declaration, never from the view.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiWebService {
+    /// Starts the service. Run when the user clicks Start while the address
+    /// does not answer.
+    pub start: UiToolCall,
+    /// Stops the service; without it the host offers no Stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<UiToolCall>,
+}
+
+impl UiWebService {
+    fn calls(&self) -> impl Iterator<Item = &UiToolCall> {
+        std::iter::once(&self.start).chain(self.stop.as_ref())
+    }
+
+    fn uses(&self, tool: &str) -> bool {
+        self.calls().any(|call| call.tool == tool)
+    }
+}
+
+/// Which declared service call a view asks the host to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiServiceAction {
+    Start,
+    Stop,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -853,6 +891,13 @@ fn loopback_host(host: &url::Host<&str>) -> bool {
 /// A web panel's address: https anywhere, plain http only on this machine
 /// (where nothing crosses a network to tamper with it), never the app's own
 /// origins and never credentials in the URL.
+/// An address on this computer, which the host can probe.
+fn local_web_address(address: &str) -> bool {
+    url::Url::parse(address)
+        .ok()
+        .is_some_and(|url| url.host().is_some_and(|host| loopback_host(&host)))
+}
+
 pub(super) fn check_web_address(address: &str) -> Result<(), String> {
     if address.chars().count() > MAX_UI_WEB_ADDRESS_CHARS {
         return Err(format!("A web panel address can be at most {MAX_UI_WEB_ADDRESS_CHARS} characters"));
@@ -1159,8 +1204,13 @@ pub(super) fn inspect_ui(
                 Some(format!("A web panel needs schemaVersion {UI_SCHEMA_PAGE}"))
             } else if brief {
                 Some(format!("A web panel cannot sit in {UI_SLOT_BRIEF}; use chat.sidebar or {UI_SLOT_NAV_PAGE}"))
-            } else if !page && (panel.page.is_some() || panel.data_panel.is_some() || panel.propose_tasks || !panel.tools.is_empty()) {
-                Some(format!("In chat.sidebar a web panel shows only the web page: it takes no page, dataPanel, proposeTasks or tools (a {UI_SLOT_NAV_PAGE} panel can show a page beside it)"))
+            } else if !page
+                && (panel.page.is_some()
+                    || panel.data_panel.is_some()
+                    || panel.propose_tasks
+                    || panel.tools.iter().any(|tool| !panel.service.as_ref().is_some_and(|service| service.uses(&tool.name))))
+            {
+                Some(format!("In chat.sidebar a web panel shows only the web page: it takes no page, dataPanel or proposeTasks, and only the tools its service runs (a {UI_SLOT_NAV_PAGE} panel can show a page beside it)"))
             } else if !page && !panel.widgets.is_empty() {
                 Some(format!("In chat.sidebar a web panel keeps no data: remove its widgets (a {UI_SLOT_NAV_PAGE} panel can show widgets beside it)"))
             } else {
@@ -1168,6 +1218,30 @@ pub(super) fn inspect_ui(
             };
             if let Some(error) = error {
                 problem(format!("{at}/web"), error);
+            }
+        }
+        if let Some(service) = &panel.service {
+            let error = match &panel.web {
+                None => Some("service describes the local service behind web; this panel has no web address".to_string()),
+                Some(address) if !local_web_address(address) => Some(
+                    "service needs a web address on this computer (localhost, 127.0.0.1 or [::1]): the host checks whether it answers".to_string(),
+                ),
+                Some(_) => {
+                    let scope = ClickScope {
+                        pages,
+                        tools: &panel.tools,
+                        widgets: &panel.widgets,
+                    };
+                    let calls: Vec<UiToolCall> = service.calls().cloned().collect();
+                    if calls.iter().any(|call| call.into.is_some()) {
+                        Some("A service call shows its result in the host's own status; it takes no into".to_string())
+                    } else {
+                        check_tool_calls(&calls, &[], &scope).err()
+                    }
+                }
+            };
+            if let Some(error) = error {
+                problem(format!("{at}/service"), error);
             }
         }
         let shares_page = page && panel.web.is_some() && (panel.page.is_some() || !panel.widgets.is_empty());
@@ -2198,6 +2272,28 @@ impl PluginStore {
         Ok(UiToolRun {
             servers: self.package_mcp_servers(name)?,
             calls: checked,
+            package_digest: self.installed_digest(name)?,
+        })
+    }
+
+    /// The call behind a web panel's Start or Stop: read from the reviewed
+    /// `service` declaration, so a view only says which of the two the user
+    /// clicked.
+    pub fn ui_tool_run_for_service(
+        &self,
+        name: &str,
+        panel_id: &str,
+        action: UiServiceAction,
+    ) -> Result<UiToolRun, String> {
+        let panel = self.ui_panel(name, panel_id)?;
+        let service = panel.service.as_ref().ok_or("This panel declares no service")?;
+        let call = match action {
+            UiServiceAction::Start => service.start.clone(),
+            UiServiceAction::Stop => service.stop.clone().ok_or("This panel's service declares no stop")?,
+        };
+        Ok(UiToolRun {
+            servers: self.package_mcp_servers(name)?,
+            calls: vec![call],
             package_digest: self.installed_digest(name)?,
         })
     }

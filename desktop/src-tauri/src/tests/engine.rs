@@ -3663,6 +3663,37 @@ fn switching_mail_off_drops_exactly_the_mail_tools_in_place() {
     assert_eq!(off, expected);
 }
 
+/// The research team is the last official block: off, the turn offers the
+/// registry without it; on, its six tools sit right after mail's, so the
+/// prefix before them is unchanged.
+#[test]
+fn switching_the_team_on_adds_its_tools_as_one_block_after_mail() {
+    let _lock = crate::test_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let all = spec_names(&all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS));
+    let off = spec_names(&tool_specs_for(
+        DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS,
+        &frozen_set_with_disabled(&["team"]),
+    ));
+    let team = all
+        .iter()
+        .copied()
+        .filter(|name| crate::team::is_team_tool(name))
+        .collect::<Vec<_>>();
+    assert_eq!(team, ["team_status", "team_assign", "team_report", "team_check", "team_acknowledge", "team_remember"]);
+    let expected = all
+        .iter()
+        .copied()
+        .filter(|name| !crate::team::is_team_tool(name))
+        .collect::<Vec<_>>();
+    assert_eq!(off, expected);
+    let last_mail = all.iter().rposition(|name| crate::mail::is_mail_tool(name)).unwrap();
+    let first_team = all.iter().position(|name| crate::team::is_team_tool(name)).unwrap();
+    assert_eq!(first_team, last_mail + 1, "the team block follows mail directly");
+    assert!(!crate::official_plugins::tool_allowed("team_assign", |id| id != "team"));
+}
+
 #[test]
 fn a_mail_tool_that_searches_papers_also_needs_literature() {
     let names = spec_names(&all_tool_specs_with(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS, |id| {

@@ -66,7 +66,7 @@ describe("the upgrade card", () => {
   };
 
   it("runs the draft's page on the real data and keeps every change in memory", async () => {
-    vi.mocked(api.pluginsDraftPage).mockResolvedValue({
+    vi.mocked(api.pluginsDraftPage).mockResolvedValue({ name: card.name,
       page: { html: "<h1>new look</h1>", path: "todo/index.html", assets: {}, packageDigest: card.digest },
       panel: { id: "tasks", slot: "nav.page", title: "Tasks", order: 0, scope: "project", page: "./todo/index.html", widgets: [{ id: "tasks", type: "json", title: "Tasks" }] },
     });
@@ -90,7 +90,7 @@ describe("the upgrade card", () => {
   });
 
   it("starts empty when the installed version has no such panel yet", async () => {
-    vi.mocked(api.pluginsDraftPage).mockResolvedValue({
+    vi.mocked(api.pluginsDraftPage).mockResolvedValue({ name: card.name,
       page: { html: "<p>new</p>", path: "p.html", assets: {}, packageDigest: card.digest },
       panel: { id: "tasks", slot: "nav.page", title: "Tasks", order: 0, page: "./p.html", widgets: [{ id: "tasks", type: "json", title: "T" }] },
     });

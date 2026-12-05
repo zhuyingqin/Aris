@@ -306,6 +306,8 @@ interface Props {
   /** Computer-use toggle and banner; omitted where the mode does not apply. */
   computerUse?: {
     enabled: boolean;
+    /** Show the composer switch; banner and access card show regardless. */
+    showToggle?: boolean;
     busy: boolean;
     controlling: boolean;
     controlSinceMs: number | null;
@@ -987,15 +989,6 @@ function ChatComposer({
                 {permission.label}
               </span>
             )}
-            {!sessionControlsInHeader && computerUse && (
-              <ComputerUsePill
-                language={language}
-                enabled={computerUse.enabled}
-                // Fixed for a running turn: the backend refuses the switch then.
-                disabled={computerUse.busy || busy}
-                onChange={computerUse.onChange}
-              />
-            )}
             <button
               type="button"
               className="chat-upload-btn"
@@ -1008,6 +1001,16 @@ function ChatComposer({
             >
               <SvgIcon name="plus" size={16} />
             </button>
+            {computerUse && computerUse.showToggle !== false && (
+              <ComputerUsePill
+                language={language}
+                compact={!computerUse.enabled}
+                enabled={computerUse.enabled}
+                // Fixed for a running turn: the backend refuses the switch then.
+                disabled={computerUse.busy || busy}
+                onChange={computerUse.onChange}
+              />
+            )}
             {!sessionControlsInHeader && gitWorkspace !== undefined && (
               <GitMenu
                 repository={gitWorkspace}

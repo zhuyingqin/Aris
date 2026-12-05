@@ -374,7 +374,7 @@ describe("Session controls in the window header", () => {
     hasConflicts: false,
   };
 
-  it("leaves permission, computer use, Git and context out of the composer toolbar", () => {
+  it("leaves permission, Git and context out of the composer toolbar but keeps computer use there", () => {
     render(<ChatComposer
       input="" commands={[]} skills={[]} attachments={[]} busy={false} ready editing={false}
       sessionControlsInHeader
@@ -385,7 +385,10 @@ describe("Session controls in the window header", () => {
       onStop={() => undefined} onCancelEdit={() => undefined} onHeightChange={() => undefined}
     />);
     expect(screen.queryByRole("button", { name: /Auto-approve/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Computer use/ })).toBeNull();
+    // Computer use moved out of the header: an icon-only switch beside attach.
+    const computerUse = screen.getByRole("button", { name: "Computer use" });
+    expect(computerUse.classList.contains("is-compact")).toBe(true);
+    expect(computerUse.textContent).toBe("");
     expect(screen.queryByLabelText("Git workspace")).toBeNull();
     expect(document.querySelector(".ctx-ring")).toBeNull();
     expect(screen.getByRole("button", { name: "Attach files" })).toBeTruthy();

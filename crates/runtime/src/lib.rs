@@ -59,11 +59,13 @@ pub mod sandbox;
 mod session;
 mod session_index;
 pub mod skill_registry;
+pub mod team;
 mod task_plan;
 mod tool_outcome;
 mod tool_recovery;
 pub mod ui_lang;
 mod tool_output_artifact;
+mod tool_result_projection;
 mod usage;
 
 pub use atomic_file::{

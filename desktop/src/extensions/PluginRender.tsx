@@ -4,7 +4,10 @@
 //
 // The page is drawn exactly as the user will see it (the host's header, the
 // split beside a site, the sidebar width) from the draft, with the project's
-// real data, in memory: nothing is saved and no tool, prompt or task runs.
+// real data, in memory: nothing is saved and no prompt or task runs. A tool
+// the page runs by itself (`auto`) runs from the installed, approved version
+// when that version declares it the same way, so a status the page fetches on
+// load is in the picture; a click's tools never run.
 // What the page ran into (console errors, refused calls) is left on
 // `window.__SOMNIQ_PLUGIN_RENDER__` for the backend to read with the picture.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -57,7 +60,8 @@ export default function PluginRender() {
     };
     const limit = setTimeout(() => finish(), LOAD_LIMIT_MS);
     pluginsDraftPage(projectPath, source, digest, panelId).then((draftPage) => {
-      const active = (panel: typeof draftPage.panel): ActiveUiPanel => ({ ...panel, pluginName: "draft", packageDigest: digest });
+      // The package's own name: its stored data and approved tools are the real ones.
+      const active = (panel: typeof draftPage.panel): ActiveUiPanel => ({ ...panel, pluginName: draftPage.name, packageDigest: digest });
       setFound({ panel: active(draftPage.panel), store: draftPage.store ? active(draftPage.store) : undefined });
     }, (failure) => finish(String(failure)));
     return () => clearTimeout(limit);

@@ -6,7 +6,7 @@ import { onWorkTaskChanged, openExternalUrl, workTaskList } from "../api/tauri";
 import PluginPage from "./PluginPage";
 
 vi.mock("../api/plugins", async (original) => ({
-  ...(await original<typeof import("../api/plugins")>()), pluginsUiPage: vi.fn(), pluginsUiStateGet: vi.fn(), pluginsUiStateUpdate: vi.fn(), pluginsWebProbe: vi.fn(),
+  ...(await original<typeof import("../api/plugins")>()), pluginsUiPage: vi.fn(), pluginsUiStateGet: vi.fn(), pluginsUiStateUpdate: vi.fn(), pluginsWebProbe: vi.fn(), pluginsUiRunTool: vi.fn(),
 }));
 vi.mock("../api/tauri", () => ({ openExternalUrl: vi.fn().mockResolvedValue(undefined), workTaskList: vi.fn().mockResolvedValue([]), onWorkTaskChanged: vi.fn().mockResolvedValue(() => undefined) }));
 vi.mock("../api/transport", async (original) => ({ ...(await original<typeof import("../api/transport")>()), hasNativeBackend: () => true }));
@@ -81,6 +81,42 @@ describe("PluginPage", () => {
     expect(other.querySelector("iframe")?.getAttribute("src")).toBe("https://example.org/");
     expect(api.pluginsWebProbe).not.toHaveBeenCalled();
   });
+  it("starts a declared service from the host's own view and shows only the site once it answers", async () => {
+    vi.mocked(api.pluginsWebProbe).mockResolvedValue(false);
+    vi.mocked(api.pluginsUiRunTool).mockResolvedValue({ results: [{ tool: "farm_start", text: "started", isError: false }], cancelled: false });
+    const web: api.ActiveUiPanel = {
+      pluginName: "@local/farm", packageDigest: "d2", id: "web", slot: "nav.page", order: 0, scope: "project", title: "Farm Web",
+      web: "http://127.0.0.1:3007/", tools: [{ name: "farm_start" }, { name: "farm_stop" }],
+      service: { start: { tool: "farm_start", arguments: { port: 3007 } }, stop: { tool: "farm_stop" } }, widgets: [],
+    };
+    const { container } = render(<PluginPage panel={web} projectPath="F:/project" language="en" onAction={vi.fn()} />);
+    expect(await screen.findByText("Farm Web is not running")).toBeTruthy();
+    expect(screen.getByText("Not running")).toBeTruthy();
+    // The view only says Start; the backend reads the call from the declaration.
+    vi.mocked(api.pluginsWebProbe).mockResolvedValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(api.pluginsUiRunTool).toHaveBeenCalledWith("F:/project", "@local/farm", "web", "", expect.stringMatching(/^service-/), { from: "service", action: "start" }));
+    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toBe("http://127.0.0.1:3007/"));
+    expect(screen.getByText("Running")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Stop/ }));
+    await waitFor(() => expect(api.pluginsUiRunTool).toHaveBeenLastCalledWith("F:/project", "@local/farm", "web", "", expect.any(String), { from: "service", action: "stop" }));
+  });
+
+  it("shows why a service did not start, with the tool's output folded away", async () => {
+    vi.mocked(api.pluginsWebProbe).mockResolvedValue(false);
+    vi.mocked(api.pluginsUiRunTool).mockResolvedValue({ results: [{ tool: "farm_start", text: "port 3007 is in use", isError: true }], cancelled: false });
+    const web: api.ActiveUiPanel = {
+      pluginName: "@local/farm", packageDigest: "d2", id: "web", slot: "nav.page", order: 0, scope: "project", title: "Farm Web",
+      web: "http://127.0.0.1:3007/", tools: [{ name: "farm_start" }], service: { start: { tool: "farm_start" } }, widgets: [],
+    };
+    render(<PluginPage panel={web} projectPath="F:/project" language="en" onAction={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Start" }));
+    expect(await screen.findByText("Show the tool's output")).toBeTruthy();
+    expect(screen.getByText("port 3007 is in use")).toBeTruthy();
+    // Without a declared stop there is no Stop.
+    expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
+  });
+
   it("shows a console page and the site it controls on one page, as two frames the user can resize", async () => {
     vi.mocked(api.pluginsUiPage).mockResolvedValue({ html: "<h1>Console</h1>", path: "control.html", assets: {}, packageDigest: "d3" });
     vi.mocked(workTaskList).mockResolvedValue([]);

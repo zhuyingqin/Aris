@@ -2589,6 +2589,7 @@ fn is_desktop_tool(tool_name: &str) -> bool {
     crate::computer_tools::is_computer_tool(tool_name)
         || crate::scheduled::is_schedule_tool(tool_name)
         || bulk_jobs::is_job_tool(tool_name)
+        || crate::team::is_team_tool(tool_name)
         || matches!(
         tool_name,
         ASK_USER_QUESTION_TOOL
@@ -2692,6 +2693,20 @@ where
             self.run_schedule_tool(tool_use_id, tool_name, input)
         } else if bulk_jobs::is_job_tool(tool_name) {
             self.run_job_tool(tool_use_id, tool_name, input)
+        } else if crate::team::is_team_tool(tool_name) {
+            let project_path = crate::state::plugin_project_root(&self.workspace, &self.project_id);
+            crate::team::run_team_tool(
+                &crate::team::TeamToolCall {
+                    app: &self.app,
+                    project_id: &self.project_id,
+                    project_path: &project_path,
+                    session_id: &self.session_id,
+                    in_work_task: self.work_task.is_some(),
+                },
+                tool_name,
+                input,
+            )
+            .map_err(ToolError::new)
         } else if tool_name == COMPUTE_NODES_TOOL {
             crate::compute::tool_nodes(&self.app)
                 .and_then(|value| {
@@ -3410,6 +3425,14 @@ fn all_tool_specs_with(
         .collect::<Vec<_>>();
     specs.extend(
         crate::mail::mail_tool_specs()
+            .into_iter()
+            .filter(|spec| !is_blocked_tool(spec.name, extra_blocked_tools))
+            .filter(|spec| crate::official_plugins::tool_allowed(spec.name, &enabled)),
+    );
+    // The research team, last of the official plugins: off by default, so a
+    // turn without it offers exactly the registry it offered before.
+    specs.extend(
+        crate::team::team_tool_specs()
             .into_iter()
             .filter(|spec| !is_blocked_tool(spec.name, extra_blocked_tools))
             .filter(|spec| crate::official_plugins::tool_allowed(spec.name, &enabled)),

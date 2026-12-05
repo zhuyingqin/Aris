@@ -184,16 +184,21 @@ export function ComputerUsePill({
   enabled,
   disabled,
   onChange,
+  compact = false,
 }: {
   language: Language;
   enabled: boolean;
   disabled: boolean;
   onChange: (enabled: boolean) => void;
+  /** Icon only: the composer shows the label only while the mode is on. */
+  compact?: boolean;
 }) {
+  const label = tr(language, "电脑操作", "Computer use", "Uso del ordenador");
   return (
     <button
       type="button"
-      className={`chat-pill chat-computer-use-pill${enabled ? " is-on" : ""}`}
+      className={`chat-pill chat-computer-use-pill${enabled ? " is-on" : ""}${compact ? " is-compact" : ""}`}
+      aria-label={label}
       aria-pressed={enabled}
       disabled={disabled}
       onClick={() => onChange(!enabled)}
@@ -202,7 +207,7 @@ export function ComputerUsePill({
         : tr(language, "开启电脑操作模式：本对话只能读文件、提问，并在你同意后只读查看你指定的一个窗口；Shell、代码执行、MCP、插件和项目 hooks 全部停用", "Turn computer-use mode on: this chat can only read files, ask you, and with your consent view one window you pick (read-only); shell, code execution, MCP, plugins and project hooks are disabled", "Activar el modo de uso del ordenador: este chat solo puede leer archivos, preguntarte y, con tu permiso, ver una ventana que elijas (solo lectura); se desactivan shell, ejecución de código, MCP, complementos y hooks del proyecto")}
     >
       <SvgIcon name="desktop" size={13} />
-      <span>{tr(language, "电脑操作", "Computer use", "Uso del ordenador")}</span>
+      {!compact && <span>{label}</span>}
     </button>
   );
 }

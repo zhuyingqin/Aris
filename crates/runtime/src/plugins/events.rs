@@ -39,6 +39,8 @@ pub enum PluginEventSource {
     Page,
     /// One of the package's MCP servers (its outbox).
     Server,
+    /// An official plugin's host code (`plugin` is its id, e.g. `team`).
+    Official,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -285,15 +287,50 @@ impl PluginStore {
         })
     }
 
+    /// An official plugin's host code posts an update (the research team's
+    /// receipts). Refused while that plugin is off for this project.
+    pub fn post_official_event(
+        &self,
+        id: &str,
+        title: Option<String>,
+        text: &str,
+        data: Option<serde_json::Value>,
+    ) -> Result<PluginEvent, String> {
+        if !self.builtin_enabled(id) {
+            return Err(format!("The official `{id}` plugin is off for this project"));
+        }
+        let (title, text, data) = checked(title, text, data)?;
+        self.mutate(|| {
+            let mut pending = self.read_pending();
+            let event = PluginEvent {
+                id: event_id(),
+                at: now_ms(),
+                plugin: id.to_string(),
+                panel: None,
+                source: PluginEventSource::Official,
+                title,
+                text,
+                data,
+            };
+            Self::push_pending(&mut pending, event.clone());
+            self.write_pending(&pending)?;
+            Ok(event)
+        })
+    }
+
     /// The updates waiting for a turn, oldest first, after collecting what the
-    /// servers wrote. Updates of packages that no longer run are dropped.
+    /// servers wrote. Updates of packages that no longer run, and of official
+    /// plugins switched off since, are dropped.
     pub fn pending_plugin_events(&self) -> Result<Vec<PluginEvent>, String> {
         self.mutate(|| {
             let mut pending = self.read_pending();
             let before = pending.len();
             let mut changed = self.drain_outboxes(&mut pending)?;
             let live = self.event_packages()?;
-            pending.retain(|event| live.contains(&event.plugin));
+            pending.retain(|event| match event.source {
+                PluginEventSource::Official => self.builtin_enabled(&event.plugin),
+                PluginEventSource::Page | PluginEventSource::Server => live.contains(&event.plugin),
+            });
             changed |= pending.len() != before;
             if changed {
                 self.write_pending(&pending)?;
@@ -348,6 +385,7 @@ pub fn render_plugin_events(events: &[PluginEvent]) -> Option<String> {
             let from = inline_single_line(&match (&event.panel, event.source) {
                 (Some(panel), _) => format!("{} / {panel}", event.plugin),
                 (None, PluginEventSource::Server) => format!("{} (server)", event.plugin),
+                (None, PluginEventSource::Official) => format!("official {}", event.plugin),
                 (None, PluginEventSource::Page) => event.plugin.clone(),
             });
             let title = event

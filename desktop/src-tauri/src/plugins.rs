@@ -378,6 +378,9 @@ pub enum PanelToolRequest {
         #[serde(default)]
         gesture: bool,
     },
+    /// The user clicked Start or Stop on a web panel's service; the call is
+    /// the panel's declared one.
+    Service { action: runtime::plugins::UiServiceAction },
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -516,6 +519,14 @@ pub async fn plugins_ui_run_tool(
     let (asked_from, asked_by, asked_with_click) = match &request {
         PanelToolRequest::Widget { widget_id, .. } => ("widget", widget_id.clone(), true),
         PanelToolRequest::Page { gesture, .. } => ("page", panel_id.clone(), *gesture),
+        PanelToolRequest::Service { action } => (
+            "service",
+            match action {
+                runtime::plugins::UiServiceAction::Start => "start".to_string(),
+                runtime::plugins::UiServiceAction::Stop => "stop".to_string(),
+            },
+            true,
+        ),
     };
     // A page can run its tools without a click and never passes through the
     // chat runtime's policy, so while a computer-use turn is running it would
@@ -539,6 +550,7 @@ pub async fn plugins_ui_run_tool(
                 calls.into_iter().map(|call| (call.tool, call.arguments)).collect(),
                 gesture,
             ),
+            PanelToolRequest::Service { action } => store.ui_tool_run_for_service(&name, &panel_id, action),
         })
         .await?
     };

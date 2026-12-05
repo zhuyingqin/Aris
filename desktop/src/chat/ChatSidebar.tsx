@@ -907,7 +907,7 @@ export default function ChatSidebar({
         <div className="chat-sidebar-top-group">
           <ChatWorkspaceSwitcher
             language={language}
-            visible={tab === "chat" || tab === "scheduled" || tab === "tasks"}
+            visible={tab === "chat" || tab === "scheduled" || tab === "tasks" || tab === "team"}
             workspaceName={workspaceName}
             workspaceDescription={workspaceDescription}
             selectedNodeId={selectedWorkspaceNodeId}

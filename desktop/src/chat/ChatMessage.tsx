@@ -746,6 +746,58 @@ function ToolGroup({ blocks, imagePreviews, compact = false }: { blocks: Extract
   );
 }
 
+/**
+ * One line standing for a stretch of routine work — reasoning and tool calls
+ * with no answer text between them. A long agentic turn otherwise stacks a
+ * "Thought / Succeeded bash" card pair per step and buries the answer under
+ * dozens of rows. Expanding reveals the exact rows that used to render here.
+ */
+function ActivityFold({ disclosureKey, blocks, children }: { disclosureKey: string; blocks: ChatBlock[]; children: () => ReactNode }) {
+  const [open, setOpen] = useDisclosure(disclosureKey);
+  const language = useStore((state) => state.language);
+  const copy = CHAT_COPY[language];
+  const tools = blocks.filter((block): block is ChatToolBlock => block.kind === "tool" && block.name !== "TodoWrite");
+  const thoughts = blocks.filter((block) => block.kind === "thinking" && block.thinking.trim()).length;
+  const failed = tools.filter((block) => block.isError).length;
+  const running = tools.some((block) => block.output === undefined);
+  const counts = new Map<string, number>();
+  for (const tool of tools) counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  const shownTools = ranked.slice(0, 3).map(([name, count]) => (count > 1 ? `${name} ×${count}` : name));
+  if (ranked.length > 3) shownTools.push(`+${ranked.length - 3}`);
+  const steps = thoughts + tools.length;
+  // Own modifiers, not tool-running/tool-error: those style every status icon
+  // beneath them and would paint the successful rows inside the fold red.
+  const className = running ? "is-running" : failed ? "is-error" : "is-done";
+  const toggle = () => setOpen((value) => !value);
+  return (
+    <div className={`chat-tool chat-activity-fold ${className}`}>
+      <div
+        className="chat-tool-header"
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        onClick={toggle}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            toggle();
+          }
+        }}
+      >
+        <span className="tool-status-icon">{running ? <SvgIcon name="spinner" size={11} /> : failed ? <SvgIcon name="error" size={11} /> : <SvgIcon name="check" size={11} />}</span>
+        <span className="chat-activity-fold-steps">{copy.activitySteps(steps, running)}</span>
+        <span className="chat-activity-fold-detail">
+          {[thoughts ? copy.activityThoughts(thoughts) : "", ...shownTools].filter(Boolean).join(" · ")}
+        </span>
+        {failed > 0 && <span className="chat-activity-fold-failed">{copy.activityFailed(failed)}</span>}
+        <span className="tool-collapse-btn"><SvgIcon name={open ? "chevronDown" : "chevronRight"} size={11} /></span>
+      </div>
+      {open && <div className="chat-activity-fold-body">{children()}</div>}
+    </div>
+  );
+}
+
 function PermissionCall({
   block,
   onPermissionRespond,
@@ -1446,6 +1498,8 @@ function renderAssistantTextRun(
  * tool into a single {@link ToolGroup}. Other blocks render individually.
  */
 const INSPECTION_TOOLS = new Set(["read_file", "grep_search", "glob_search", "list_dir"]);
+/** Fewer steps than this read fine as plain rows; folding them only adds a click. */
+const ACTIVITY_FOLD_MIN_STEPS = 3;
 
 function renderBlocks(
   turn: ChatTurn,
@@ -1459,7 +1513,6 @@ function renderBlocks(
   const evidenceSources = blocks
     .filter((block): block is ChatToolBlock => block.kind === "tool")
     .flatMap(evidenceSourcesFromTool);
-  const out: ReactNode[] = [];
   let latestThinkingIndex = -1;
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     if (blocks[index].kind === "thinking") {
@@ -1467,11 +1520,93 @@ function renderBlocks(
       break;
     }
   }
+  // Text and reasoning that arrive interleaved render as one merged run, so
+  // they fold or stay as a unit: a run holding any answer text stays visible.
+  const unitEnd = (start: number): number => {
+    const kind = blocks[start].kind;
+    if (kind !== "text" && kind !== "thinking") return start + 1;
+    let end = start + 1;
+    while (end < blocks.length && (blocks[end].kind === "text" || blocks[end].kind === "thinking")) end += 1;
+    return end;
+  };
+  // What can hide inside an activity fold: reasoning and tool calls that need
+  // nothing from the reader. Anything the user must answer or look at
+  // (approvals, questions, permissions, images, sub-agents, answer text,
+  // notices, review state) stays on the transcript and ends the fold.
+  // Typeset keeps its own quieter inspection summary, which deliberately leaves
+  // failures and live calls on the transcript; the fold is the main Chat's.
+  const unitFoldable = (start: number, end: number): boolean => {
+    if (turn.role !== "assistant" || compactTools) return false;
+    const block = blocks[start];
+    if (block.kind === "text" || block.kind === "thinking") {
+      return blocks.slice(start, end).every((item) => item.kind !== "text" || !item.text.trim());
+    }
+    if (block.kind !== "tool") return false;
+    if (hasPluginApproval(block) || hasScheduleApproval(block) || hasJobApproval(block)) return false;
+    if (block.name === "AskUserQuestion" || isAgentSpawn(block)) return false;
+    // A call still running (e.g. one of several parallel calls) is live progress.
+    if (turn.streaming && block.output === undefined) return false;
+    const previews = imagePreviews.tools.get(block);
+    return !previews?.paths.length && !previews?.references.length;
+  };
+  const isStep = (block: ChatBlock): boolean =>
+    (block.kind === "thinking" && Boolean(block.thinking.trim()))
+    || (block.kind === "tool" && block.name !== "TodoWrite");
+  // Find the folds first, then render everything else in one pass per gap, so
+  // only a real fold splits a run (a same-tool group must not break just
+  // because one of its calls cannot fold).
+  const folds: Array<[number, number]> = [];
+  let i = 0;
+  while (i < blocks.length) {
+    let j = i;
+    const units: number[] = [];
+    while (j < blocks.length) {
+      const end = unitEnd(j);
+      if (!unitFoldable(j, end)) break;
+      units.push(j);
+      j = end;
+    }
+    if (j === i) {
+      i = unitEnd(i);
+      continue;
+    }
+    // While the turn is still working on this stretch, its newest unit stays
+    // on the transcript below the fold so live progress remains visible.
+    let foldEnd = j;
+    if (turn.streaming && j === blocks.length) {
+      foldEnd = i;
+      for (let u = units.length - 1; u >= 0; u -= 1) {
+        const end = u + 1 < units.length ? units[u + 1] : j;
+        if (blocks.slice(units[u], end).some(isStep)) {
+          foldEnd = units[u];
+          break;
+        }
+      }
+    }
+    if (blocks.slice(i, foldEnd).filter(isStep).length >= ACTIVITY_FOLD_MIN_STEPS) folds.push([i, foldEnd]);
+    i = j;
+  }
+  const out: ReactNode[] = [];
+  let cursor = 0;
+  for (const [start, end] of folds) {
+    out.push(...renderRange(cursor, start));
+    out.push(
+      <ActivityFold key={`activity-${start}`} disclosureKey={`activity:${turn.id}:${start}`} blocks={blocks.slice(start, end)}>
+        {() => renderRange(start, end)}
+      </ActivityFold>,
+    );
+    cursor = end;
+  }
+  out.push(...renderRange(cursor, blocks.length));
+  return out;
+
+  function renderRange(from: number, to: number): ReactNode[] {
+  const out: ReactNode[] = [];
   // Multiple AskUserQuestion calls can land in one turn. Each card is gated
   // independently by the backend `ready` handshake because a later card may
   // be registered before an earlier card's result event is rendered.
-  let i = 0;
-  while (i < blocks.length) {
+  let i = from;
+  while (i < to) {
     const block = blocks[i];
     // Keep writes, errors, pending calls and image output on their own surface.
     // Only routine successful inspection calls share the quieter disclosure.
@@ -1483,7 +1618,7 @@ function renderBlocks(
         return !previews?.paths.length && !previews?.references.length;
       };
       let j = i;
-      while (j < blocks.length && canCompact(blocks[j])) j += 1;
+      while (j < to && canCompact(blocks[j])) j += 1;
       if (j - i > 1) {
         const run = blocks.slice(i, j) as ChatToolBlock[];
         out.push(<ToolGroup key={block.id ?? `inspection-${i}`} blocks={run} compact
@@ -1494,7 +1629,7 @@ function renderBlocks(
     }
     if (block.kind === "tool" && isAgentSpawn(block)) {
       let j = i + 1;
-      while (j < blocks.length && isAgentSpawn(blocks[j])) j += 1;
+      while (j < to && isAgentSpawn(blocks[j])) j += 1;
       const run = blocks.slice(i, j) as Extract<ChatBlock, { kind: "tool" }>[];
       out.push(<AgentSpawnNotice key={block.id ?? `agents-${i}`} blocks={run}
         fallbacks={run.map(tool => <ToolCall key={tool.id ?? run.indexOf(tool)} block={tool} imagePreviews={imagePreviews.tools.get(tool)} />)} />);
@@ -1503,7 +1638,7 @@ function renderBlocks(
     }
     if (turn.role === "assistant" && (block.kind === "text" || block.kind === "thinking")) {
       let j = i + 1;
-      while (j < blocks.length && (blocks[j].kind === "text" || blocks[j].kind === "thinking")) {
+      while (j < to && (blocks[j].kind === "text" || blocks[j].kind === "thinking")) {
         j += 1;
       }
       out.push(renderAssistantTextRun(
@@ -1531,7 +1666,7 @@ function renderBlocks(
       && block.name !== "WebSearch"
     ) {
       let j = i + 1;
-      while (j < blocks.length) {
+      while (j < to) {
         const next = blocks[j];
         if (next.kind !== "tool" || next.name !== block.name || hasPluginApproval(next) || hasScheduleApproval(next) || hasJobApproval(next)) break;
         j += 1;
@@ -1557,6 +1692,7 @@ function renderBlocks(
     i += 1;
   }
   return out;
+  }
 }
 
 function hasRenderableContent(turn: ChatTurn): boolean {

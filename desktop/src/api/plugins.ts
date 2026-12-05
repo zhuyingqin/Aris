@@ -202,7 +202,7 @@ const BACKEND_PLUGIN_EVENTS_CHANGED_EVENT = "plugin-events-changed";
 /** An update a plugin posted for the conversation. */
 export interface PluginEvent {
   id: string; at: number; plugin: string; panel?: string | null;
-  source: "page" | "server"; title?: string | null; text: string; data?: unknown;
+  source: "page" | "server" | "official"; title?: string | null; text: string; data?: unknown;
 }
 /** The project's pending updates, after collecting what the packages' servers wrote. */
 export const pluginsEventsPending = (projectPath: string) =>
@@ -333,6 +333,9 @@ export interface UiPanel {
   web?: string;
   /** Where the web region sits beside a page or widgets. Default `below`. */
   webLayout?: "below" | "right";
+  /** The local service behind `web`: the host shows whether it answers and
+   *  offers Start (and Stop) with these declared calls of the package. */
+  service?: { start: { tool: string; arguments?: Record<string, unknown> }; stop?: { tool: string; arguments?: Record<string, unknown> } };
   /** Another panel of the same package whose data this panel's page reads
    *  and writes; this panel then keeps none of its own. */
   dataPanel?: string;
@@ -387,7 +390,7 @@ export interface UiPageFile {
 export const pluginsUiPage = (projectPath: string, name: string, panelId: string) =>
   invoke<UiPageFile>("plugins_ui_page", { projectPath, name, panelId });
 /** A draft panel's page with its declarations, to try on an upgrade card. */
-export interface DraftPage { page: UiPageFile; panel: UiPanel; store?: UiPanel }
+export interface DraftPage { name: string; page: UiPageFile; panel: UiPanel; store?: UiPanel }
 export const pluginsDraftPage = (projectPath: string, source: string, digest: string, panelId: string) =>
   invoke<DraftPage>("plugins_draft_page", { projectPath, source, digest, panelId });
 export const pluginsUiStateGet = (projectPath: string, name: string, panelId: string, sessionId: string) =>
@@ -401,7 +404,9 @@ export const pluginsUiStateUpdate = (projectPath: string, name: string, panelId:
 export type PanelToolRequest =
   | { from: "widget"; widgetId: string; values?: Record<string, string | boolean> }
   /** Several calls are one run: a click that starts them is one gesture. */
-  | { from: "page"; calls: { tool: string; arguments?: unknown }[]; gesture: boolean };
+  | { from: "page"; calls: { tool: string; arguments?: unknown }[]; gesture: boolean }
+  /** Start or Stop of the panel's declared `service`, on the user's click. */
+  | { from: "service"; action: "start" | "stop" };
 export interface PanelToolResult { tool: string; text: string; structured?: unknown; isError: boolean; into?: string }
 export interface PanelToolOutcome {
   /** Each call made, in order, the failed one included. */

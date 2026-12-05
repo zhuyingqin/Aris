@@ -122,6 +122,9 @@ pub struct PluginRollbackPreview {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftPage {
+    /// The draft's package name: a preview reads that package's stored data
+    /// and runs its installed, approved `auto` tools.
+    pub name: String,
     pub page: UiPage,
     pub panel: UiPanel,
     /// The panel whose data the page shows (its `dataPanel`), if another.
@@ -260,6 +263,7 @@ impl PluginStore {
             .as_ref()
             .and_then(|id| panels.iter().find(|other| &other.id == id).cloned());
         Ok(DraftPage {
+            name: candidate.name.clone(),
             page: super::ui::page_from_files(&files, &file, expected_digest)?,
             panel,
             store,

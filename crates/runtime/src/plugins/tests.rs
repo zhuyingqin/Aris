@@ -2045,6 +2045,7 @@ fn an_upgrade_card_shows_every_changed_file_and_the_drafts_own_page() {
     let shown = store.draft_page(&draft, &next.digest, "canvas").unwrap();
     assert_eq!(shown.page.html, "<h1>new look</h1>");
     assert_eq!(shown.panel.id, "canvas");
+    assert_eq!(shown.name, store.preview(&draft).unwrap().name);
     assert!(shown.page.assets.contains_key("ui/extra.css"));
     assert!(store.draft_page(&draft, &next.digest, "nope").is_err());
     // The card is for exactly those bytes: an edit after it was shown is refused.
@@ -3026,6 +3027,73 @@ fn a_panel_runs_only_the_mcp_tools_it_declares() {
 }
 
 #[test]
+fn a_web_panels_service_is_started_and_stopped_by_its_declared_calls() {
+    let temp = tempfile::tempdir().unwrap();
+    let _config = ConfigRoot::set(&temp);
+    let project = temp.path().join("farm-service");
+    fs::create_dir_all(&project).unwrap();
+    let store = test_store(&temp, &project);
+    let source = tool_fixture(temp.path(), "1.0.0");
+    let mut base: serde_json::Value = serde_json::from_slice(&fs::read(source.join("ui.json")).unwrap()).unwrap();
+    // The site alone, in the sidebar, with only its service's tools: no page needed.
+    base["panels"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": "web", "slot": "chat.sidebar", "title": "Farm Web", "scope": "project",
+        "web": "http://127.0.0.1:3007/",
+        "tools": ["farm_start", "farm_stop"],
+        "service": {
+            "start": { "tool": "farm_start", "arguments": { "port": 3007, "open_browser": false } },
+            "stop": { "tool": "farm_stop" }
+        }
+    }));
+    let problems = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut value = base.clone();
+        edit(&mut value);
+        fs::write(source.join("ui.json"), serde_json::to_vec(&value).unwrap()).unwrap();
+        let preview = store.preview(&source).unwrap();
+        assert_eq!(preview.can_enable, preview.diagnostics.is_empty());
+        preview.diagnostics.into_iter().map(|d| (d.path.unwrap_or_default(), d.message)).collect::<Vec<_>>()
+    };
+    let has = |found: &[(String, String)], at: &str, text: &str| found.iter().any(|(path, message)| path == at && message.contains(text));
+    assert!(problems(&|_| {}).is_empty(), "{:?}", problems(&|_| {}));
+
+    // Every call is a tool the panel lists, so the approval card shows it.
+    let found = problems(&|v| v["panels"][2]["service"]["stop"]["tool"] = "farm_apply".into());
+    assert!(has(&found, "/panels/2/service", "farm_apply"), "{found:?}");
+    // In the sidebar, a tool no service call uses is still refused.
+    let found = problems(&|v| v["panels"][2]["tools"] = serde_json::json!(["farm_start", "farm_stop", "farm_status"]));
+    assert!(has(&found, "/panels/2/web", "tools"), "{found:?}");
+    // The host probes the address, so it must be on this computer.
+    let found = problems(&|v| v["panels"][2]["web"] = "https://example.org/".into());
+    assert!(has(&found, "/panels/2/service", "this computer"), "{found:?}");
+    // No web, no service; and its result is the host's to show.
+    let found = problems(&|v| { v["panels"][2].as_object_mut().unwrap().remove("web"); });
+    assert!(has(&found, "/panels/2/service", "no web"), "{found:?}");
+    let found = problems(&|v| v["panels"][2]["service"]["start"]["into"] = "status".into());
+    assert!(has(&found, "/panels/2/service", "into"), "{found:?}");
+    let found = problems(&|v| v["panels"][2]["service"]["restart"] = serde_json::json!({ "tool": "farm_start" }));
+    assert!(!found.is_empty(), "an unknown key in service is refused");
+
+    // The view only says Start or Stop; the call is the declared one.
+    fs::write(source.join("ui.json"), serde_json::to_vec(&base).unwrap()).unwrap();
+    install_enabled(&store, &source);
+    let run = store.ui_tool_run_for_service("@lab/farm", "web", UiServiceAction::Start).unwrap();
+    assert_eq!(run.calls.len(), 1);
+    assert_eq!(run.calls[0].tool, "farm_start");
+    assert_eq!(run.calls[0].arguments.as_ref().unwrap()["port"], 3007);
+    let run = store.ui_tool_run_for_service("@lab/farm", "web", UiServiceAction::Stop).unwrap();
+    assert_eq!(run.calls[0].tool, "farm_stop");
+    // A panel without a service, or a service without stop, runs nothing.
+    assert!(store.ui_tool_run_for_service("@lab/farm", "status", UiServiceAction::Start).is_err());
+    let mut without_stop = base.clone();
+    without_stop["panels"][2]["service"].as_object_mut().unwrap().remove("stop");
+    without_stop["panels"][2]["tools"] = serde_json::json!(["farm_start"]);
+    let next = tool_fixture(temp.path(), "1.0.1");
+    fs::write(next.join("ui.json"), serde_json::to_vec(&without_stop).unwrap()).unwrap();
+    let plan = store.preview_import(&next).unwrap();
+    assert!(plan.package.diagnostics.is_empty(), "{:?}", plan.package.diagnostics);
+}
+
+#[test]
 fn a_tool_click_takes_its_calls_from_the_declaration_and_the_form_values_into_its_arguments() {
     let temp = tempfile::tempdir().unwrap();
     let _config = ConfigRoot::set(&temp);
@@ -3869,4 +3937,24 @@ fn plugin_updates_come_from_declared_pages_and_server_outboxes_until_taken() {
     // Updates of a package that stopped running are dropped.
     store.set_enabled("@lab/team", false).unwrap();
     assert!(store.pending_plugin_events().unwrap().is_empty());
+}
+
+#[test]
+fn an_official_plugin_posts_updates_only_while_it_is_on() {
+    let temp = tempfile::tempdir().unwrap();
+    let _config = ConfigRoot::set(&temp);
+    let project = temp.path().join("team-updates");
+    fs::create_dir_all(&project).unwrap();
+    let store = test_store(&temp, &project);
+    assert!(store.post_official_event(BUILTIN_TEAM, None, "engineer finished", None).is_err(), "off by default");
+    store.set_builtin(BUILTIN_TEAM, BuiltinTarget::Project, Some(true)).unwrap();
+    let posted = store
+        .post_official_event(BUILTIN_TEAM, Some("baseline-1: reply".into()), "Finished in worktree", None)
+        .unwrap();
+    assert_eq!(posted.source, PluginEventSource::Official);
+    let pending = store.pending_plugin_events().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(render_plugin_events(&pending).unwrap().contains("[official team] baseline-1: reply: Finished in worktree"));
+    store.set_builtin(BUILTIN_TEAM, BuiltinTarget::Project, Some(false)).unwrap();
+    assert!(store.pending_plugin_events().unwrap().is_empty(), "switched off, its updates go");
 }

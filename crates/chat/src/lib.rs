@@ -1514,6 +1514,40 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
                 .collect(),
         });
     }
+    // The research team (official plugin, off by default): delegation and its
+    // ledger travel together, so a receipt can be checked and closed in the
+    // turn that dispatched the work. Absent from the catalog when it is off.
+    if contains_any(
+        lowered,
+        &[
+            "team_",
+            "research team",
+            "teammate",
+            "engineer",
+            "superaris",
+            "研究团队",
+            "团队",
+            "派给",
+            "派工",
+            "工程师",
+            "写作角色",
+            "研究与写作",
+            "official team",
+        ],
+    ) {
+        let team = resolve_named(
+            catalog,
+            &["team_status", "team_assign", "team_check", "team_acknowledge", "team_report", "team_remember"],
+        );
+        if !team.is_empty() {
+            groups.push(ToolGroup {
+                profile: "team",
+                reason: "research team intent",
+                required: team,
+                optional: Vec::new(),
+            });
+        }
+    }
     // LaTeX work: the compile and render tools of the official LaTeX plugin.
     // When the plugin is off they are not in the catalog and no group forms.
     if contains_any(

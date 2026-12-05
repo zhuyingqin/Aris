@@ -5,7 +5,7 @@
 
 [package]
 name = "aris-desktop"
-version = "0.4.94"
+version = "0.4.95"
 edition = "2021"
 license = "MIT"
 description = "ARIS Studio — desktop research workspace for chat, lab, literature, mail, typeset, and scheduled tasks"
@@ -86,6 +86,9 @@ xcap = { version = "0.9", features = ["image"] }
 # Only used from Rust (`screenshot::screenshot_copy`), so the overlay needs no
 # extra capability and the frontend needs no extra npm package.
 tauri-plugin-clipboard-manager = "2"
+# Windows/macOS notification-center alert when a chat turn ends while the
+# window is in the background.
+tauri-plugin-notification = "2"
 # Integrated terminal: cross-platform PTY (ConPTY on Windows) for the Code page.
 walkdir = "2"
 # Native workspace change notifications. Typeset consumes the normalized Tauri
@@ -108,8 +111,8 @@ axum = { version = "0.8", optional = true }
 [target.'cfg(target_os = "windows")'.dependencies]
 # The plugin page preview reads and captures its webview through the DevTools protocol;
 # the same versions wry uses.
-webview2-com = "0.38"
-windows = "0.61"
+webview2-com = "0.39"
+windows = "0.62"
 windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [features]

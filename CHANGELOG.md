@@ -1,5 +1,38 @@
 # ARIS-Code Changelog
 
+## v0.4.95 (2026-12-05)
+
+- **Smaller model requests** — tool results are trimmed in the copy sent to
+  the model only. The saved session, the chat diff cards and the audit log
+  keep the full output.
+  - File-change echoes are shortened: edit and write tools no longer resend
+    diffs or file contents the model just wrote. Shell commands keep a bounded
+    head of each change. Change ids and revisions are always kept.
+  - Older tool results are folded once newer ones supersede them: the newest
+    10 stay whole, and older large results become a short preview plus the
+    path of their full output saved under `.somniq/tmp/tool-output`. The fold
+    line moves in batches of 8 so the prompt cache keeps matching. Skill,
+    ToolSearch, AskUserQuestion and TodoWrite results are never folded.
+    `ARIS_FOLD_CONSUMED_TOOL_RESULTS=0` turns folding off.
+  - On recent real sessions this cuts the tool-result text resent to the model
+    by roughly half.
+- **Research team official plugin (first version)** — roles bind a model to a
+  standing session. Work is dispatched through To-do tasks and received by the
+  host. Comes with a Team page and a `research-team` skill.
+- **Turn-finished notice** — when a chat turn ends or fails in a session you
+  are not looking at, SomniQ plays a short sound, shows a bubble and flashes
+  the taskbar. A system notification is also sent when the window is in the
+  background. Configurable in General settings.
+- **Chat activity fold** — runs of thinking and routine tool steps (three or
+  more) collapse into one line. The step still running stays visible. Status
+  colours apply only to the card's own title row.
+- **Plugin web panels** — the host can start and stop a plugin's local service
+  instead of a hand-written control page. The preview render now uses real
+  plugin data.
+- The computer-use switch in the composer is icon-only until it is turned on.
+- Dependency updates: `tauri-plugin-notification`, `@tauri-apps/plugin-dialog`
+  2.9, `webview2-com` 0.39 and `windows` 0.62.
+
 ## v0.4.94 (2026-11-28)
 
 - **Queued messages are easier to see in Chat** — while a turn runs, the send

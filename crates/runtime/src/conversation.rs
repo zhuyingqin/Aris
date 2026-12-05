@@ -1571,6 +1571,9 @@ where
 
             let mut messages = self.session.messages.clone();
             limit_request_images(&mut messages, request_image_limit);
+            // Request copy only: the session keeps the full change echoes the
+            // UI renders diffs from.
+            crate::tool_result_projection::project_tool_results_for_model(&mut messages);
             self.attach_turn_context(&mut messages);
             let request = ApiRequest {
                 system_prompt: self.system_prompt.clone(),

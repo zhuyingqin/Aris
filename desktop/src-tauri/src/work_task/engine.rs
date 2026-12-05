@@ -1243,6 +1243,8 @@ fn resume_prompt(task: &WorkTask, branch: &str) -> String {
 /// is currently unmounted. Best-effort; silently skips panels without
 /// `chat.events`.
 pub(crate) fn notify_plugin_task_event(app: &AppHandle, project_id: &str, task: &WorkTask) {
+    // A research team member's task reports on its wait (the team receiver).
+    crate::team::on_task_event(app, project_id, task);
     let Some(origin) = task.origin.as_ref() else {
         return;
     };

@@ -7,7 +7,7 @@ import PluginPage from "./PluginPage";
 import { PAGE_NETWORK, PLUGIN_PAGE_SANDBOX, pluginPageDocument } from "./pluginPageDocument";
 
 vi.mock("../api/plugins", async (original) => ({
-  ...(await original<typeof import("../api/plugins")>()), pluginsUiPage: vi.fn(), pluginsUiStateGet: vi.fn(), pluginsUiStateUpdate: vi.fn(), pluginsUiRunTool: vi.fn(), pluginsUiCancelTool: vi.fn(),
+  ...(await original<typeof import("../api/plugins")>()), pluginsUiPage: vi.fn(), pluginsUiStateGet: vi.fn(), pluginsUiStateUpdate: vi.fn(), pluginsUiRunTool: vi.fn(), pluginsUiCancelTool: vi.fn(), pluginsDraftPage: vi.fn(),
 }));
 vi.mock("../api/tauri", () => ({ openExternalUrl: vi.fn(), workTaskCreate: vi.fn(), workTaskCreateAndStart: vi.fn(), workTaskList: vi.fn(), onWorkTaskChanged: vi.fn() }));
 vi.mock("../api/transport", async (original) => ({ ...(await original<typeof import("../api/transport")>()), hasNativeBackend: () => true }));
@@ -281,6 +281,27 @@ describe("PluginPageFrame", () => {
     await deliver({ channel: "chan-chan-chan-chan-chan", type: "error", message: "isolation" });
     expect(screen.queryByTitle("Focus board")).toBeNull();
     expect(screen.getByRole("alert").textContent).toContain("could not be isolated");
+  });
+
+  it("lets a draft being previewed run only its auto tools, from the installed version", async () => {
+    const channel = "chan-chan-chan-chan-chan";
+    const tool = (id: number, name: string, gesture: boolean) => ({ channel, type: "call", id, method: "tool", args: { calls: [{ tool: name, arguments: null }], single: true }, gesture });
+    const lastResult = (id: number) => post.mock.calls.map(([message]) => message).filter((message) => message.id === id).at(-1);
+    const farm: api.ActiveUiPanel = { ...panel, tools: [{ name: "farm_start" }, { name: "farm_status", auto: true }] };
+    vi.mocked(api.pluginsDraftPage).mockResolvedValue({ name: "@local/focus-board", page: { ...file("<p>draft</p>"), packageDigest: "dd" }, panel: farm });
+    vi.mocked(api.pluginsUiRunTool).mockResolvedValue({ results: [{ tool: "farm_status", text: "Up", isError: false }], cancelled: false });
+    render(<PluginPage panel={farm} projectPath="F:/project" language="en" onAction={onAction} preview={{ draft: { source: "F:/draft", digest: "dd" }, onReport: vi.fn() }} />);
+    const shell = await screen.findByTitle("Focus board") as HTMLIFrameElement;
+    Object.defineProperty(shell, "contentWindow", { value: { 0: pageWindow } });
+    // A status the page fetches by itself is in the preview: the backend runs
+    // it from the installed version's declaration.
+    await deliver(tool(1, "farm_status", false));
+    await waitFor(() => expect(lastResult(1)).toEqual(expect.objectContaining({ ok: true })));
+    expect(api.pluginsUiRunTool).toHaveBeenLastCalledWith("F:/project", "@local/focus-board", "focus-board", "", expect.any(String), { from: "page", calls: [{ tool: "farm_status", arguments: null }], gesture: false });
+    // A click's tools never run in a draft.
+    await deliver(tool(2, "farm_start", true));
+    await waitFor(() => expect(lastResult(2)).toEqual(expect.objectContaining({ ok: false, error: expect.stringContaining("on a click") })));
+    expect(api.pluginsUiRunTool).toHaveBeenCalledTimes(1);
   });
 
   it("runs a tool the panel declares for its page, and unasked only an auto one", async () => {

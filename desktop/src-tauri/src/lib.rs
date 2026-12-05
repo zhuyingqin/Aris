@@ -53,6 +53,7 @@ mod sessions;
 mod slash_commands;
 mod state;
 mod system_prompt;
+mod team;
 mod tencentdb_memory;
 mod textdiff;
 mod tool_output;
@@ -676,6 +677,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -1032,6 +1034,8 @@ pub fn run() {
             mcp::mcp_config_get,
             official_plugins::official_plugins_list,
             official_plugins::official_plugins_set,
+            team::team_snapshot,
+            team::team_role_set,
             plugins::plugins_list,
             plugins::plugins_preview,
             plugins::plugins_install,

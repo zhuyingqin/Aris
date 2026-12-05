@@ -99,6 +99,7 @@ const APP_COPY: Record<Language, AppShellCopy> = {
       extensions: "插件",
       settings: "设置",
       scheduled: "定时任务",
+      team: "研究团队",
     },
     loading: (label) => `正在加载${label}...`,
     viewErrorTitle: "当前视图出现界面错误。",
@@ -144,6 +145,7 @@ const APP_COPY: Record<Language, AppShellCopy> = {
       extensions: "Plugins",
       settings: "Settings",
       scheduled: "Scheduled",
+      team: "Research team",
     },
     loading: (label) => `Loading ${label}…`,
     viewErrorTitle: "Something went wrong in this view.",
@@ -189,6 +191,7 @@ const APP_COPY: Record<Language, AppShellCopy> = {
       extensions: "Plugins",
       settings: "Configuración",
       scheduled: "Programadas",
+      team: "Equipo de investigación",
     },
     loading: (label) => `Cargando ${label}…`,
     viewErrorTitle: "Esta vista ha tenido un error de interfaz.",
@@ -369,6 +372,8 @@ const UTILITY_NAV_ITEMS: NavItem[] = [
 const CHAT_DESTINATION_ITEMS: NavItem[] = [
   { id: "scheduled", label: "Scheduled", icon: <SvgIcon name="lightning" size={16} /> },
   { id: "tasks", label: "To-dos", icon: <SvgIcon name="notebook" size={16} /> },
+  // The research team's page; listed only while its official plugin is on.
+  { id: "team", label: "Research team", icon: <SvgIcon name="users" size={16} /> },
 ];
 
 const PRODUCT_NAMES: Record<Tab, string> = Object.fromEntries(
@@ -900,14 +905,14 @@ export default function App() {
     .filter((project): project is NonNullable<typeof project> => Boolean(project));
   const renderedTab = deferredTab;
   const codePage = renderedTab === "lab";
-  const chatShell = renderedTab === "chat" || renderedTab === "scheduled" || renderedTab === "tasks";
+  const chatShell = renderedTab === "chat" || renderedTab === "scheduled" || renderedTab === "tasks" || renderedTab === "team";
   const navigationShell = !codePage;
   const chatSidebarShown = sidebarIsOverlay ? chatSidebarOpen : !chatSidebarCollapsed;
   const showChatSidebar = (shown: boolean) => {
     if (sidebarIsOverlay) setChatSidebarOpen(shown);
     else setChatSidebarCollapsed(!shown);
   };
-  const productTab: Tab = renderedTab === "scheduled" || renderedTab === "tasks" ? "chat" : renderedTab;
+  const productTab: Tab = renderedTab === "scheduled" || renderedTab === "tasks" || renderedTab === "team" ? "chat" : renderedTab;
   const showUpdateIndicator = updateState === "available" || updateState === "downloading" || updateState === "ready";
   const copy = APP_COPY[language];
   const updateVersionLabel = updateInfo?.version ? ` v${updateInfo.version}` : "";
@@ -995,7 +1000,10 @@ export default function App() {
   const visiblePrimaryItems = PRIMARY_NAV_ITEMS.filter((item) =>
     !officialTabHidden(item.id, officialPlugins, hideMail) && (item.id !== "workflows" || !hideWorkflows));
   const navigationItems = visiblePrimaryItems.slice(0, RAIL_PRIMARY_COUNT).map((item) => ({ ...item, label: copy.nav[item.id] }));
-  const moreNavigationItems = [...CHAT_DESTINATION_ITEMS, ...visiblePrimaryItems.slice(RAIL_PRIMARY_COUNT)]
+  const moreNavigationItems = [
+    ...CHAT_DESTINATION_ITEMS.filter((item) => !officialTabHidden(item.id, officialPlugins, hideMail)),
+    ...visiblePrimaryItems.slice(RAIL_PRIMARY_COUNT),
+  ]
     .map((item) => ({ ...item, label: copy.nav[item.id] }));
   const utilityNavigationItems = UTILITY_NAV_ITEMS.map((item) => ({ ...item, label: copy.nav[item.id] }));
 
@@ -1041,7 +1049,7 @@ export default function App() {
       triggerLabel={copy.switchProduct(PRODUCT_NAMES[productTab] ?? copy.nav[productTab])}
       moduleName={PRODUCT_NAMES[productTab] ?? copy.nav[productTab]}
       activeTab={productTab}
-      items={[...navigationItems, ...moreNavigationItems.filter((item) => item.id !== "scheduled" && item.id !== "tasks")]}
+      items={[...navigationItems, ...moreNavigationItems.filter((item) => item.id !== "scheduled" && item.id !== "tasks" && item.id !== "team")]}
       utilityItems={utilityNavigationItems}
       onOpen={() => {
         setProjectMenuOpen(false);
@@ -1205,7 +1213,7 @@ export default function App() {
           resetKey={renderedTab}
           fallback={renderViewFallback}
         >
-          <div hidden={renderedTab !== "chat" && renderedTab !== "scheduled" && renderedTab !== "tasks"}>
+          <div hidden={renderedTab !== "chat" && renderedTab !== "scheduled" && renderedTab !== "tasks" && renderedTab !== "team"}>
             <ErrorBoundary
               resetKey="chat"
               fallback={renderViewFallback}

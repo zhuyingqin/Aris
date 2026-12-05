@@ -19,6 +19,7 @@ declares. It can contribute three things, alone or together:
 | A small always-visible summary (progress, counts, the next few items) at the top of the Chat's project summary | `somniq.ui` panel in `chat.brief`, `schemaVersion` 3 | `todo-workspace` (its glance) |
 | Instructions the agent should follow for a recurring task | Skills from a `dsh-skill-filesystem` row | `skill-pack` |
 | A new action the agent can run: a script, a local service, a calculation | stdio MCP server from a `dsh-mcp-client` row | `mcp-stdio-python` |
+| A local tool's own web UI (a dashboard on `localhost`), with the service started and stopped from SomniQ | `somniq.ui` panel with `web` and `service` (its start / stop tools from the package's MCP server), `schemaVersion` 3; no page | `mcp-stdio-python` for the tools |
 
 What a package cannot do: run its own HTML, CSS or JavaScript anywhere except
 a panel's `page` (below), add UI anywhere except the Chat sidebar, the Chat's
@@ -91,6 +92,14 @@ whole panel. What it looks like and how it works is yours to decide: layout,
 style, libraries, interaction. Start from the `page-panel` template for the
 wiring; it is not a design to copy.
 
+A page is a screen the user works with, not a console for you. Design it as
+a whole for what they do there, with the data it will really hold: tool
+output and logs are long and unformatted, so show what matters and keep the
+rest a click away instead of dumping it into a small scrolling box. Leave out
+what the host already draws (`hostDraws`) and anything that only explains
+the host. A page beside a `web` site is for what the site lacks; starting,
+stopping and reporting on the site's service is the host's job (`service`).
+
 - **Where it is.** The page runs in a frame inside SomniQ. `await
   somniq.ready()` includes `context`: `panel` (its declaration), `region`
   (`kind`: `page` for a full page, `split` beside the site of a panel with
@@ -161,10 +170,13 @@ wiring; it is not a design to copy.
   must show later in a widget).
 - **See it.** Call `PluginManager` `{"action": "preview", "source": "<draft>",
   "render": true}`: SomniQ draws each page of the draft as the user will see
-  it, at the widths of its place, and returns a screenshot with the page's
-  console errors and refused calls. Look at it, decide whether it is what the
-  user asked for, change it and render again until you are satisfied, then
-  install. Tools do not run while rendering.
+  it, at the widths of its place, with the project's stored data, and returns
+  a screenshot with the page's console errors and refused calls. A tool the
+  page runs by itself on load (`auto`) runs from the installed version when it
+  declares the same tool there; a click's tools never run. Look at the whole
+  picture as the user would, decide whether it is what they asked for and
+  whether you would be happy to show it, change it and render again until you
+  are, then install.
 - Changing the page is a package change: raise the version and upgrade.
 
 ## Review criteria for the independent Reviewer

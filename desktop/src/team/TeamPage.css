@@ -1,0 +1,249 @@
+.team-page {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 20px 24px 24px;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.team-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.team-header h1 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.team-header p,
+.team-hint,
+.team-empty,
+.team-counts {
+  margin: 4px 0 0;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.team-heading-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.team-notice,
+.team-error {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.team-notice {
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+
+.team-error {
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--red);
+}
+
+.team-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.team-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.team-section-head h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.team-role {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(160px, 1.2fr) minmax(180px, 2fr) auto;
+  align-items: end;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.team-role-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.team-role-main strong {
+  color: var(--text);
+}
+
+.team-role-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  align-self: center;
+}
+
+.team-role-name code,
+.team-wait code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.team-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.team-field select,
+.team-field input,
+.team-add input {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.team-role-actions,
+.team-add {
+  display: flex;
+  gap: 6px;
+}
+
+.team-role-actions button,
+.team-add button,
+.team-primary {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.team-primary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.team-role-actions button:disabled,
+.team-add button:disabled,
+.team-primary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.team-danger {
+  color: var(--red) !important;
+}
+
+.team-add input {
+  flex: 0 1 320px;
+}
+
+.team-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--text-dim) 14%, transparent);
+  color: var(--text-dim);
+}
+
+.team-badge-busy,
+.team-badge-waiting {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.team-badge-new-evidence {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+  color: var(--green);
+}
+
+.team-badge-blocked {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--red);
+}
+
+.team-waits {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-wait {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.team-wait p {
+  margin: 6px 0 0;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+
+.team-wait-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.team-wait-report em {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.team-wait-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 760px) {
+  .team-role {
+    grid-template-columns: 1fr;
+  }
+}
