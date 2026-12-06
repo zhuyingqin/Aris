@@ -1811,27 +1811,6 @@ pub async fn memory_governance_read_scenario(
 }
 
 #[tauri::command]
-pub async fn memory_governance_update(
-    source: String,
-    id: String,
-    content: String,
-    projects: State<'_, projects::ProjectState>,
-) -> Result<(), String> {
-    let _ = (source, id, content, projects);
-    Err("Legacy R1--R3 memories are read-only and never participate in v2 recall".to_string())
-}
-
-#[tauri::command]
-pub async fn memory_governance_delete(
-    source: String,
-    id: String,
-    projects: State<'_, projects::ProjectState>,
-) -> Result<(), String> {
-    let _ = (source, id, projects);
-    Err("Legacy memory is read-only; edit or delete authoritative Sessions through their source surface".to_string())
-}
-
-#[tauri::command]
 pub async fn memory_export(projects: State<'_, projects::ProjectState>) -> Result<String, String> {
     let project_id = projects::active_project_id(projects.inner())?;
     spawn_memory_task(move || export_memory(project_id)).await

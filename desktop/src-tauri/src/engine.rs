@@ -1374,6 +1374,34 @@ fn emit_tool_progress(
     );
 }
 
+/// Tell the UI a call has begun executing. `chat-tool` only says the model
+/// requested it; the calls of one message run in groups, so without this a
+/// call still waiting behind a slow sibling looked exactly like the one
+/// actually running.
+fn emit_tool_started(
+    delivery: ChatEventDelivery,
+    app: &AppHandle,
+    session_id: &str,
+    tool_use_id: &str,
+    tool_name: &str,
+) {
+    if tool_use_id.trim().is_empty() {
+        return;
+    }
+    publish_chat_event(
+        delivery,
+        app,
+        "chat-tool-start",
+        session_id,
+        "tool_started",
+        json!({
+            "sessionId": session_id,
+            "id": tool_use_id,
+            "name": tool_name,
+        }),
+    );
+}
+
 fn should_emit_generic_tool_progress(tool_name: &str) -> bool {
     // Image generation can run for a while, but its generic one-second
     // heartbeat only changes a display timer. Sending it through the chat turn
@@ -2402,6 +2430,53 @@ impl<T> DesktopToolExecutor<T>
 where
     T: ToolExecutor,
 {
+    fn announce_tool_start(&self, tool_use_id: &str, tool_name: &str) {
+        emit_tool_started(
+            self.event_delivery,
+            &self.app,
+            &self.session_id,
+            tool_use_id,
+            tool_name,
+        );
+    }
+
+    /// Only a group of two or more calls that are all parallel-safe here
+    /// (desktop tools, source-only and computer-use sessions stay serial).
+    fn runs_as_parallel_batch(&self, invocations: &[ToolInvocation]) -> bool
+    where
+        T: ToolExecutor,
+    {
+        invocations.len() > 1
+            && invocations.iter().all(|invocation| {
+                self.execution(&invocation.tool_name) == ToolExecution::Parallel
+            })
+    }
+
+    /// Announce every call of a parallel group as started and give each its
+    /// heartbeat; the returned guards stop the heartbeats when dropped.
+    fn start_batch(&self, invocations: &[ToolInvocation]) -> Vec<Option<ToolHeartbeat>>
+    where
+        T: ToolExecutor,
+    {
+        invocations
+            .iter()
+            .map(|invocation| {
+                self.announce_tool_start(&invocation.tool_use_id, &invocation.tool_name);
+                should_emit_generic_tool_progress(&invocation.tool_name).then(|| {
+                    start_tool_heartbeat(
+                        self.event_delivery,
+                        self.app.clone(),
+                        self.session_id.clone(),
+                        invocation.tool_use_id.clone(),
+                        invocation.tool_name.clone(),
+                        aris_chat::mcp_tool_max_runtime(&invocation.tool_name, &invocation.input),
+                        self.cancelled.clone(),
+                    )
+                })
+            })
+            .collect()
+    }
+
     fn finish_tool_execution_output(
         &mut self,
         tool_use_id: &str,
@@ -2632,6 +2707,7 @@ where
         if self.is_cancelled() {
             return Err(ToolError::interrupted_by_user());
         }
+        self.announce_tool_start(tool_use_id, tool_name);
         // The pre-edit content is only on disk until this write runs.
         self.latex_repair_guard
             .note_source_write(tool_name, input, &self.workspace);
@@ -2816,6 +2892,7 @@ where
             if self.is_cancelled() {
                 return Err(ToolError::interrupted_by_user());
             }
+            self.announce_tool_start(tool_use_id, tool_name);
             let result = self.computer_tool(tool_use_id, tool_name, input);
             return self.finish_tool_execution_output(tool_use_id, tool_name, input, result);
         }
@@ -2837,6 +2914,7 @@ where
         if self.is_cancelled() {
             return Err(ToolError::interrupted_by_user());
         }
+        self.announce_tool_start(tool_use_id, tool_name);
         let heartbeat = should_emit_generic_tool_progress(tool_name).then(|| {
             start_tool_heartbeat(
                 self.event_delivery,
@@ -2859,17 +2937,54 @@ where
         self.finish_tool_execution_output(tool_use_id, tool_name, input, inner_result)
     }
 
+    /// The runtime drives every group through this method. It used to be a
+    /// plain loop (0.4.60 added it for rich results and never routed it to
+    /// the threaded path), so a group the runtime had marked parallel ran one
+    /// call after another and a single slow search held up all its siblings.
     fn execute_output_batch(
         &mut self,
         invocations: &[ToolInvocation],
     ) -> Vec<Result<ToolOutput, ToolError>> {
+        if !self.runs_as_parallel_batch(invocations) {
+            return invocations
+                .iter()
+                .map(|invocation| {
+                    self.execute_output_with_id(
+                        &invocation.tool_use_id,
+                        &invocation.tool_name,
+                        &invocation.input,
+                    )
+                })
+                .collect();
+        }
+        if self.is_cancelled() {
+            return invocations
+                .iter()
+                .map(|_| Err(ToolError::interrupted_by_user()))
+                .collect();
+        }
+        let heartbeats = self.start_batch(invocations);
+        let workspace = self.workspace.clone();
+        let project_id = self.project_id.clone();
+        let inner_results = with_bound_project_environment(&workspace, &project_id, || {
+            self.inner.execute_output_batch(invocations)
+        })
+        .unwrap_or_else(|error| {
+            invocations
+                .iter()
+                .map(|_| Err(ToolError::new(error.clone())))
+                .collect()
+        });
+        drop(heartbeats);
         invocations
             .iter()
-            .map(|invocation| {
-                self.execute_output_with_id(
+            .zip(inner_results)
+            .map(|(invocation, result)| {
+                self.finish_tool_execution_output(
                     &invocation.tool_use_id,
                     &invocation.tool_name,
                     &invocation.input,
+                    result,
                 )
             })
             .collect()
@@ -2884,69 +2999,6 @@ where
         } else {
             self.inner.execution(tool_name)
         }
-    }
-
-    fn execute_batch(&mut self, invocations: &[ToolInvocation]) -> Vec<Result<String, ToolError>> {
-        if invocations.len() <= 1
-            || invocations
-                .iter()
-                .any(|invocation| self.execution(&invocation.tool_name) != ToolExecution::Parallel)
-        {
-            return invocations
-                .iter()
-                .map(|invocation| {
-                    self.execute_with_id(
-                        &invocation.tool_use_id,
-                        &invocation.tool_name,
-                        &invocation.input,
-                    )
-                })
-                .collect();
-        }
-
-        let heartbeats = invocations
-            .iter()
-            .map(|invocation| {
-                should_emit_generic_tool_progress(&invocation.tool_name).then(|| {
-                    start_tool_heartbeat(
-                        self.event_delivery,
-                        self.app.clone(),
-                        self.session_id.clone(),
-                        invocation.tool_use_id.clone(),
-                        invocation.tool_name.clone(),
-                        aris_chat::mcp_tool_max_runtime(&invocation.tool_name, &invocation.input),
-                        self.cancelled.clone(),
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-
-        let workspace = self.workspace.clone();
-        let project_id = self.project_id.clone();
-        let inner_results = with_bound_project_environment(&workspace, &project_id, || {
-            self.inner.execute_batch(invocations)
-        })
-        .unwrap_or_else(|error| {
-            invocations
-                .iter()
-                .map(|_| Err(ToolError::new(error.clone())))
-                .collect()
-        });
-
-        drop(heartbeats);
-
-        invocations
-            .iter()
-            .zip(inner_results)
-            .map(|(invocation, result)| {
-                self.finish_tool_execution(
-                    &invocation.tool_use_id,
-                    &invocation.tool_name,
-                    &invocation.input,
-                    result,
-                )
-            })
-            .collect()
     }
 
     fn is_cancelled(&self) -> bool {

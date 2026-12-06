@@ -16,6 +16,7 @@ import {
   onChatReview,
   onChatTool,
   onChatToolProgress,
+  onChatToolStart,
   onChatToolResult,
 } from "../api/tauri";
 import type { ChatSendRequest, IndependentReviewEvent } from "../api/tauri";
@@ -103,6 +104,8 @@ function reviewBlockFromEvent(event: IndependentReviewEvent): Extract<ChatBlock,
 interface StreamHandlers {
   language?: ErrorMessageLanguage;
   patchAssistant: (sessionId: string, fn: (turn: ChatTurn) => ChatTurn) => void;
+  /** Patch the turn that owns tool call `toolId` (else the last turn). */
+  patchToolTurn?: (sessionId: string, toolId: string | undefined, fn: (turn: ChatTurn) => ChatTurn) => void;
   onComplete: (sessionId: string, reply: string) => void;
   onError: (
     sessionId: string,
@@ -232,6 +235,11 @@ export function useChatStream({
     const generation = listenerGeneration.current + 1;
     listenerGeneration.current = generation;
     const isCurrentListener = () => listenerGeneration.current === generation;
+    const patchToolTurn = (sessionId: string, toolId: string | undefined, fn: (turn: ChatTurn) => ChatTurn) => {
+      const handlers = handlersRef.current;
+      if (handlers.patchToolTurn) handlers.patchToolTurn(sessionId, toolId, fn);
+      else handlers.patchAssistant(sessionId, fn);
+    };
     const unlisteners = [
       onChatDelta(({ sessionId, text }) => {
         if (!isCurrentListener()) return;
@@ -259,9 +267,16 @@ export function useChatStream({
           blocks: upsertToolCall(turn.blocks, tool),
         }));
       }),
+      onChatToolStart((start) => {
+        if (!isCurrentListener()) return;
+        patchToolTurn(start.sessionId, start.id, (turn) => ({
+          ...turn,
+          blocks: markToolStarted(turn.blocks, start.id),
+        }));
+      }),
       onChatToolProgress((progress) => {
         if (!isCurrentListener() || !shouldApplyChatToolProgress(progress.name)) return;
-        handlersRef.current.patchAssistant(progress.sessionId, (turn) => ({
+        patchToolTurn(progress.sessionId, progress.id, (turn) => ({
           ...turn,
           blocks: updateToolProgress(turn.blocks, progress),
         }));
@@ -269,7 +284,7 @@ export function useChatStream({
       onChatToolResult((result) => {
         if (!isCurrentListener()) return;
         flush(result.sessionId);
-        handlersRef.current.patchAssistant(result.sessionId, (turn) => {
+        patchToolTurn(result.sessionId, result.id, (turn) => {
           const blocks = appendToolOutput(
             turn.blocks,
             result.id,
@@ -546,6 +561,18 @@ export function useChatStream({
     run,
     stop,
   };
+}
+
+/** Mark call `id` as executing. Calls of the same turn that were requested
+ * but have not started are now known to be waiting behind it. */
+export function markToolStarted(blocks: ChatBlock[], id: string): ChatBlock[] {
+  if (!blocks.some((block) => block.kind === "tool" && block.id === id)) return blocks;
+  return blocks.map((block) => {
+    if (block.kind !== "tool" || block.output !== undefined) return block;
+    if (block.id === id) return block.started && !block.queued ? block : { ...block, started: true, queued: false };
+    if (block.started || block.queued) return block;
+    return { ...block, queued: true };
+  });
 }
 
 export function appendToolOutput(

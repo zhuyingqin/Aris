@@ -1,4 +1,4 @@
-//! Project-scoped, opt-in capability packages shared by Desktop and CLI.
+//! Project-scoped, opt-in capability packages for Desktop.
 //!
 //! Installation snapshots bytes before activation. Neither installation nor
 //! enablement executes package scripts, loads JavaScript, or connects to MCP.
@@ -635,8 +635,8 @@ impl PluginStore {
                 .write(true)
                 .open(self.root.join("registry.lock"))
                 .map_err(|e| e.to_string())?;
-            // Desktop and CLI may mutate the same project from different
-            // processes. The OS releases this advisory lock on close/crash.
+            // Several Desktop processes (windows, background runners) may
+            // mutate the same project. The OS releases this advisory lock on close/crash.
             lock.try_lock()
                 .map_err(|e| format!("Plugin registry is busy; retry the operation: {e}"))?;
             action()

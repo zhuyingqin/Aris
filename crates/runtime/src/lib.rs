@@ -48,7 +48,6 @@ mod project_activity;
 mod project_goal;
 mod project_intent;
 mod prompt;
-mod remote;
 mod reports;
 mod research_memory;
 mod research_memory_v2;
@@ -120,7 +119,7 @@ pub use conversation::{
 };
 pub use event_sink::{
     epoch_secs_now, iso8601_from_epoch_secs, now_iso8601, today_iso, CompactionPhase, EventSink,
-    EventType, JsonlEventSink, MetaLoggingLevel, NoopEventSink, RuntimeEvent, TeeEventSink,
+    EventType, NoopEventSink, RuntimeEvent, TeeEventSink,
     TurnOutcome,
 };
 pub use evidence_ledger::{
@@ -136,8 +135,8 @@ pub use file_ops::{
     abort_large_write, append_file, append_file_with_context, append_file_with_context_expected,
     append_write_chunk, begin_large_write, cleanup_stale_large_writes_at, commit_large_write,
     content_revision, decode_process_text, edit_file, edit_file_with_context,
-    edit_file_with_context_expected, file_revision, glob_search,
-    grep_search, multi_edit_file, multi_edit_file_with_context,
+    edit_file_with_context_expected, file_revision, glob_search, glob_search_with_cancel,
+    grep_search, grep_search_with_cancel, multi_edit_file, multi_edit_file_with_context,
     multi_edit_file_with_context_expected, parse_image_tool_output, read_file,
     read_file_with_images, recover_pending_batch_writes_at, write_file, write_file_with_context,
     write_file_with_context_expected, write_files_with_context_expected, AppendFileOutput,
@@ -197,11 +196,8 @@ pub use mcp_stdio::{
     McpToolCallContent, McpToolCallParams, McpToolCallResult, UnsupportedMcpServer,
 };
 pub use oauth::{
-    clear_oauth_credentials, code_challenge_s256, credentials_path, generate_pkce_pair,
-    generate_state, load_oauth_credentials, loopback_redirect_uri, parse_oauth_callback_query,
-    parse_oauth_callback_request_target, save_oauth_credentials, OAuthAuthorizationRequest,
-    OAuthCallbackParams, OAuthRefreshRequest, OAuthTokenExchangeRequest, OAuthTokenSet,
-    PkceChallengeMethod, PkceCodePair,
+    credentials_path, load_oauth_credentials, save_oauth_credentials, OAuthRefreshRequest,
+    OAuthTokenSet,
 };
 pub use paths::{
     canonicalize, command_exists, migrate_legacy_project_runtime_dirs, plain_path,
@@ -248,11 +244,6 @@ pub use project_intent::{
 pub use prompt::{
     instruction_files_fingerprint, load_system_prompt, prepend_bullets, ContextFile,
     ProjectContext, PromptBuildError, SystemPromptBuilder, SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
-};
-pub use remote::{
-    inherited_upstream_proxy_env, no_proxy_list, read_token, upstream_proxy_ws_url,
-    RemoteSessionContext, UpstreamProxyBootstrap, UpstreamProxyState, DEFAULT_REMOTE_BASE_URL,
-    DEFAULT_SESSION_TOKEN_PATH, DEFAULT_SYSTEM_CA_BUNDLE, NO_PROXY_HOSTS, UPSTREAM_PROXY_ENV_KEYS,
 };
 pub use reports::{
     format_compact_report, format_cost_report, format_status_report, render_config_report,
@@ -431,8 +422,8 @@ pub fn legacy_claude_skills_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// Global interrupt flag set by SIGINT handler. Streaming loops check this
-/// between chunks/iterations to allow Ctrl+C to interrupt long operations.
+/// Global interrupt flag set when the user stops a turn. Streaming loops
+/// check this between chunks/iterations so long operations can be stopped.
 pub static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[must_use]

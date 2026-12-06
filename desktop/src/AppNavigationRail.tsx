@@ -195,7 +195,7 @@ export default function AppNavigationRail({ label, moreLabel, items, moreItems, 
           </div>
         )}
       </div>
-      <div className="app-rail-footer">
+      <div className="app-rail-footer" data-onboarding-target="account-area">
         {footerItems.map((item) => (
           <button
             key={item.id}

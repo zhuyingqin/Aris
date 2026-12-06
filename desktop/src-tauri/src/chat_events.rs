@@ -62,7 +62,6 @@ impl ChatEventLogEntry {
     /// already used, so a log written before every event carried one simply
     /// has no such field and reads as `None`. The child-task timeline uses it
     /// to retain turn attribution without exposing the raw event payload.
-    #[cfg_attr(not(test), allow(dead_code))]
     #[must_use]
     pub fn turn_id(&self) -> Option<&str> {
         self.payload
@@ -1221,6 +1220,10 @@ pub fn replay_events(session_id: &str, events: &[ChatEventLogEntry]) -> ChatEven
                 let blocks = ensure_assistant_turn(&mut turns, event.seq);
                 update_tool_progress(blocks, &event.payload);
             }
+            "tool_started" => {
+                let blocks = ensure_assistant_turn(&mut turns, event.seq);
+                mark_tool_started(blocks, &event.payload);
+            }
             "tool_result" => {
                 let blocks = ensure_assistant_turn(&mut turns, event.seq);
                 append_tool_result(blocks, &event.payload);
@@ -1751,6 +1754,18 @@ fn update_tool_progress(blocks: &mut Vec<Value>, payload: &Value) {
         if let Some(object) = block.as_object_mut() {
             object.insert("progress".to_string(), payload.clone());
         }
+    }
+}
+
+/// The call began executing. Only an existing card is marked: a start for a
+/// call this log never announced has nothing to show.
+fn mark_tool_started(blocks: &mut [Value], payload: &Value) {
+    let id = payload_str(payload, "id");
+    if id.is_empty() {
+        return;
+    }
+    if let Some(object) = find_tool_block_mut(blocks, id, "").and_then(Value::as_object_mut) {
+        object.insert("started".to_string(), Value::Bool(true));
     }
 }
 

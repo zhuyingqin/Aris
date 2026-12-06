@@ -1,5 +1,46 @@
 # ARIS-Code Changelog
 
+## v0.4.96 (2026-12-06)
+
+- **Tools no longer hang, and Stop stops them** — a grep in a large non-git
+  folder could walk node_modules and read multi-GB files for minutes.
+  - grep and glob share a search budget: Stop interrupts them, they give up
+    after 45 seconds, skip files over 16 MiB and binary files, skip dependency
+    folders, and stop once `head_limit` is reached. Results carry a `note`
+    when the search was cut short. glob no longer walks outside the readable
+    roots, and an empty `git ls-files` falls back to a directory walk.
+  - Notebook tools honour Stop; a timed-out cell interrupts its kernel and
+    later cells do not run.
+- **Parallel tool batches work again** — read-only calls in one model message
+  run together (broken since 0.4.60). A batch that mixes local and MCP calls
+  runs the parallel-safe local calls together.
+  - Each batch's results show as soon as that batch finishes.
+  - A new `chat-tool-start` event lets the chat tell "Waiting" (an earlier
+    call in the batch is still running; hover explains) from "Running".
+  - After Stop, calls that never returned show "Interrupted", including
+    grouped tool cards and the folded activity line, instead of "Succeeded".
+  - Late tool events go back to the turn that owns them by tool id.
+- **UI fixes**
+  - The turn-finished bubble moved to the top-right under the header so it no
+    longer covers the composer's model chip and send button.
+  - The empty Scheduled tasks page shows one create button instead of three;
+    the empty list offers Templates, and the heading says there are no tasks.
+  - On narrow windows the Scheduled heading no longer sits under the floating
+    chat-list button.
+- **First-run tour and small screens** — the main window is built hidden,
+  shrunk to the screen's work area, centred, and maximised when the
+  configured size does not fit, so it no longer opens larger than a 1366×768
+  or high-scaling screen. The tour has seven steps (welcome, project,
+  composer, starters, permission, modules, settings), places its card by its
+  measured size, and can be replayed from the avatar menu.
+- **Dead code removed (over 15k lines)** — the unused `remote` module, the
+  OAuth PKCE/callback flow, meta JSONL logging, unregistered Tauri commands
+  (memory governance update/delete, Typeset history, literature RAG search and
+  annotation export) and their frontend wrappers, about 10k lines of unused
+  CSS and i18n keys, the old New Task dialog, the bundled mail connectors,
+  and the unused `@tauri-apps/plugin-updater` npm package. Audit notes are in
+  `docs/audits/`.
+
 ## v0.4.95 (2026-12-05)
 
 - **Smaller model requests** — tool results are trimmed in the copy sent to

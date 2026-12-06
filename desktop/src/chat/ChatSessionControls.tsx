@@ -88,7 +88,7 @@ export function PermissionMenu({
   const close = useRef(() => setOpen(false)).current;
   useDismiss(open, ref, close);
   return (
-    <div className="chat-pill-wrap" ref={ref}>
+    <div className="chat-pill-wrap" ref={ref} data-onboarding-target="permission">
       <button
         className={`chat-pill chat-perm-pill chat-perm-${permission.mode}`}
         onClick={() => setOpen((value) => !value)}

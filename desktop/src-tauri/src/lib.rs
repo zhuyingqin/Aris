@@ -62,6 +62,7 @@ mod typeset_state;
 mod updater;
 mod usage_log;
 mod watcher;
+mod window_fit;
 mod work_task;
 mod workflow;
 
@@ -725,8 +726,20 @@ pub fn run() {
             // frames without an origin of their own (see `harden_app_webview`).
             let main = app.config().app.windows.iter().find(|window| window.label == "main" && !window.create).cloned();
             if let (Some(main), None) = (main, app.get_webview_window("main")) {
-                commands::harden_app_webview(WebviewWindowBuilder::from_config(app.handle(), &main)?)
+                // Built hidden and shown once it fits the screen, so a small
+                // screen never sees the configured size spill past its edges.
+                let window = commands::harden_app_webview(WebviewWindowBuilder::from_config(app.handle(), &main)?)
+                    .visible(false)
                     .build()?;
+                window_fit::fit_to_screen(
+                    &window,
+                    (main.width, main.height),
+                    (main.min_width.unwrap_or(0.0), main.min_height.unwrap_or(0.0)),
+                );
+                if main.visible {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
             }
             register_screenshot_shortcut(app.handle());
             // Retire the old HTTP account before bundled settings can be
@@ -966,8 +979,6 @@ pub fn run() {
             memory::memory_recall_preview,
             memory::memory_governance_search,
             memory::memory_governance_read_scenario,
-            memory::memory_governance_update,
-            memory::memory_governance_delete,
             memory::memory_export,
             newapi::newapi_auth_status,
             newapi::newapi_logout,
@@ -1134,7 +1145,6 @@ pub fn run() {
             paper_reading::paper_reading_ask,
             literature::literature_rag_index_pdf,
             literature::literature_rag_index_library,
-            literature::literature_rag_search,
             literature::literature_rag_status,
             literature::literature_rag_cards,
             literature::literature_pdf_bytes,
@@ -1147,8 +1157,6 @@ pub fn run() {
             literature::literature_attachment_read_text,
             literature::literature_attachment_read_external_text,
             literature::literature_index_attachment_text,
-            literature::literature_read_annotation_export,
-            literature::literature_write_annotation_export,
             knowledge::knowledge_load,
             knowledge::knowledge_search,
             knowledge::knowledge_retrieval_cards_build,
@@ -1245,9 +1253,6 @@ pub fn run() {
             typeset_state::typeset_tracked_changes_save,
             typeset_state::typeset_comment_upsert,
             typeset_state::typeset_comment_delete,
-            typeset_state::typeset_history_create,
-            typeset_state::typeset_history_list,
-            typeset_state::typeset_history_read,
             typeset_state::typeset_revision_capture,
             typeset_state::typeset_revision_list,
             typeset_state::typeset_revision_compare,

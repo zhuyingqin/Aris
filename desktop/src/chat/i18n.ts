@@ -2,7 +2,6 @@ import type { Language } from "../store";
 
 export const CHAT_COPY: Record<Language, {
   newChat: string;
-  scheduledTasks: string;
   closeSidebar: string;
   openSidebar: string;
   noMatchingChats: string;
@@ -10,7 +9,6 @@ export const CHAT_COPY: Record<Language, {
   collapsed: string;
   expanded: string;
   pinnedSection: string;
-  projectsSection: string;
   showMoreChats: string;
   showFewerChats: string;
   collapseProject: (project: string) => string;
@@ -59,6 +57,9 @@ export const CHAT_COPY: Record<Language, {
   compactingContext: string;
   compactionHint: string;
   toolRunning: string;
+  toolQueued: string;
+  toolQueuedHint: string;
+  toolInterrupted: string;
   toolFailed: string;
   toolSucceeded: string;
   toolModified: string;
@@ -86,7 +87,6 @@ export const CHAT_COPY: Record<Language, {
 }> = {
   cn: {
     newChat: "新建任务",
-    scheduledTasks: "定时任务",
     closeSidebar: "关闭对话侧栏",
     openSidebar: "打开对话列表",
     noMatchingChats: "暂无对话",
@@ -94,7 +94,6 @@ export const CHAT_COPY: Record<Language, {
     collapsed: "已折叠",
     expanded: "已展开",
     pinnedSection: "置顶",
-    projectsSection: "项目",
     showMoreChats: "更多对话",
     showFewerChats: "收起对话",
     collapseProject: (project) => `收起项目 ${project}`,
@@ -148,6 +147,9 @@ export const CHAT_COPY: Record<Language, {
     compactingContext: "正在压缩上下文 ·",
     compactionHint: "对话较长，需要先总结较早的历史，可随时停止。",
     toolRunning: "运行中",
+    toolQueued: "等待执行",
+    toolQueuedHint: "同一批中更早的调用还在执行，完成后自动开始",
+    toolInterrupted: "已中断",
     toolFailed: "失败",
     toolSucceeded: "已完成",
     toolModified: "已修改文件",
@@ -174,7 +176,6 @@ export const CHAT_COPY: Record<Language, {
   },
   en: {
     newChat: "New task",
-    scheduledTasks: "Scheduled tasks",
     closeSidebar: "Close chat sidebar",
     openSidebar: "Open chat list",
     noMatchingChats: "No chats yet",
@@ -182,7 +183,6 @@ export const CHAT_COPY: Record<Language, {
     collapsed: "collapsed",
     expanded: "expanded",
     pinnedSection: "Pinned",
-    projectsSection: "Projects",
     showMoreChats: "Show more",
     showFewerChats: "Show less",
     collapseProject: (project) => `Collapse project ${project}`,
@@ -236,6 +236,9 @@ export const CHAT_COPY: Record<Language, {
     compactingContext: "Compacting context ·",
     compactionHint: "This conversation is long, so earlier history is being summarized first. You can stop at any time.",
     toolRunning: "Running",
+    toolQueued: "Waiting",
+    toolQueuedHint: "An earlier call in this batch is still running; this one starts when it finishes",
+    toolInterrupted: "Interrupted",
     toolFailed: "Failed",
     toolSucceeded: "Succeeded",
     toolModified: "Modified file",
@@ -262,7 +265,6 @@ export const CHAT_COPY: Record<Language, {
   },
   es: {
     newChat: "Nueva tarea",
-    scheduledTasks: "Tareas programadas",
     closeSidebar: "Cerrar la barra lateral de chats",
     openSidebar: "Abrir la lista de chats",
     noMatchingChats: "Aún no hay chats",
@@ -270,7 +272,6 @@ export const CHAT_COPY: Record<Language, {
     collapsed: "contraído",
     expanded: "expandido",
     pinnedSection: "Fijados",
-    projectsSection: "Proyectos",
     showMoreChats: "Ver más",
     showFewerChats: "Ver menos",
     collapseProject: (project) => `Contraer el proyecto ${project}`,
@@ -324,6 +325,9 @@ export const CHAT_COPY: Record<Language, {
     compactingContext: "Compactando el contexto ·",
     compactionHint: "La conversación es larga, así que primero se resume el historial anterior. Puedes detenerlo en cualquier momento.",
     toolRunning: "En ejecución",
+    toolQueued: "En espera",
+    toolQueuedHint: "Una llamada anterior de este lote sigue en curso; esta empieza cuando termine",
+    toolInterrupted: "Interrumpida",
     toolFailed: "Falló",
     toolSucceeded: "Completado",
     toolModified: "Archivo modificado",

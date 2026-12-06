@@ -18,7 +18,7 @@ use aris_executor::{
 };
 use runtime::{
     abort_large_write, append_file_with_context_expected, append_write_chunk, begin_large_write,
-    commit_large_write, edit_file_with_context_expected, get_file_change, glob_search, grep_search,
+    commit_large_write, edit_file_with_context_expected, get_file_change, glob_search_with_cancel, grep_search_with_cancel,
     list_file_changes, multi_edit_file_with_context_expected, read_file_with_images,
     record_text_file_change, revert_file_change, write_file_with_context_expected,
     write_files_with_context_expected, ApiRequest, BashCommandInput, BatchWriteRequest,
@@ -929,7 +929,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                             "type": "string",
                             "enum": ["auto", "all", "deepseek", "custom", "bocha", "brave", "exa", "zhihu", "duckduckgo"]
                         },
-                        "description": "Defaults to the account-billed DeepSeek search in Desktop (auto/all). Use deepseek explicitly for the same route. Each successful request with results costs 1 credit; monthly allowance is used first. Legacy providers remain available for explicit selection and headless callers."
+                        "description": "Defaults to the account-billed DeepSeek search in Desktop (auto/all). Use deepseek explicitly for the same route. Each successful request with results costs 1 credit; monthly allowance is used first. Other providers remain available for explicit selection."
                     },
                     "language": {
                         "type": "string",
@@ -1870,8 +1870,10 @@ fn execute_tool_with_cancel_and_progress_in_context(
         "change_get" => from_value::<FileChangeGetInput>(input).and_then(run_change_get),
         "change_revert" => from_value::<FileChangeRevertInput>(input)
             .and_then(|input| run_change_revert(input, context)),
-        "glob_search" => from_value::<GlobSearchInputValue>(input).and_then(run_glob_search),
-        "grep_search" => from_value::<GrepSearchInput>(input).and_then(run_grep_search),
+        "glob_search" => from_value::<GlobSearchInputValue>(input)
+            .and_then(|input| run_glob_search(input, should_cancel)),
+        "grep_search" => from_value::<GrepSearchInput>(input)
+            .and_then(|input| run_grep_search(input, should_cancel)),
         "memory" => from_value::<MemoryInput>(input).and_then(run_memory),
         "session_search" => from_value::<SessionSearchInput>(input).and_then(run_session_search),
         "WebFetch" => from_value::<web::WebFetchInput>(input)
@@ -1928,15 +1930,13 @@ fn execute_tool_with_cancel_and_progress_in_context(
             from_value::<LatexRenderInput>(input).and_then(|input| run_latex_render(input, context))
         }
         "NotebookExecute" => from_value::<notebook::NotebookExecuteInput>(input)
-            .and_then(notebook::run_notebook_execute),
+            .and_then(|input| notebook::run_notebook_execute(input, should_cancel)),
         "NotebookKernel" => from_value::<notebook::NotebookKernelInput>(input)
             .and_then(notebook::run_notebook_kernel),
-        "NotebookRun" => {
-            from_value::<notebook::NotebookRunInput>(input).and_then(notebook::run_notebook_run)
-        }
-        "NotebookSweep" => {
-            from_value::<sweep::SweepSpec>(input).and_then(sweep::run_notebook_sweep)
-        }
+        "NotebookRun" => from_value::<notebook::NotebookRunInput>(input)
+            .and_then(|input| notebook::run_notebook_run(input, should_cancel)),
+        "NotebookSweep" => from_value::<sweep::SweepSpec>(input)
+            .and_then(|spec| sweep::run_notebook_sweep(spec, should_cancel)),
         "TodoWrite" => {
             from_value::<TodoWriteInput>(input).and_then(|input| run_todo_write(input, context))
         }
@@ -2431,13 +2431,22 @@ fn run_change_revert(
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn run_glob_search(input: GlobSearchInputValue) -> Result<String, String> {
-    to_pretty_json(glob_search(&input.pattern, input.path.as_deref()).map_err(io_to_string)?)
+fn run_glob_search(
+    input: GlobSearchInputValue,
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<String, String> {
+    to_pretty_json(
+        glob_search_with_cancel(&input.pattern, input.path.as_deref(), should_cancel)
+            .map_err(io_to_string)?,
+    )
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn run_grep_search(input: GrepSearchInput) -> Result<String, String> {
-    to_pretty_json(grep_search(&input).map_err(io_to_string)?)
+fn run_grep_search(
+    input: GrepSearchInput,
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<String, String> {
+    to_pretty_json(grep_search_with_cancel(&input, should_cancel).map_err(io_to_string)?)
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -3842,17 +3851,6 @@ fn skill_search_roots() -> Vec<std::path::PathBuf> {
     // 4. CODEX_HOME/skills (explicit legacy compat)
     if let Ok(codex_home) = std::env::var("CODEX_HOME") {
         roots.push(std::path::PathBuf::from(codex_home).join("skills"));
-    }
-
-    // 5. ARIS bundled share/skills/ (next to binary)
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
-            let share_skills = bin_dir
-                .parent()
-                .map(|p| p.join("share").join("aris").join("skills"))
-                .unwrap_or_else(|| bin_dir.join("share").join("aris").join("skills"));
-            roots.push(share_skills);
-        }
     }
 
     roots

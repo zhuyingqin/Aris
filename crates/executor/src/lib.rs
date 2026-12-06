@@ -708,8 +708,7 @@ fn is_thinking_request_rejected(message: &str) -> bool {
 
 fn anthropic_open_error(error: &api::ApiError) -> RuntimeError {
     // Tag a "model unavailable on this account" failure (404 not_found_error
-    // from the initial POST) so the CLI can fall back from the default Opus
-    // 4.8 to 4.7.
+    // from the initial POST) so callers stop retrying the same model.
     if error.is_model_unavailable() {
         RuntimeError::model_unavailable(error.to_string())
     } else if openai::is_context_window_exceeded_error(&error.to_string()) {

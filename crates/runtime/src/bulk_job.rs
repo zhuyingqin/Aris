@@ -219,12 +219,6 @@ impl ItemStatus {
         })
     }
 
-    /// Whether the item reached an answer: something found, or confirmed absent.
-    #[must_use]
-    pub fn is_answer(self) -> bool {
-        matches!(self, Self::Done | Self::Empty)
-    }
-
     #[must_use]
     pub fn is_final(self) -> bool {
         !matches!(self, Self::Todo | Self::Running)

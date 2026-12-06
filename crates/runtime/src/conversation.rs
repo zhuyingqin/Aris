@@ -643,8 +643,8 @@ impl std::error::Error for ToolError {}
 pub struct RuntimeError {
     message: String,
     /// Set when the failure was specifically "model not available on this
-    /// account" (Anthropic 404 `not_found_error`). The CLI reads this to
-    /// fall back from the default Opus 4.8 to 4.7. `new()` leaves it false.
+    /// account" (Anthropic 404 `not_found_error`). The compaction summarizer
+    /// treats it as permanent instead of retrying. `new()` leaves it false.
     model_unavailable: bool,
     /// Set when the provider rejected the request because the prompt exceeds
     /// the model's context window (e.g. a 400 "context window exceeds limit").
@@ -663,8 +663,8 @@ impl RuntimeError {
         }
     }
 
-    /// Construct an error flagged as "model unavailable" so the CLI can
-    /// drive the default-model fallback (Opus 4.8 to 4.7).
+    /// Construct an error flagged as "model unavailable": retrying the same
+    /// model cannot succeed.
     #[must_use]
     pub fn model_unavailable(message: impl Into<String>) -> Self {
         Self {
@@ -1286,18 +1286,6 @@ where
         self
     }
 
-    /// Add the token estimate for provider request material that lives outside
-    /// [`Session`], such as serialized tool schemas. System-prompt overhead is
-    /// counted automatically by the constructor.
-    #[must_use]
-    pub fn with_additional_context_overhead_estimated_tokens(mut self, tokens: usize) -> Self {
-        self.base_context_overhead_estimated_tokens = self
-            .base_context_overhead_estimated_tokens
-            .saturating_add(tokens);
-        self.refresh_context_overhead();
-        self
-    }
-
     /// Supply per-tool serialized schema token estimates so overhead tracking
     /// matches the actual active tool subset whenever dynamic tool routing is
     /// enabled, rather than counting every deferred tool in the full catalog.
@@ -1819,6 +1807,11 @@ where
                 source.checkpoint(&self.session)?;
             }
             let mut turn_tool_results = checkpoint_refusals;
+            // How many of `turn_tool_results` the listener has already seen.
+            // Results are announced as each group finishes, not once the whole
+            // message is done: a slow call further down must not keep a
+            // finished one looking "running" in the UI.
+            let mut announced_tool_results = 0usize;
             let mut pending_iter = pending_tool_uses.into_iter().peekable();
             let mut interrupted = false;
             let mut browser_timeout_loop_stop = None;
@@ -2083,6 +2076,11 @@ where
                     }
                     turn_tool_results.extend(blocks);
                 }
+                announce_tool_results(
+                    &mut self.tool_result_listener,
+                    &turn_tool_results,
+                    &mut announced_tool_results,
+                );
                 if group_interrupted || self.cancellation_requested() {
                     for (tool_use_id, tool_name, _input) in pending_iter.by_ref() {
                         turn_tool_results
@@ -2132,18 +2130,19 @@ where
                         *output = append_tool_result_note(std::mem::take(output), &nudge);
                     }
                 }
+                // Results already announced per group are not sent again; the
+                // nudge appended above is model guidance, not something the
+                // user's card needs.
+                announce_tool_results(
+                    &mut self.tool_result_listener,
+                    &turn_tool_results,
+                    &mut announced_tool_results,
+                );
                 let result_message = ConversationMessage {
                     role: MessageRole::Tool,
                     blocks: turn_tool_results,
                     usage: None,
                 };
-                if let Some(listener) = self.tool_result_listener.as_mut() {
-                    for block in &result_message.blocks {
-                        if matches!(block, ContentBlock::ToolResult { .. }) {
-                            listener(block);
-                        }
-                    }
-                }
                 self.session.messages.push(result_message.clone());
                 tool_results.push(result_message);
             }
@@ -4694,6 +4693,22 @@ fn format_hook_message(result: &HookRunResult, fallback: &str) -> String {
 
 /// Append a runtime-generated note to a tool result. The note carries its own
 /// attribution, so unlike hook feedback it needs no label.
+/// Hand the tool results the listener has not seen yet to it, in order.
+fn announce_tool_results(
+    listener: &mut Option<Box<dyn FnMut(&ContentBlock) + Send>>,
+    results: &[ContentBlock],
+    announced: &mut usize,
+) {
+    if let Some(listener) = listener.as_mut() {
+        for block in results.iter().skip(*announced) {
+            if matches!(block, ContentBlock::ToolResult { .. }) {
+                listener(block);
+            }
+        }
+    }
+    *announced = results.len();
+}
+
 fn append_tool_result_note(output: String, note: &str) -> String {
     if output.trim().is_empty() {
         return note.to_string();

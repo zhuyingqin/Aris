@@ -791,7 +791,7 @@ function ChatComposer({
           onStop={computerUse.onStop}
         />
       )}
-      <div className="chat-input">
+      <div className="chat-input" data-onboarding-target="composer">
         {dragging && <div className="chat-drop-overlay">{copy.dropFiles}</div>}
         <input
           ref={fileInputRef}

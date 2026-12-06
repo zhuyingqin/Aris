@@ -9,14 +9,15 @@ use flate2::{write::ZlibEncoder, Compression};
 
 use super::{
     abort_large_write, append_file, append_write_chunk, begin_large_write,
-    cleanup_stale_large_writes_at, commit_large_write, content_revision, display_path, edit_file,
+    cleanup_stale_large_writes_at, collect_search_files_walk, commit_large_write, content_revision,
+    display_path, edit_file,
     edit_file_with_context_expected, glob_search, grep_search, multi_edit_file,
     multi_edit_file_with_context_expected, read_file, read_file_with_images,
     recover_pending_batch_writes_at, write_file, write_files_with_context_expected,
     BatchWriteJournal, BatchWriteJournalEntry, BatchWriteRequest, FileChange,
     FileRevisionConflictError, GrepSearchInput, MultiEditOperation, MultiEditValidationError,
     ReadFileResult, BATCH_WRITE_JOURNAL_DIR_NAME, MAX_READ_FILE_CONTENT_CHARS,
-    MAX_READ_IMAGE_BYTES, READONLY_ROOTS_ENV,
+    read_grep_candidate, SearchBudget, MAX_READ_IMAGE_BYTES, READONLY_ROOTS_ENV, GREP_MAX_FILE_BYTES,
 };
 use crate::FileMutationContext;
 
@@ -1356,6 +1357,103 @@ fn glob_and_grep_fast_paths_respect_gitignore() {
     .expect("grep should succeed");
     assert_eq!(grep_output.num_files, 1);
     assert!(grep_output.filenames[0].ends_with("src/lib.rs"));
+
+    std::fs::remove_dir_all(dir).expect("cleanup temp dir");
+}
+
+fn no_stop() -> SearchBudget<'static> {
+    SearchBudget {
+        started: std::time::Instant::now(),
+        should_cancel: &|| false,
+    }
+}
+
+#[test]
+fn grep_walk_skips_dependency_folders_below_the_root_only() {
+    let dir = temp_path("grep-walk-skip");
+    std::fs::create_dir_all(dir.join("src")).expect("src dir");
+    std::fs::create_dir_all(dir.join("node_modules").join("pkg")).expect("node_modules dir");
+    std::fs::create_dir_all(dir.join("__pycache__")).expect("pycache dir");
+    std::fs::write(dir.join("src").join("a.txt"), "needle\n").expect("source file");
+    std::fs::write(dir.join("node_modules").join("pkg").join("b.txt"), "needle\n").expect("dep");
+    std::fs::write(dir.join("__pycache__").join("c.txt"), "needle\n").expect("cache");
+
+    let files = collect_search_files_walk(&dir, &no_stop()).0;
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with("src/a.txt") || files[0].ends_with("src\\a.txt"));
+
+    // Searching inside a skipped folder on purpose still works.
+    let inside = collect_search_files_walk(&dir.join("node_modules"), &no_stop()).0;
+    assert_eq!(inside.len(), 1, "{inside:?}");
+
+    std::fs::remove_dir_all(dir).expect("cleanup temp dir");
+}
+
+#[test]
+fn grep_candidates_skip_binary_and_oversized_files_without_reading_them_whole() {
+    let dir = temp_path("grep-candidates");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let text = dir.join("notes.md");
+    std::fs::write(&text, "plain text\n").expect("text");
+    let binary = dir.join("blob.bin");
+    std::fs::write(&binary, b"PK\x03\x04\x00\x00needle").expect("binary");
+    let large = dir.join("train.parquet");
+    std::fs::File::create(&large)
+        .and_then(|file| file.set_len(GREP_MAX_FILE_BYTES + 1))
+        .expect("large file");
+
+    let mut skipped_large = 0;
+    assert_eq!(
+        read_grep_candidate(&text, &mut skipped_large).as_deref(),
+        Some("plain text\n")
+    );
+    assert_eq!(read_grep_candidate(&binary, &mut skipped_large), None);
+    assert_eq!(skipped_large, 0, "binary files are not counted as oversized");
+    assert_eq!(read_grep_candidate(&large, &mut skipped_large), None);
+    assert_eq!(skipped_large, 1);
+
+    std::fs::remove_dir_all(dir).expect("cleanup temp dir");
+}
+
+#[test]
+fn grep_reports_oversized_files_it_skipped_and_stops_at_head_limit() {
+    let _lock = crate::test_env_lock();
+    let _env = EnvGuard::unset("ARIS_WORKSPACE_ROOT");
+    let dir = temp_path("grep-note");
+    std::fs::create_dir_all(&dir).expect("dir");
+    for index in 0..5 {
+        std::fs::write(dir.join(format!("f{index}.txt")), "needle\n").expect("match file");
+    }
+    std::fs::File::create(dir.join("huge.log"))
+        .and_then(|file| file.set_len(GREP_MAX_FILE_BYTES + 1))
+        .expect("large file");
+
+    let input = |head_limit| GrepSearchInput {
+        pattern: String::from("needle"),
+        path: Some(dir.to_string_lossy().into_owned()),
+        glob: None,
+        output_mode: Some(String::from("files_with_matches")),
+        before: None,
+        after: None,
+        context_short: None,
+        context: None,
+        line_numbers: None,
+        case_insensitive: None,
+        file_type: None,
+        head_limit,
+        offset: None,
+        multiline: None,
+    };
+
+    let all = grep_search(&input(None)).expect("grep");
+    assert_eq!(all.num_files, 5);
+    assert_eq!(all.applied_limit, None);
+    let note = all.note.expect("oversized file is reported");
+    assert!(note.contains("Skipped 1 file(s) larger than 16 MiB"), "{note}");
+
+    let limited = grep_search(&input(Some(2))).expect("grep");
+    assert_eq!(limited.num_files, 2);
+    assert_eq!(limited.applied_limit, Some(2), "truncation stays visible");
 
     std::fs::remove_dir_all(dir).expect("cleanup temp dir");
 }

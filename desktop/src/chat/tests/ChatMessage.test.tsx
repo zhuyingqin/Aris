@@ -159,6 +159,44 @@ describe("ChatMessage rendering", () => {
     expect(container.querySelector(".chat-tool-group .tool-group-count")?.textContent).toBe("2/2");
   });
 
+  it("does not report a stopped tool group, or the fold around it, as a success", () => {
+    const { container } = render(<ChatMessage
+      turn={{ id: "parallel-stopped", role: "assistant", blocks: [
+        { kind: "tool", id: "s1", name: "bash", input: "{}", output: "", interrupted: true },
+        { kind: "tool", id: "s2", name: "bash", input: "{}", output: "", interrupted: true },
+      ] }}
+      canRetry={false} onEdit={() => undefined} onRetry={() => undefined} onContinue={() => undefined}
+    />);
+    const group = container.querySelector(".chat-tool-group")!;
+    expect(group.classList.contains("tool-warning")).toBe(true);
+    expect(group.querySelector(".tool-status-label")?.textContent).not.toMatch(/成功|Succeeded/);
+
+    const folded = render(<ChatMessage
+      turn={{ id: "fold-stopped", role: "assistant", blocks: [
+        { kind: "thinking", thinking: "a" },
+        { kind: "tool", id: "f1", name: "read_file", input: "{}", output: "ok" },
+        { kind: "tool", id: "f2", name: "bash", input: "{}", output: "", interrupted: true },
+        { kind: "tool", id: "f3", name: "grep_search", input: "{}", output: "", interrupted: true },
+      ] }}
+      canRetry={false} onEdit={() => undefined} onRetry={() => undefined} onContinue={() => undefined}
+    />);
+    expect(folded.container.querySelector(".chat-activity-fold")?.classList.contains("is-warning")).toBe(true);
+  });
+
+  it("explains on hover why a queued call is waiting", () => {
+    const { container } = render(<ChatMessage
+      turn={{ id: "queued-hint", role: "assistant", streaming: true, blocks: [
+        { kind: "tool", id: "q1", name: "bash", input: "{}", started: true },
+        { kind: "tool", id: "q2", name: "read_file", input: "{}", queued: true },
+      ] }}
+      canRetry={false} onEdit={() => undefined} onRetry={() => undefined} onContinue={() => undefined}
+    />);
+    const queued = container.querySelector(".chat-tool.tool-queued .tool-status-label");
+    expect(queued?.getAttribute("title")).toBeTruthy();
+    const running = container.querySelector(".chat-tool.tool-running .tool-status-label");
+    expect(running?.getAttribute("title")).toBeNull();
+  });
+
   it("keeps live LaTeX output in one stable viewport and follows it only from the end", () => {
     const message = (stdoutTail: string, stderrTail: string | null = null) => (
       <ChatMessage

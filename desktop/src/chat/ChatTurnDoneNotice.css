@@ -1,8 +1,10 @@
-/* Finished-turn bubbles, bottom-right above everything but the error toast. */
+/* Finished-turn bubbles, top-right under the page header (where the error
+   toast also lives) so they never cover the composer's model chip or send
+   button at the bottom of the chat. */
 .turn-done-stack {
   position: fixed;
   right: 18px;
-  bottom: 18px;
+  top: calc(var(--app-titlebar-height, 36px) + var(--app-header-height, 44px) + 12px);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -126,7 +128,7 @@
 }
 
 @keyframes turn-done-in {
-  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  from { opacity: 0; transform: translateY(-10px) scale(0.97); }
   to { opacity: 1; transform: none; }
 }
 

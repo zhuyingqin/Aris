@@ -5732,7 +5732,7 @@ pub fn library_import_bibliography_at(
 }
 
 /// Export records projected from the canonical SQLite store.  This intentionally
-/// reads the same projection used by the Desktop and CLI instead of treating
+/// reads the same projection used by Desktop instead of treating
 /// `papers/library.json` as an independently writable bibliography database.
 pub fn library_export_bibliography_at(
     base: &Path,

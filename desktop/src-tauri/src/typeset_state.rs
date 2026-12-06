@@ -350,30 +350,6 @@ pub struct TypesetChangeProposal {
     review_draft: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TypesetHistoryEntry {
-    id: String,
-    path: String,
-    content: String,
-    version: String,
-    label: Option<String>,
-    reason: String,
-    created_at_ms: u128,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TypesetHistorySummary {
-    id: String,
-    path: String,
-    version: String,
-    label: Option<String>,
-    reason: String,
-    created_at_ms: u128,
-    bytes: usize,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TypesetProjectSearchMatch {
@@ -2537,12 +2513,12 @@ pub fn typeset_change_proposal_clear(path: String) -> Result<(), String> {
     remove_if_present(state_path(&root, "proposals", &format!("{key}.json")))
 }
 
-/// Carry a file's path-keyed Typeset state — comments, per-file history,
-/// recovery drafts and review proposals — over to its new name after a
+/// Carry a file's path-keyed Typeset state — comments, recovery drafts,
+/// tracked changes and review proposals — over to its new name after a
 /// rename or move (`to` may be a directory: every file in it moves).
 ///
 /// That state is filed under a hash of the workspace path, so a rename used to
-/// orphan it: the file's comments simply vanished, and its history with them.
+/// orphan it: the file's comments simply vanished.
 pub(crate) fn migrate_path_state(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
     let moves = if to.is_dir() {
         WalkDir::new(to)
@@ -2568,18 +2544,6 @@ pub(crate) fn migrate_path_state(root: &Path, from: &Path, to: &Path) -> Result<
             if source.is_file() {
                 move_path_state_file(&source, &state_path(root, area, &format!("{new_key}.json")), &old_path, &new_path)?;
             }
-        }
-        let history = state_path(root, "history", &old_key);
-        if history.is_dir() {
-            let target = state_path(root, "history", &new_key);
-            fs::create_dir_all(&target).map_err(|error| error.to_string())?;
-            for entry in fs::read_dir(&history).map_err(|error| error.to_string())?.flatten() {
-                let path = entry.path();
-                if path.is_file() {
-                    move_path_state_file(&path, &target.join(entry.file_name()), &old_path, &new_path)?;
-                }
-            }
-            let _ = fs::remove_dir(&history);
         }
     }
     Ok(())
@@ -2754,107 +2718,6 @@ pub fn typeset_comment_delete(path: String, id: String) -> Result<(), String> {
     write_json(&path, &comments)?;
     record_project_mutation(&root, "comment-delete", "user", "comment", Some(id))?;
     Ok(())
-}
-
-fn history_summary(entry: &TypesetHistoryEntry) -> TypesetHistorySummary {
-    TypesetHistorySummary {
-        id: entry.id.clone(),
-        path: entry.path.clone(),
-        version: entry.version.clone(),
-        label: entry.label.clone(),
-        reason: entry.reason.clone(),
-        created_at_ms: entry.created_at_ms,
-        bytes: entry.content.len(),
-    }
-}
-
-fn history_entries(directory: &Path) -> Result<Vec<(PathBuf, TypesetHistoryEntry)>, String> {
-    let mut entries = Vec::new();
-    let read = match fs::read_dir(directory) {
-        Ok(read) => read,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(entries),
-        Err(error) => return Err(error.to_string()),
-    };
-    for item in read {
-        let path = item.map_err(|error| error.to_string())?.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        if let Some(entry) = read_json::<TypesetHistoryEntry>(&path)? {
-            entries.push((path, entry));
-        }
-    }
-    entries.sort_by(|left, right| right.1.created_at_ms.cmp(&left.1.created_at_ms));
-    Ok(entries)
-}
-
-#[tauri::command]
-pub fn typeset_history_create(
-    path: String,
-    content: String,
-    label: Option<String>,
-    reason: String,
-) -> Result<TypesetHistorySummary, String> {
-    validate_content(&content)?;
-    let (root, relative, key) = source_identity(&path)?;
-    create_history_at(&root, relative, key, content, label, reason)
-}
-
-fn create_history_at(
-    root: &Path,
-    relative: String,
-    key: String,
-    content: String,
-    label: Option<String>,
-    reason: String,
-) -> Result<TypesetHistorySummary, String> {
-    let version = format!("sha256:{:x}", Sha256::digest(content.as_bytes()));
-    let directory = state_path(root, "history", &key);
-    if let Some((_, existing)) = history_entries(&directory)?
-        .into_iter()
-        .find(|(_, entry)| entry.version == version && entry.label == label)
-    {
-        return Ok(history_summary(&existing));
-    }
-    let created_at_ms = now_ms();
-    let id = format!("{created_at_ms}-{}", &version[7..19]);
-    let entry = TypesetHistoryEntry {
-        id: id.clone(),
-        path: relative,
-        content,
-        version,
-        label: label.and_then(|value| {
-            let value = value.trim().chars().take(120).collect::<String>();
-            (!value.is_empty()).then_some(value)
-        }),
-        reason: reason.trim().chars().take(80).collect(),
-        created_at_ms,
-    };
-    write_json(&directory.join(format!("{id}.json")), &entry)?;
-    Ok(history_summary(&entry))
-}
-
-#[tauri::command]
-pub fn typeset_history_list(path: String) -> Result<Vec<TypesetHistorySummary>, String> {
-    let (root, _, key) = source_identity(&path)?;
-    Ok(history_entries(&state_path(&root, "history", &key))?
-        .iter()
-        .map(|(_, entry)| history_summary(entry))
-        .collect())
-}
-
-#[tauri::command]
-pub fn typeset_history_read(path: String, id: String) -> Result<TypesetHistoryEntry, String> {
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '-')
-    {
-        return Err("invalid Typeset history id".to_string());
-    }
-    let (root, _, key) = source_identity(&path)?;
-    read_json(&state_path(&root, "history", &key).join(format!("{id}.json")))?
-        .ok_or_else(|| "Typeset history entry not found".to_string())
 }
 
 /// The LaTeX sources of one project: everything under `scope` (the folder the
@@ -3386,29 +3249,6 @@ mod tests {
             Some("reject"),
             "the answer already given has to survive the next action"
         );
-    }
-
-    #[test]
-    fn history_is_sorted_newest_first() {
-        let root = tempfile::tempdir().expect("tempdir");
-        for (id, created_at_ms) in [("old", 1), ("new", 2)] {
-            write_json(
-                &root.path().join(format!("{id}.json")),
-                &TypesetHistoryEntry {
-                    id: id.to_string(),
-                    path: "main.tex".to_string(),
-                    content: id.to_string(),
-                    version: id.to_string(),
-                    label: None,
-                    reason: "save".to_string(),
-                    created_at_ms,
-                },
-            )
-            .expect("write history");
-        }
-        let entries = history_entries(root.path()).expect("history");
-        assert_eq!(entries[0].1.id, "new");
-        assert_eq!(entries[1].1.id, "old");
     }
 
     #[test]
@@ -4304,7 +4144,7 @@ mod tests {
         assert_eq!(fs::read(workspace.join("bom.tex")).unwrap(), expected_bom);
     }
     #[test]
-    fn comments_and_history_follow_a_renamed_file_and_folder() {
+    fn comments_follow_a_renamed_file_and_folder() {
         let root = tempfile::tempdir().expect("tempdir");
         let workspace = root.path().canonicalize().expect("canonical root");
         let key = |path: &str| format!("{:x}", Sha256::digest(path.as_bytes()));
@@ -4314,12 +4154,6 @@ mod tests {
             &serde_json::json!([{ "id": "c1", "path": "chapters/intro.tex", "body": "note" }]),
         )
         .expect("comment");
-        write_json(
-            &state_path(&workspace, "history", &key("chapters/intro.tex")).join("h1.json"),
-            &serde_json::json!({ "id": "h1", "path": "chapters/intro.tex" }),
-        )
-        .expect("history");
-
         fs::rename(workspace.join("chapters"), workspace.join("parts")).expect("rename folder");
         migrate_path_state(&workspace, &workspace.join("chapters"), &workspace.join("parts")).expect("migrate");
 
@@ -4328,11 +4162,5 @@ mod tests {
             .expect("comment moved");
         assert_eq!(moved[0]["path"], "parts/intro.tex");
         assert!(!comments_path(&workspace, &key("chapters/intro.tex")).exists());
-        let history: serde_json::Value = read_json(
-            &state_path(&workspace, "history", &key("parts/intro.tex")).join("h1.json"),
-        )
-        .expect("read")
-        .expect("history moved");
-        assert_eq!(history["path"], "parts/intro.tex");
     }
 }

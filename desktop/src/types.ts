@@ -1697,6 +1697,12 @@ export type ChatBlock =
       scheduleApproval?: ScheduleApprovalCard;
       /** JobStart only: the job it asks to start. */
       jobApproval?: JobApprovalCard;
+      /** The backend began executing this call (`chat-tool-start`). */
+      started?: boolean;
+      /** Requested but waiting behind a sibling call that is executing. */
+      queued?: boolean;
+      /** The turn ended (Stop or failure) before this call returned. */
+      interrupted?: boolean;
     };
 
 export interface ChatToolProgress {

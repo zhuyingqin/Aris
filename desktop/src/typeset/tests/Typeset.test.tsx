@@ -56,9 +56,6 @@ const mocks = vi.hoisted(() => ({
   typesetChangeProposalClear: vi.fn(),
   typesetChangeProposalLoad: vi.fn(),
   typesetChangeProposalSave: vi.fn(),
-  typesetHistoryCreate: vi.fn(),
-  typesetHistoryList: vi.fn(),
-  typesetHistoryRead: vi.fn(),
   typesetRevisionCapture: vi.fn(),
   typesetRevisionList: vi.fn(),
   typesetRevisionCompare: vi.fn(),
@@ -187,9 +184,6 @@ vi.mock("../../api/tauri", () => ({
   typesetChangeProposalClear: mocks.typesetChangeProposalClear,
   typesetChangeProposalLoad: mocks.typesetChangeProposalLoad,
   typesetChangeProposalSave: mocks.typesetChangeProposalSave,
-  typesetHistoryCreate: mocks.typesetHistoryCreate,
-  typesetHistoryList: mocks.typesetHistoryList,
-  typesetHistoryRead: mocks.typesetHistoryRead,
   typesetRevisionCapture: mocks.typesetRevisionCapture,
   typesetRevisionList: mocks.typesetRevisionList,
   typesetRevisionCompare: mocks.typesetRevisionCompare,
@@ -442,9 +436,6 @@ beforeEach(() => {
   mocks.typesetChangeProposalClear.mockReset().mockResolvedValue(undefined);
   mocks.typesetChangeProposalLoad.mockReset().mockResolvedValue(null);
   mocks.typesetChangeProposalSave.mockReset().mockImplementation((_path, proposal) => Promise.resolve(proposal));
-  mocks.typesetHistoryCreate.mockReset().mockResolvedValue({ id: "history", path: "sections/local.tex", version: "v", label: null, reason: "save", createdAtMs: 1, bytes: 1 });
-  mocks.typesetHistoryList.mockReset().mockResolvedValue([]);
-  mocks.typesetHistoryRead.mockReset().mockResolvedValue({ id: "history", path: "sections/local.tex", content: "", version: "v", label: null, reason: "save", createdAtMs: 1 });
   mocks.typesetRevisionCapture.mockReset().mockResolvedValue({ id: "revision", parentRevisionId: null, label: null, reason: "save", actor: "user", origin: "editor", evidence: null, createdAtMs: 1, files: [], comments: [], operations: [] });
   mocks.typesetRevisionList.mockReset().mockResolvedValue([]);
   mocks.typesetRevisionCompare.mockReset().mockResolvedValue({ baseRevisionId: "base", targetRevisionId: "revision", operations: [] });

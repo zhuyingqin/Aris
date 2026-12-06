@@ -556,7 +556,7 @@ fn is_internal_session_user_message(message: &runtime::ConversationMessage) -> b
 /// gaps, which used to reset active tools back to the bare core set mid-task.
 /// Scanning the last `max_recent_turns` real user turns recovers the MCP and
 /// collaboration tools the conversation was actively using without duplicating
-/// state across Desktop and CLI.
+/// state across Desktop surfaces.
 #[must_use]
 pub fn derive_session_tool_carry_forward(
     session: &Session,
@@ -1976,11 +1976,14 @@ where
         }
     }
 
-    fn execute_batch(&mut self, invocations: &[ToolInvocation]) -> Vec<Result<String, ToolError>> {
+    fn execute_output_batch(
+        &mut self,
+        invocations: &[ToolInvocation],
+    ) -> Vec<Result<ToolOutput, ToolError>> {
         if invocations.iter().all(|invocation| {
             invocation.tool_name != "ToolSearch" && !self.tool_names.contains(&invocation.tool_name)
         }) {
-            return self.inner.execute_batch(invocations);
+            return self.inner.execute_output_batch(invocations);
         }
         // An MCP call is stateful and stays serial, but its presence should
         // not turn independent local read-only calls into a serial batch.
@@ -1995,21 +1998,21 @@ where
             .map(|(index, invocation)| (index, invocation.clone()))
             .collect::<Vec<_>>();
         let mut results = (0..invocations.len()).map(|_| None).collect::<Vec<_>>();
-        if !parallel_local.is_empty() {
+        if parallel_local.len() > 1 {
             let batch = parallel_local
                 .iter()
                 .map(|(_, invocation)| invocation.clone())
                 .collect::<Vec<_>>();
             for ((index, _), result) in parallel_local
                 .into_iter()
-                .zip(self.inner.execute_batch(&batch))
+                .zip(self.inner.execute_output_batch(&batch))
             {
                 results[index] = Some(result);
             }
         }
         for (index, invocation) in invocations.iter().enumerate() {
             if results[index].is_none() {
-                results[index] = Some(self.execute_with_id(
+                results[index] = Some(self.execute_output_with_id(
                     &invocation.tool_use_id,
                     &invocation.tool_name,
                     &invocation.input,
@@ -2019,27 +2022,6 @@ where
         results
             .into_iter()
             .map(|result| result.expect("every tool invocation must produce a result"))
-            .collect()
-    }
-
-    fn execute_output_batch(
-        &mut self,
-        invocations: &[ToolInvocation],
-    ) -> Vec<Result<ToolOutput, ToolError>> {
-        if invocations.iter().all(|invocation| {
-            invocation.tool_name != "ToolSearch" && !self.tool_names.contains(&invocation.tool_name)
-        }) {
-            return self.inner.execute_output_batch(invocations);
-        }
-        invocations
-            .iter()
-            .map(|invocation| {
-                self.execute_output_with_id(
-                    &invocation.tool_use_id,
-                    &invocation.tool_name,
-                    &invocation.input,
-                )
-            })
             .collect()
     }
 

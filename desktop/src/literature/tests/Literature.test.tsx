@@ -35,8 +35,6 @@ const mocks = vi.hoisted(() => ({
   literatureAttachmentReadText: vi.fn(),
   literatureExportBibliography: vi.fn(),
   literatureWriteBibliographyExport: vi.fn(),
-  literatureReadAnnotationExport: vi.fn(),
-  literatureWriteAnnotationExport: vi.fn(),
   literatureLlm: vi.fn(),
   literatureReviewLlm: vi.fn(),
   literatureLlmVision: vi.fn(),
@@ -48,7 +46,6 @@ const mocks = vi.hoisted(() => ({
   literatureRagIndexLibrary: vi.fn(),
   literatureRagStatus: vi.fn(),
   literatureRagCards: vi.fn(),
-  literatureRagSearch: vi.fn(),
   knowledgeRetrievalCardsBuild: vi.fn(),
   projectRagSearch: vi.fn(),
   projectRagAnswer: vi.fn(),
@@ -90,8 +87,6 @@ vi.mock("../../api/tauri", () => ({
   literatureAttachmentReadText: mocks.literatureAttachmentReadText,
   literatureExportBibliography: mocks.literatureExportBibliography,
   literatureWriteBibliographyExport: mocks.literatureWriteBibliographyExport,
-  literatureReadAnnotationExport: mocks.literatureReadAnnotationExport,
-  literatureWriteAnnotationExport: mocks.literatureWriteAnnotationExport,
   literatureLlm: mocks.literatureLlm,
   literatureReviewLlm: mocks.literatureReviewLlm,
   literatureLlmVision: mocks.literatureLlmVision,
@@ -101,7 +96,6 @@ vi.mock("../../api/tauri", () => ({
   literatureRagIndexLibrary: mocks.literatureRagIndexLibrary,
   literatureRagStatus: mocks.literatureRagStatus,
   literatureRagCards: mocks.literatureRagCards,
-  literatureRagSearch: mocks.literatureRagSearch,
   knowledgeRetrievalCardsBuild: mocks.knowledgeRetrievalCardsBuild,
   projectRagSearch: mocks.projectRagSearch,
   projectRagAnswer: mocks.projectRagAnswer,
@@ -424,8 +418,6 @@ beforeEach(() => {
     mimeType: "text/csv",
   });
   mocks.literatureAttachmentOpen.mockReset().mockResolvedValue(undefined);
-  mocks.literatureReadAnnotationExport.mockReset().mockResolvedValue({ annotations: [], notes: [] });
-  mocks.literatureWriteAnnotationExport.mockReset().mockResolvedValue(undefined);
   // Default: no executor configured, so screening/brief fall back to the
   // offline heuristic. Individual tests opt into the LLM path.
   mocks.literatureLlm.mockReset().mockRejectedValue(new Error("no executor configured"));
@@ -519,7 +511,6 @@ beforeEach(() => {
       },
     }],
   });
-  mocks.literatureRagSearch.mockReset().mockResolvedValue({ query: "", results: [] });
   mocks.knowledgeRetrievalCardsBuild.mockReset().mockResolvedValue({
     attempted: 2,
     generated: 2,

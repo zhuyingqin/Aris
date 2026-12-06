@@ -109,6 +109,40 @@ export function patchLastAssistantTurn(
   return copy;
 }
 
+/** Patch the assistant turn that owns tool call `toolId`, falling back to
+ * the last assistant turn. Tool events used to always land on the last turn,
+ * so a stopped turn's late result was written onto the next turn's card. */
+export function patchToolOwnerTurn(
+  turns: ChatTurn[],
+  toolId: string | undefined,
+  fn: (turn: ChatTurn) => ChatTurn,
+): ChatTurn[] {
+  if (toolId) {
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
+      const turn = turns[index];
+      if (turn.role !== "assistant") continue;
+      if (!turn.blocks.some((block) => block.kind === "tool" && block.id === toolId)) continue;
+      const copy = turns.slice();
+      copy[index] = fn(turn);
+      if (copy[index].blocks !== turn.blocks) noteTurnActivity(copy[index].blocks);
+      return copy;
+    }
+  }
+  return patchLastAssistantTurn(turns, fn);
+}
+
+/** Close the cards of a turn that ended without their results: nothing more
+ * will arrive for them, and a spinner would claim work is still going on. */
+export function interruptPendingTools(blocks: ChatBlock[]): ChatBlock[] {
+  let changed = false;
+  const next = blocks.map((block) => {
+    if (block.kind !== "tool" || block.output !== undefined) return block;
+    changed = true;
+    return { ...block, output: "", interrupted: true, queued: false };
+  });
+  return changed ? next : blocks;
+}
+
 export function migrateTurn(raw: Partial<ChatTurn> & Record<string, unknown>): ChatTurn {
   const blocks = Array.isArray(raw.blocks) ? raw.blocks as ChatBlock[] : [];
   if (blocks.length === 0 && typeof raw.text === "string" && raw.text.trim()) {

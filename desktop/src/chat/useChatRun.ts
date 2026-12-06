@@ -44,6 +44,8 @@ import { CHAT_COPY } from "./i18n";
 import {
   cleanChatTitle,
   patchLastAssistantTurn,
+  patchToolOwnerTurn,
+  interruptPendingTools,
   shouldRequestChatTitle,
   textFromTurn,
   finalReplyFromTurn,
@@ -298,6 +300,14 @@ export function useChatRun({
     });
   }, [patchTurns]);
 
+  const patchToolTurn = useCallback((
+    sessionId: string,
+    toolId: string | undefined,
+    fn: (turn: ChatTurn) => ChatTurn,
+  ) => {
+    patchTurns(sessionId, (turns) => patchToolOwnerTurn(turns, toolId, fn));
+  }, [patchTurns]);
+
   const suggestTitle = useCallback((sessionId: string, nextTurns: ChatTurn[]) => {
     if (!isTauri() || titleRequests.current.has(sessionId)) return;
     const session = allSessionsRef.current.find((item) => item.id === sessionId);
@@ -434,6 +444,8 @@ export function useChatRun({
         const nextError = visibleError ?? (stopped ? turn.error : undefined);
         return {
           ...turn,
+          // No result will come for a call the ended turn never answered.
+          blocks: interruptPendingTools(turn.blocks),
           streaming: false,
           error: nextError,
           stopped: stopped && !nextError,
@@ -522,6 +534,7 @@ export function useChatRun({
   const { run, stop, runningSessionIds } = useChatStream({
     language,
     patchAssistant,
+    patchToolTurn,
     onComplete,
     onError,
     onContextCompacted: handleContextCompacted,

@@ -210,8 +210,14 @@ function ToolCall({ block, imagePreviews }: { block: Extract<ChatBlock, { kind: 
   const language = useStore((state) => state.language);
   const toolCopy = CHAT_COPY[language];
   const running = block.output === undefined;
+  // Requested, but a sibling call of the same message is executing first.
+  const queued = running && block.queued === true && !block.started;
   const evidenceCount = evidenceSearch?.items.length ?? 0;
-  const status = somniImage
+  const status = block.interrupted
+    ? toolCopy.toolInterrupted
+    : queued
+    ? toolCopy.toolQueued
+    : somniImage
     ? running
       ? tr(language, "正在通过 Somni 生成图片", "Generating through Somni", "Generando con Somni")
       : block.isError
@@ -253,9 +259,13 @@ function ToolCall({ block, imagePreviews }: { block: Extract<ChatBlock, { kind: 
   // A refusal outranks the generic error styling: the call never ran, and the
   // amber state says "precondition unmet, reissue it" where red would say
   // "this broke". It stays ahead of `isError` because refusals now carry it.
-  const className = running
+  const className = queued
+    ? "tool-queued"
+    : running
     ? "tool-running"
-    : refusal
+    : block.interrupted
+      ? "tool-warning"
+      : refusal
       ? "tool-warning"
       : block.isError || webSearch?.status === "failed"
         ? "tool-error"
@@ -284,8 +294,8 @@ function ToolCall({ block, imagePreviews }: { block: Extract<ChatBlock, { kind: 
           }
         }}
       >
-        <span className="tool-status-icon">{running ? <SvgIcon name="spinner" size={11} /> : refusal ? <SvgIcon name="warning" size={11} /> : block.isError ? <SvgIcon name="error" size={11} /> : change ? <SvgIcon name="modified" size={11} /> : <SvgIcon name="check" size={11} />}</span>
-        <span className="tool-status-label">{status}</span>
+        <span className="tool-status-icon">{queued ? <SvgIcon name="pending" size={11} /> : running ? <SvgIcon name="spinner" size={11} /> : block.interrupted ? <SvgIcon name="warning" size={11} /> : refusal ? <SvgIcon name="warning" size={11} /> : block.isError ? <SvgIcon name="error" size={11} /> : change ? <SvgIcon name="modified" size={11} /> : <SvgIcon name="check" size={11} />}</span>
+        <span className="tool-status-label" title={queued ? toolCopy.toolQueuedHint : undefined}>{status}</span>
         {change ? (
           <button
             type="button"
@@ -695,8 +705,11 @@ function ToolGroup({ blocks, imagePreviews, compact = false }: { blocks: Extract
   const done = blocks.filter((b) => b.output !== undefined).length;
   const running = done < total;
   const anyError = blocks.some((b) => b.isError);
-  const status = running ? copy.toolRunning : anyError ? copy.toolFailed : copy.toolSucceeded;
-  const className = running ? "tool-running" : anyError ? "tool-error" : "tool-done";
+  // A Stop leaves the unfinished calls with an empty output, which counts as
+  // done here; the group must not then read as a success.
+  const anyInterrupted = blocks.some((b) => b.interrupted);
+  const status = running ? copy.toolRunning : anyError ? copy.toolFailed : anyInterrupted ? copy.toolInterrupted : copy.toolSucceeded;
+  const className = running ? "tool-running" : anyError ? "tool-error" : anyInterrupted ? "tool-warning" : "tool-done";
   // While running, point at the call in flight (done + 1); when finished, total.
   const current = running ? Math.min(done + 1, total) : total;
   const toggle = () => setOpen((value) => !value);
@@ -715,7 +728,7 @@ function ToolGroup({ blocks, imagePreviews, compact = false }: { blocks: Extract
           }
         }}
       >
-        <span className="tool-status-icon">{running ? <SvgIcon name="spinner" size={11} /> : anyError ? <SvgIcon name="error" size={11} /> : <SvgIcon name="check" size={11} />}</span>
+        <span className="tool-status-icon">{running ? <SvgIcon name="spinner" size={11} /> : anyError ? <SvgIcon name="error" size={11} /> : anyInterrupted ? <SvgIcon name="warning" size={11} /> : <SvgIcon name="check" size={11} />}</span>
         {compact ? (
           <>
             <span className="tool-activity-summary">{copy.inspectedFiles(total)}</span>
@@ -768,7 +781,8 @@ function ActivityFold({ disclosureKey, blocks, children }: { disclosureKey: stri
   const steps = thoughts + tools.length;
   // Own modifiers, not tool-running/tool-error: those style every status icon
   // beneath them and would paint the successful rows inside the fold red.
-  const className = running ? "is-running" : failed ? "is-error" : "is-done";
+  const interrupted = tools.some((block) => block.interrupted);
+  const className = running ? "is-running" : failed ? "is-error" : interrupted ? "is-warning" : "is-done";
   const toggle = () => setOpen((value) => !value);
   return (
     <div className={`chat-tool chat-activity-fold ${className}`}>
@@ -785,7 +799,7 @@ function ActivityFold({ disclosureKey, blocks, children }: { disclosureKey: stri
           }
         }}
       >
-        <span className="tool-status-icon">{running ? <SvgIcon name="spinner" size={11} /> : failed ? <SvgIcon name="error" size={11} /> : <SvgIcon name="check" size={11} />}</span>
+        <span className="tool-status-icon">{running ? <SvgIcon name="spinner" size={11} /> : failed ? <SvgIcon name="error" size={11} /> : interrupted ? <SvgIcon name="warning" size={11} /> : <SvgIcon name="check" size={11} />}</span>
         <span className="chat-activity-fold-steps">{copy.activitySteps(steps, running)}</span>
         <span className="chat-activity-fold-detail">
           {[thoughts ? copy.activityThoughts(thoughts) : "", ...shownTools].filter(Boolean).join(" · ")}

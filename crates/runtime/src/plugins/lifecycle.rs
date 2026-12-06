@@ -163,8 +163,6 @@ impl PluginStore {
 }
 
 struct RunEntry {
-    label: String,
-    started_at_ms: u64,
     set: Arc<PluginSet>,
     readable_dirs: Arc<[PathBuf]>,
 }
@@ -217,11 +215,12 @@ impl std::fmt::Debug for PluginRun {
 }
 
 impl PluginRun {
-    /// Freeze `store`'s current set for a run called `label`. A registry that
+    /// Freeze `store`'s current set for a run. `_label` names the run at the
+    /// call site only; nothing reads it back. A registry that
     /// cannot be read freezes an empty set with the reason, so the run uses no
     /// plugins (as an unreadable registry always has) instead of later ones.
     #[must_use]
-    pub fn begin(store: &PluginStore, label: impl Into<String>) -> Self {
+    pub fn begin(store: &PluginStore, _label: impl Into<String>) -> Self {
         // Collection waits until this run is registered holding what it froze.
         let collection_gate = super::collect::hold_collection();
         let set = store
@@ -248,8 +247,6 @@ impl PluginRun {
         lock_runs().insert(
             token.clone(),
             RunEntry {
-                label: label.into(),
-                started_at_ms: now_ms(),
                 set: set.clone(),
                 readable_dirs: readable_dirs.clone(),
             },
@@ -397,30 +394,6 @@ pub(super) fn project_runs(project: &str) -> Vec<Arc<PluginSet>> {
         .filter(|entry| entry.set.project == project)
         .map(|entry| entry.set.clone())
         .collect()
-}
-
-/// An in-flight run as diagnostics see it.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InFlightPluginRun {
-    pub label: String,
-    pub started_at_ms: u64,
-    pub set: PluginSet,
-}
-
-/// Every in-flight run in this process, oldest first.
-#[must_use]
-pub fn in_flight_plugin_runs() -> Vec<InFlightPluginRun> {
-    let mut runs: Vec<_> = lock_runs()
-        .values()
-        .map(|entry| InFlightPluginRun {
-            label: entry.label.clone(),
-            started_at_ms: entry.started_at_ms,
-            set: (*entry.set).clone(),
-        })
-        .collect();
-    runs.sort_by_key(|run| run.started_at_ms);
-    runs
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

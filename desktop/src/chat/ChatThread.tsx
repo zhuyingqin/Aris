@@ -786,7 +786,7 @@ export default function ChatThread({
               <h1>{welcomeTitle}</h1>
               <p>{welcomeDescription}</p>
               {starters.length > 0 && (
-                <div className="chat-starters">
+                <div className="chat-starters" data-onboarding-target="starters">
                   {starters.map((starter) => (
                     <button
                       key={starter.id}

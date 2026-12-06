@@ -1,9 +1,0 @@
-{
-  "apps": {
-    "gmail": {
-      "id": "connector_aris_gmail_local",
-      "required": true,
-      "provider": "gmail"
-    }
-  }
-}

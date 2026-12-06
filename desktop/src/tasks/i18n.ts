@@ -180,7 +180,6 @@ export const TASKS_COPY: Record<
     noFileChanges: string;
     artifactCount: (count: number) => string;
     resultUnreadable: string;
-    branchLabel: string;
     mergedAs: (commit: string) => string;
     loading: string;
     showCanceled: string;
@@ -259,7 +258,6 @@ export const TASKS_COPY: Record<
     noFileChanges: "没有改动仓库文件（结论在会话里）",
     artifactCount: (count) => `${count} 个交付物`,
     resultUnreadable: "结果无法读取（工作树已不在）",
-    branchLabel: "分支",
     mergedAs: (commit) => `已合并为 ${commit.slice(0, 8)}`,
     loading: "正在读取任务…",
     showCanceled: "显示已取消",
@@ -339,7 +337,6 @@ export const TASKS_COPY: Record<
     noFileChanges: "No repository files changed (conclusion is in the transcript)",
     artifactCount: (count) => `${count} deliverable${count === 1 ? "" : "s"}`,
     resultUnreadable: "Result cannot be read (worktree is gone)",
-    branchLabel: "Branch",
     mergedAs: (commit) => `Merged as ${commit.slice(0, 8)}`,
     loading: "Loading tasks…",
     showCanceled: "Show canceled",
@@ -419,7 +416,6 @@ export const TASKS_COPY: Record<
     noFileChanges: "No cambió ningún archivo del repositorio (la conclusión está en la conversación)",
     artifactCount: (count) => `${count} entregable${count === 1 ? "" : "s"}`,
     resultUnreadable: "No se puede leer el resultado (el worktree ya no existe)",
-    branchLabel: "Rama",
     mergedAs: (commit) => `Fusionada como ${commit.slice(0, 8)}`,
     loading: "Cargando tareas…",
     showCanceled: "Mostrar canceladas",

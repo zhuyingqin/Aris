@@ -4629,16 +4629,22 @@ fn run_notebook_job(
     let watcher_finished_thread = Arc::clone(&watcher_finished);
     let timed_out = Arc::new(AtomicBool::new(false));
     let timed_out_thread = Arc::clone(&timed_out);
+    // Cancel or job timeout also stops the cells after the interrupted one;
+    // one interrupt used to leave a `stop_on_error: false` run going.
+    let stop_cells = Arc::new(AtomicBool::new(false));
+    let stop_cells_thread = Arc::clone(&stop_cells);
     let timeout = Duration::from_secs(request.limits.timeout_secs.max(1));
     let watcher = std::thread::spawn(move || {
         let watcher_started = Instant::now();
         while !watcher_finished_thread.load(Ordering::SeqCst) {
             if watcher_cancelled.load(Ordering::SeqCst) {
+                stop_cells_thread.store(true, Ordering::SeqCst);
                 let _ = notebook::KernelManager::interrupt(&watcher_session);
                 break;
             }
             if watcher_started.elapsed() >= timeout {
                 timed_out_thread.store(true, Ordering::SeqCst);
+                stop_cells_thread.store(true, Ordering::SeqCst);
                 let _ = notebook::KernelManager::interrupt(&watcher_session);
                 break;
             }
@@ -4660,6 +4666,7 @@ fn run_notebook_job(
             )
         },
         write_to: Some(output.clone()),
+        cancel: Some(stop_cells),
     };
     let run = notebook::run_all(&session_id, &source, &options);
     watcher_finished.store(true, Ordering::SeqCst);

@@ -151,6 +151,8 @@ describe("Code module navigation in the app shell", () => {
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(settings);
     await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "新手引导" }));
+    await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "退出登录" }));
     await user.keyboard("{Home}");
     expect(document.activeElement).toBe(membership);

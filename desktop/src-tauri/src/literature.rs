@@ -1002,33 +1002,6 @@ pub(crate) async fn literature_rag_index_library_core(
     }))
 }
 
-/// Page-grounded exact-source retrieval. Query expansion and reranking are
-/// orchestrated by the project retrieval command in `knowledge.rs`.
-#[tauri::command]
-pub async fn literature_rag_search(
-    projects_state: State<'_, ProjectState>,
-    query: String,
-    limit: Option<usize>,
-) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
-    let query = query.trim().to_string();
-    if query.is_empty() {
-        return Err("literature RAG search query is empty".to_string());
-    }
-    let bounded_limit = limit.unwrap_or(8).clamp(1, 50);
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        tools::pdf_rag::search_literature_at(&base, &query, bounded_limit)
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    Ok(json!({
-        "query": result.query_plan.original_query,
-        "retrieval": result.retrieval,
-        "queryPlan": result.query_plan,
-        "results": result.results,
-    }))
-}
-
 /// Read-only inventory of the rebuildable no-embedding retrieval database for
 /// the Literature search UI. This does not create an empty database.
 #[tauri::command]
@@ -1790,45 +1763,6 @@ pub async fn literature_attachment_read_external_text(
         read_attachment_text(path, trimmed)
     })
     .await
-}
-
-/// Read a user-selected annotation export. The payload is bounded and must be
-/// a JSON object so malformed files cannot mutate the library state.
-#[tauri::command]
-pub fn literature_read_annotation_export(source_path: String) -> Result<Value, String> {
-    const MAX_ANNOTATION_EXPORT_BYTES: u64 = 10 * 1024 * 1024;
-    let path = Path::new(&source_path);
-    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.len() > MAX_ANNOTATION_EXPORT_BYTES {
-        return Err("annotation export must be a JSON file no larger than 10 MB".to_string());
-    }
-    let value: Value =
-        serde_json::from_slice(&std::fs::read(path).map_err(|error| error.to_string())?)
-            .map_err(|error| format!("invalid annotation export: {error}"))?;
-    if !value.is_object() {
-        return Err("annotation export must contain a JSON object".to_string());
-    }
-    Ok(value)
-}
-
-/// Write a portable JSON export to the explicit destination chosen by the
-/// user. Annotation export is intentionally never written into the canonical
-/// database automatically.
-#[tauri::command]
-pub fn literature_write_annotation_export(
-    destination_path: String,
-    payload: Value,
-) -> Result<(), String> {
-    const MAX_ANNOTATION_EXPORT_BYTES: usize = 10 * 1024 * 1024;
-    let destination = Path::new(&destination_path);
-    if destination_path.trim().is_empty() || destination.is_dir() {
-        return Err("select a JSON export destination".to_string());
-    }
-    let encoded = serde_json::to_vec_pretty(&payload).map_err(|error| error.to_string())?;
-    if encoded.len() > MAX_ANNOTATION_EXPORT_BYTES {
-        return Err("annotation export exceeds the 10 MB safety limit".to_string());
-    }
-    std::fs::write(destination, encoded).map_err(|error| error.to_string())
 }
 
 /// Reading a large library decodes every canonical record, so this must not be

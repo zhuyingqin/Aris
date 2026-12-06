@@ -113,6 +113,7 @@ const apiMocks = vi.hoisted(() => ({
   onChatThinkingDelta: vi.fn(() => Promise.resolve(() => undefined)),
   onChatTool: vi.fn(() => Promise.resolve(() => undefined)),
   onChatToolProgress: vi.fn(() => Promise.resolve(() => undefined)),
+  onChatToolStart: vi.fn(() => Promise.resolve(() => undefined)),
   onChatToolResult: vi.fn(() => Promise.resolve(() => undefined)),
   onChatModelRetry: vi.fn(() => Promise.resolve(() => undefined)),
   onChatCompaction: vi.fn(() => Promise.resolve(() => undefined)),

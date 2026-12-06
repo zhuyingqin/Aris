@@ -26,7 +26,7 @@ import { ModuleIcon } from "./ModuleIcon";
 import PluginPanelIcon from "./extensions/PluginPanelIcon";
 import { PLUGIN_OPEN_PAGE_EVENT, PLUGIN_PAGE_ACTION_EVENT, RAIL_PLUGIN_PAGES, requestPluginPage, uiPanelKey, uiText, useChatPluginPanels, type PluginPageAction } from "./extensions/useChatPluginPanels";
 import Settings from "./settings/Settings";
-import OnboardingTutorial from "./OnboardingTutorial";
+import OnboardingTutorial, { replayOnboarding } from "./OnboardingTutorial";
 import AppNavigationRail from "./AppNavigationRail";
 import AppProductSwitcher from "./AppProductSwitcher";
 import AppProjectSwitcher, { type AppProjectSwitcherCopy } from "./AppProjectSwitcher";
@@ -1079,6 +1079,11 @@ export default function App() {
         setUserMenuOpen((open) => !open);
       }}
       onSettings={() => openSettingsTab("general")}
+      onTour={() => {
+        setUserMenuOpen(false);
+        selectTab("chat");
+        replayOnboarding();
+      }}
       onMembership={() => openSettingsTab("membership")}
       onLogout={handleLogout}
     />
@@ -1292,7 +1297,7 @@ export default function App() {
           </div>
         )}
       </main>
-      <OnboardingTutorial />
+      <OnboardingTutorial modules={navigationItems.map((item) => item.label)} />
       <AppDialogHost />
     </div>
   );

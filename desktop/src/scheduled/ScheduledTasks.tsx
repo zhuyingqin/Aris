@@ -1077,11 +1077,12 @@ export default function ScheduledTasks({
                   <SvgIcon name="notebook" size={28} />
                 </div>
                 <div className="sched-empty-title">{query ? copy.filterEmpty : copy.emptyTasksTitle}</div>
-                <p className="sched-empty-sub">{copy.emptyTasksSubtitle}</p>
+                {/* Creating a task is already offered by the toolbar and the
+                    editor's empty state; offer the other way in instead. */}
                 {!query && (
-                  <button className="sched-empty-btn" disabled={!canCreate} onClick={selectNew} type="button">
-                    <SvgIcon name="plus" size={13} />
-                    <span>{copy.createTask}</span>
+                  <button className="sched-empty-btn" disabled={!canCreate} onClick={() => setPane("templates")} type="button">
+                    <SvgIcon name="lightning" size={13} />
+                    <span>{copy.tabTemplates}</span>
                   </button>
                 )}
               </div>
@@ -1151,7 +1152,7 @@ export default function ScheduledTasks({
                 <div className="sched-no-sel-icon">
                   <SvgIcon name="lightning" size={36} />
                 </div>
-                <h3>{copy.selectOrCreate}</h3>
+                <h3>{tasks.length === 0 ? copy.emptyTasksTitle : copy.selectOrCreate}</h3>
                 <p>{canCreate ? copy.emptyTasksSubtitle : copy.needSavedChat}</p>
                 {canCreate && (
                   <button className="sched-btn primary" onClick={selectNew} type="button">

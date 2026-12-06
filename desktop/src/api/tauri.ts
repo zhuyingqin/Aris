@@ -681,10 +681,6 @@ export const memoryGovernanceSearch = (query: string, limit = 10) =>
   invoke<MemoryGovernanceHit[]>("memory_governance_search", { query, limit });
 export const memoryGovernanceReadScenario = (path: string) =>
   invoke<string | null>("memory_governance_read_scenario", { path });
-export const memoryGovernanceUpdate = (source: "l0" | "l1", id: string, content: string) =>
-  invoke<void>("memory_governance_update", { source, id, content });
-export const memoryGovernanceDelete = (source: "l0" | "l1", id: string) =>
-  invoke<void>("memory_governance_delete", { source, id });
 export const memoryExport = () => invoke<string>("memory_export");
 
 // Managed desktop login (NewAPI) is distinct from the passwordless remote
@@ -1461,19 +1457,6 @@ export const literatureRagCards = (
     offset: params.offset ?? 0,
     limit: params.limit ?? 20,
   });
-export const literatureRagSearch = (
-  query: string,
-  limit?: number,
-) =>
-  invoke<{
-    query: string;
-    queryPlan: RetrievalQueryPlan;
-    retrieval: string;
-    results: LiteratureRagSearchHit[];
-  }>("literature_rag_search", {
-    query,
-    limit: limit ?? null,
-  });
 /** A library file's bytes. The app sends raw bytes (an ArrayBuffer); a number
  *  array (an older host, a test double) is accepted too. */
 export const literaturePdfBytes = async (relativePath: string): Promise<Uint8Array> => {
@@ -1513,10 +1496,6 @@ export const literatureIndexAttachmentText = (
   attachmentId: string,
   text: string,
 ) => invoke<void>("literature_index_attachment_text", { recordId, attachmentId, text });
-export const literatureReadAnnotationExport = <T>(sourcePath: string) =>
-  invoke<T>("literature_read_annotation_export", { sourcePath });
-export const literatureWriteAnnotationExport = (destinationPath: string, payload: unknown) =>
-  invoke<void>("literature_write_annotation_export", { destinationPath, payload });
 
 // ── Knowledge base ────────────────────────────────────────────────────────────
 
@@ -1803,20 +1782,6 @@ export interface TypesetChangeProposal {
   reviewDraft?: string | null;
 }
 
-export interface TypesetHistorySummary {
-  id: string;
-  path: string;
-  version: string;
-  label: string | null;
-  reason: string;
-  createdAtMs: number;
-  bytes: number;
-}
-
-export interface TypesetHistoryEntry extends TypesetHistorySummary {
-  content: string;
-}
-
 export interface TypesetRevisionFile {
   path: string;
   contentHash: string;
@@ -1946,19 +1911,6 @@ export const typesetChangeProposalLoad = (path: string) =>
 
 export const typesetChangeProposalClear = (path: string) =>
   isFilePreviewMode() ? preview(undefined) : invoke<void>("typeset_change_proposal_clear", { path });
-
-export const typesetHistoryCreate = (path: string, content: string, reason: string, label?: string | null) =>
-  isFilePreviewMode()
-    ? preview<TypesetHistorySummary>({ id: String(Date.now()), path, version: "preview", label: label ?? null, reason, createdAtMs: Date.now(), bytes: content.length })
-    : invoke<TypesetHistorySummary>("typeset_history_create", { path, content, label: label ?? null, reason });
-
-export const typesetHistoryList = (path: string) =>
-  isFilePreviewMode() ? preview<TypesetHistorySummary[]>([]) : invoke<TypesetHistorySummary[]>("typeset_history_list", { path });
-
-export const typesetHistoryRead = (path: string, id: string) =>
-  isFilePreviewMode()
-    ? Promise.reject(new Error("No Typeset history is available in preview mode."))
-    : invoke<TypesetHistoryEntry>("typeset_history_read", { path, id });
 
 const previewRevision = (input: TypesetRevisionCaptureInput = {}): TypesetProjectRevision => ({
   id: `preview-rev-${Date.now()}`,
@@ -2817,6 +2769,13 @@ export interface ChatToolCallEvent {
   scheduleApproval?: ScheduleApprovalCard;
   jobApproval?: JobApprovalCard;
 }
+/** The backend began executing a call. `chat-tool` only means requested. */
+export const onChatToolStart = (
+  handler: (t: { sessionId: string; id: string; name: string }) => void,
+) => listen<{ sessionId: string; id: string; name: string }>(
+  "chat-tool-start",
+  (e) => handler(e.payload),
+);
 export const onChatToolProgress = (
   handler: (t: { sessionId: string; id?: string; name: string } & ChatToolProgress) => void,
 ) =>

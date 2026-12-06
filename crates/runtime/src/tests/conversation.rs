@@ -128,6 +128,75 @@ fn tool_result_listener_receives_the_post_guard_retrieval_plan() {
 }
 
 #[test]
+fn a_finished_tool_group_is_announced_before_the_next_group_runs() {
+    struct TwoToolsThenStop {
+        calls: usize,
+    }
+
+    impl ApiClient for TwoToolsThenStop {
+        fn stream(&mut self, _request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            self.calls += 1;
+            if self.calls == 1 {
+                return Ok(vec![
+                    AssistantEvent::ToolUse {
+                        id: "fast-1".to_string(),
+                        name: "fast".to_string(),
+                        input: "{}".to_string(),
+                    },
+                    AssistantEvent::ToolUse {
+                        id: "slow-2".to_string(),
+                        name: "slow".to_string(),
+                        input: "{}".to_string(),
+                    },
+                    AssistantEvent::MessageStop,
+                ]);
+            }
+            Err(RuntimeError::new("stop after tool results"))
+        }
+    }
+
+    // Serial tools run as separate groups. The UI used to receive no result
+    // until every group of the message had finished, so a quick call sat
+    // behind a slow sibling looking "running".
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let slow_log = std::sync::Arc::clone(&log);
+    let listener_log = std::sync::Arc::clone(&log);
+    let mut runtime = ConversationRuntime::new(
+        Session::new(),
+        TwoToolsThenStop { calls: 0 },
+        StaticToolExecutor::new()
+            .register("fast", |_input| Ok("fast done".to_string()))
+            .register("slow", move |_input| {
+                slow_log.lock().expect("log").push("run:slow".to_string());
+                Ok("slow done".to_string())
+            }),
+        PermissionPolicy::new(PermissionMode::Allow),
+        vec!["system".to_string()],
+    )
+    .with_tool_result_listener(move |block| {
+        if let ContentBlock::ToolResult { tool_use_id, .. } = block {
+            listener_log
+                .lock()
+                .expect("log")
+                .push(format!("result:{tool_use_id}"));
+        }
+    });
+
+    runtime
+        .run_turn("run both", None)
+        .expect_err("scripted second request stops the turn");
+    assert_eq!(
+        *log.lock().expect("log"),
+        vec![
+            "result:fast-1".to_string(),
+            "run:slow".to_string(),
+            "result:slow-2".to_string(),
+        ],
+        "each result is announced once, as soon as its group finishes"
+    );
+}
+
+#[test]
 fn concurrent_identical_compactions_share_one_in_flight_summary() {
     let key = CompactionFlightKey {
         session_id: "single-flight-session".to_string(),

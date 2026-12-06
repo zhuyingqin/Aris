@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use crate::kernel::{
-    CompleteOutcome, ExecuteOutcome, InspectOutcome, KernelSession, OutputCallback,
+    CompleteOutcome, ExecStatus, ExecuteOutcome, InspectOutcome, KernelSession, OutputCallback,
 };
 use crate::matlab::MatlabSession;
 use crate::NotebookError;
@@ -51,10 +51,12 @@ impl KernelHandle {
     }
 
     pub fn execute(&self, code: &str, timeout: Duration) -> Result<ExecuteOutcome, NotebookError> {
-        match self {
+        let outcome = match self {
             KernelHandle::Jupyter(k) => k.execute(code, timeout),
             KernelHandle::Matlab(m) => m.execute(code, timeout),
-        }
+        };
+        self.interrupt_after_timeout(&outcome);
+        outcome
     }
 
     pub fn execute_streaming(
@@ -63,9 +65,20 @@ impl KernelHandle {
         timeout: Duration,
         on_output: OutputCallback,
     ) -> Result<ExecuteOutcome, NotebookError> {
-        match self {
+        let outcome = match self {
             KernelHandle::Jupyter(k) => k.execute_streaming(code, timeout, on_output),
             KernelHandle::Matlab(m) => m.execute_streaming(code, timeout, on_output),
+        };
+        self.interrupt_after_timeout(&outcome);
+        outcome
+    }
+
+    /// A timeout only stops *waiting*: the code keeps running in the kernel,
+    /// and every later execute on this session queues behind it and times out
+    /// in turn. Interrupt it so the session is usable again.
+    fn interrupt_after_timeout(&self, outcome: &Result<ExecuteOutcome, NotebookError>) {
+        if matches!(outcome, Ok(outcome) if outcome.status == ExecStatus::Timeout) {
+            let _ = self.interrupt();
         }
     }
 

@@ -5,7 +5,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use runtime::{clear_oauth_credentials, save_oauth_credentials, OAuthConfig};
+use runtime::{save_oauth_credentials, OAuthConfig};
 
 use crate::client::{
     anthropic_betas_for_model, apply_opencode_session_header, apply_routing_session_header,
@@ -263,7 +263,6 @@ fn auth_source_from_saved_oauth_when_env_absent() {
     let auth = AuthSource::from_env_or_saved().expect("saved auth");
     assert_eq!(auth.bearer_token(), Some("saved-access-token"));
 
-    clear_oauth_credentials().expect("clear credentials");
     std::env::remove_var("CLAUDE_CONFIG_HOME");
     std::fs::remove_dir_all(config_home).expect("cleanup temp dir");
 }
@@ -311,7 +310,6 @@ fn resolve_saved_oauth_token_refreshes_expired_credentials() {
         .expect("stored token set");
     assert_eq!(stored.access_token, "refreshed-token");
 
-    clear_oauth_credentials().expect("clear credentials");
     std::env::remove_var("CLAUDE_CONFIG_HOME");
     std::fs::remove_dir_all(config_home).expect("cleanup temp dir");
 }
@@ -335,7 +333,6 @@ fn resolve_startup_auth_source_uses_saved_oauth_without_loading_config() {
         .expect("startup auth");
     assert_eq!(auth.bearer_token(), Some("saved-access-token"));
 
-    clear_oauth_credentials().expect("clear credentials");
     std::env::remove_var("CLAUDE_CONFIG_HOME");
     std::fs::remove_dir_all(config_home).expect("cleanup temp dir");
 }
@@ -366,7 +363,6 @@ fn resolve_startup_auth_source_errors_when_refreshable_token_lacks_config() {
     assert_eq!(stored.access_token, "expired-access-token");
     assert_eq!(stored.refresh_token.as_deref(), Some("refresh-token"));
 
-    clear_oauth_credentials().expect("clear credentials");
     std::env::remove_var("CLAUDE_CONFIG_HOME");
     std::fs::remove_dir_all(config_home).expect("cleanup temp dir");
 }
@@ -399,7 +395,6 @@ fn resolve_saved_oauth_token_preserves_refresh_token_when_refresh_response_omits
         .expect("stored token set");
     assert_eq!(stored.refresh_token.as_deref(), Some("refresh-token"));
 
-    clear_oauth_credentials().expect("clear credentials");
     std::env::remove_var("CLAUDE_CONFIG_HOME");
     std::fs::remove_dir_all(config_home).expect("cleanup temp dir");
 }
