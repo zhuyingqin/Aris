@@ -1,263 +1,78 @@
 ---
 name: arxiv
-description: Search, download, and summarize academic papers from arXiv. Use when user says "search arxiv", "download paper", "fetch arxiv", "arxiv search", "get paper pdf", or wants to find and save papers from arXiv to the local paper library.
+description: Search, download, and summarize arXiv papers. Use when user says "search arxiv", "download paper", "fetch arxiv", "get paper pdf", or wants arXiv papers saved to the local paper library.
 argument-hint: [query-or-arxiv-id]
-allowed-tools: read_file, write_file, bash, LiteratureSearch, LiteraturePdfDownload
+allowed-tools: read_file, bash, LiteratureSearch, LiteraturePdfDownload
 ---
 
-# arXiv Paper Search & Download
+# arXiv Search & Download
 
-Search topic or arXiv paper ID: $ARGUMENTS
+Query or arXiv ID: $ARGUMENTS
 
-## Constants
+In SomniQ `/arxiv` resolves to `/literature-search --profile arxiv`; this file
+documents the arXiv-specific rules both paths follow.
 
-- **PAPER_DIR** - Local directory to save downloaded PDFs. Default: `papers/` in the current project directory.
-- **MAX_RESULTS = 10** - Default number of search results.
-- **ARXIV_FETCHER** — canonical name `arxiv_fetch.py`, resolved per
-  [`shared-references/integration-contract.md`](../shared-references/integration-contract.md) §2
-  (Policy D1 — primary + fallback cascade). If unresolved (canonical
-  chain exhausted), fall back to the inline Python alternative
-  documented in Step 2.
+## Options
 
-> Overrides (append to arguments):
-> - `/arxiv "attention mechanism" - max: 20` - return up to 20 results
-> - `/arxiv "2301.07041" - download` - download a specific paper by ID
-> - `/arxiv "query" - dir: literature/` - save PDFs to a custom directory
-> - `/arxiv "query" - download: all` - download all result PDFs
+- `— max: N`: results to list (default 10).
+- `— download`: download the first result's PDF; `— download: all`: every result.
+- `— dir: PATH`: PDF directory (default `papers/`).
 
-## Execution Lanes
+An argument matching an arXiv ID (`2301.07041`, `2301.07041v2`, `cs/0601001`)
+skips the search and fetches that paper.
 
-Pick ONE lane before Step 2 and keep it for the whole run:
+## Search
 
-- **Shell lane (default)** — `bash` + `python3` are available: follow the
-  steps below as written (`$ARXIV_FETCHER` / inline Python).
-- **Tool lane (no shell)** — `bash` is unavailable or blocked (e.g. ARIS
-  desktop Chat): replace the shell snippets with the literature kernel tools:
-  - Step 2/3 search → `LiteratureSearch` with `{ "query": "...", "sources": ["arxiv"], "maxResults": N }`
-  - Step 4 download → `LiteraturePdfDownload` with `{ "url": "<pdf_url>", "fileName": "<ARXIV_ID>", "paperId": "arxiv:<ARXIV_ID>" }`
-  - Step 6 wiki ingest → skip (needs `python3`); mention the skip in the final output.
+Preferred: `LiteratureSearch` with `{ "query": "...", "sources": ["arxiv"], "maxResults": N }`.
+It records a canonical SearchRun and updates the library view (no
+`LiteratureLibraryUpsert` afterwards).
 
-The tool lane records its search in the canonical literature store. The shell
-lane may download files, but must not write untracked fetcher output directly
-to `papers/library.json`.
-
-## Workflow
-
-### Step 1: Parse Arguments
-
-Parse `$ARGUMENTS` for directives:
-
-- **Query or ID**: main search term or a bare arXiv ID such as `2301.07041` or `cs/0601001`
-- **`- max: N`**: override MAX_RESULTS (e.g., `- max: 20`)
-- **`- dir: PATH`**: override PAPER_DIR (e.g., `- dir: literature/`)
-- **`- download`**: download the first result's PDF after listing
-- **`- download: all`**: download PDFs for all results
-
-If the argument matches an arXiv ID pattern (`YYMM.NNNNN` or `category/NNNNNNN`), skip the search and go directly to Step 3.
-
-### Step 2: Search arXiv
-
-Resolve `$ARXIV_FETCHER` via the canonical strict-safe chain (see
-[`shared-references/integration-contract.md`](../shared-references/integration-contract.md) §2):
+Shell alternative, when the user wants raw arXiv API output: resolve the bundled
+helper and run it.
 
 ```bash
 ARXIV_FETCHER=""
-for candidate in "$HOME/.config/SomniQ/tools/arxiv_fetch.py" "${ARIS_CACHE_DIR:-.}/tools/arxiv_fetch.py" "tools/arxiv_fetch.py"; do
-  [ -f "$candidate" ] && { ARXIV_FETCHER="$candidate"; break; }
+for c in "$HOME/.config/SomniQ/tools/arxiv_fetch.py" "${ARIS_CACHE_DIR:-.}/tools/arxiv_fetch.py" "tools/arxiv_fetch.py"; do
+  [ -f "$c" ] && { ARXIV_FETCHER="$c"; break; }
 done
+python3 "$ARXIV_FETCHER" search "QUERY" --max 10        # or: search "id:ARXIV_ID" --max 1
+python3 "$ARXIV_FETCHER" download ARXIV_ID --dir papers/
 ```
 
-**If `$ARXIV_FETCHER` is non-empty**, run:
+If the helper does not resolve, use the tool path; do not hand-roll API code.
+Helper output is a working note, not a canonical record: re-run the query
+through `LiteratureSearch` before it enters the project library.
 
-```bash
-python3 "$ARXIV_FETCHER" search "QUERY" --max MAX_RESULTS
-```
-
-**If `$ARXIV_FETCHER` is empty** (Policy D1 cascade), fall back to inline Python:
-
-```bash
-python3 - <<'PYEOF'
-import json
-import urllib.parse
-import urllib.request
-import xml.etree.ElementTree as ET
-
-NS = "http://www.w3.org/2005/Atom"
-query = urllib.parse.quote("QUERY")
-url = (f"http://export.arxiv.org/api/query"
-       f"?search_query={query}&start=0&max_results=MAX_RESULTS"
-       f"&sortBy=relevance&sortOrder=descending")
-with urllib.request.urlopen(url, timeout=30) as r:
-    root = ET.fromstring(r.read())
-papers = []
-for entry in root.findall(f"{{{NS}}}entry"):
-    aid = entry.findtext(f"{{{NS}}}id", "").split("/abs/")[-1].split("v")[0]
-    title = (entry.findtext(f"{{{NS}}}title", "") or "").strip().replace("\n", " ")
-    abstract = (entry.findtext(f"{{{NS}}}summary", "") or "").strip().replace("\n", " ")
-    authors = [a.findtext(f"{{{NS}}}name", "") for a in entry.findall(f"{{{NS}}}author")]
-    published = entry.findtext(f"{{{NS}}}published", "")[:10]
-    cats = [c.get("term", "") for c in entry.findall(f"{{{NS}}}category")]
-    papers.append({
-        "id": aid,
-        "title": title,
-        "authors": authors,
-        "abstract": abstract,
-        "published": published,
-        "categories": cats,
-        "pdf_url": f"https://arxiv.org/pdf/{aid}.pdf",
-        "abs_url": f"https://arxiv.org/abs/{aid}",
-    })
-print(json.dumps(papers, ensure_ascii=False, indent=2))
-PYEOF
-```
-
-Present results as a table:
+Present results as:
 
 ```text
-| # | arXiv ID   | Title               | Authors        | Date       | Category |
-|---|------------|---------------------|----------------|------------|----------|
-| 1 | 2301.07041 | Attention Is All... | Vaswani et al. | 2017-06-12 | cs.LG    |
+| # | arXiv ID | Title | Authors | Date | Category |
 ```
 
-### Step 3: Fetch Details for a Specific ID
+## Download
 
-When a single paper ID is requested (either directly or from Step 2):
+`LiteraturePdfDownload` with `{ "url": "https://arxiv.org/pdf/<ID>.pdf", "fileName": "<ID>", "paperId": "arxiv:<ID>" }`,
+or the helper's `download` command.
 
-```bash
-python3 "$ARXIV_FETCHER" search "id:ARXIV_ID" --max 1
-# or fallback:
-python3 -c "
-import urllib.request, xml.etree.ElementTree as ET
-NS = 'http://www.w3.org/2005/Atom'
-url = 'http://export.arxiv.org/api/query?id_list=ARXIV_ID'
-with urllib.request.urlopen(url, timeout=30) as r:
-    root = ET.fromstring(r.read())
-# print full details ...
-"
-```
+- Never overwrite an existing PDF; report "already exists".
+- A file under 10 KB is an error page: delete it and warn.
+- Wait 1 second between downloads; on HTTP 429 retry once after 5 seconds.
 
-Display: title, all authors, categories, full abstract, published date, PDF URL, abstract URL.
+## Summarize
 
-### Step 4: Download PDFs
+Per paper: title, arXiv ID with abs URL, full author list, date, categories,
+abstract, 2–3 key contributions taken from the abstract, local PDF path if
+downloaded. Show the arXiv ID prominently.
 
-When download is requested, for each paper ID to download:
+## Wiki and follow-ups
 
-```bash
-# Using fetch script:
-python3 "$ARXIV_FETCHER" download ARXIV_ID --dir PAPER_DIR
+If `research-wiki/` exists, ingest each returned paper with
+`research_wiki.py ingest_paper research-wiki/ --arxiv-id <id>` (see
+`/research-wiki`; helper resolution per
+`../shared-references/wiki-helper-resolution.md`, Variant B). Backfill misses
+later with `sync --arxiv-ids <id1>,<id2>`.
 
-# Fallback:
-mkdir -p PAPER_DIR && python3 -c "
-import pathlib
-import sys
-import urllib.request
-
-out = pathlib.Path('PAPER_DIR/ARXIV_ID.pdf')
-if out.exists():
-    print(f'Already exists: {out}')
-    sys.exit(0)
-req = urllib.request.Request(
-    'https://arxiv.org/pdf/ARXIV_ID.pdf',
-    headers={'User-Agent': 'arxiv-skill/1.0'},
-)
-with urllib.request.urlopen(req, timeout=60) as r:
-    out.write_bytes(r.read())
-print(f'Downloaded: {out} ({out.stat().st_size // 1024} KB)')
-"
-```
-
-After each download:
-
-- Confirm file size > 10 KB (reject smaller files - likely an error HTML page)
-- Add a 1-second delay between consecutive downloads to avoid rate limiting
-- Report: `Downloaded: papers/2301.07041.pdf (842 KB)`
-
-### Step 4.5: Canonical Search Record
-
-`LiteratureSearch` already creates an ad-hoc `SearchProtocol` and `SearchRun`,
-persists its canonical records, and projects `papers/library.json`. Do not call
-`LiteratureLibraryUpsert` afterward. Shell/API candidates are useful working
-notes but are not canonical records; do not map them into JSON by hand. For a
-project-library entry, re-run the bounded query through `LiteratureSearch` (or
-the reviewed protocol workflow) so the provider artifacts and provenance exist.
-
-### Step 5: Summarize
-
-For each paper (downloaded or fetched by API):
-
-```markdown
-## [Title]
-
-- **arXiv**: [ID] - [abs_url]
-- **Authors**: [full author list]
-- **Date**: [published]
-- **Categories**: [cs.LG, cs.AI, ...]
-- **Abstract**: [full abstract]
-- **Key contributions** (extracted from abstract):
-  - [contribution 1]
-  - [contribution 2]
-  - [contribution 3]
-- **Local PDF**: papers/[ID].pdf (if downloaded)
-```
-
-### Step 6: Update Research Wiki (if active)
-
-**Required when `research-wiki/` exists in the project**; skip silently
-otherwise. When the wiki dir exists, resolve `$WIKI_SCRIPT` per the
-canonical chain at
-[`shared-references/wiki-helper-resolution.md`](../shared-references/wiki-helper-resolution.md)
-(Variant B — warn-and-skip), then ingest every paper returned by this
-invocation:
-
-```bash
-if [ -d research-wiki/ ]; then
-  WIKI_SCRIPT=""
-  for candidate in "$HOME/.config/SomniQ/tools/research_wiki.py" "${ARIS_CACHE_DIR:-.}/tools/research_wiki.py" "tools/research_wiki.py"; do
-    [ -f "$candidate" ] && { WIKI_SCRIPT="$candidate"; break; }
-  done
-  [ -n "$WIKI_SCRIPT" ] || {
-    echo "WARN: research_wiki.py not found; arxiv results delivered, wiki ingest skipped. Fix: reinstall SomniQ so the bundled helpers extract, or drop a copy at ~/.config/SomniQ/tools/research_wiki.py." >&2
-    WIKI_SCRIPT=""
-  }
-  if [ -n "$WIKI_SCRIPT" ]; then
-    for each arxiv_id in results:
-        python3 "$WIKI_SCRIPT" ingest_paper research-wiki/ \
-            --arxiv-id "<arxiv_id>"
-  fi
-fi
-```
-
-The helper handles metadata fetch, slug, dedup, page creation, index
-rebuild, and log append in a single call — **do not handwrite
-`papers/<slug>.md`**. See
-[`shared-references/integration-contract.md`](../shared-references/integration-contract.md)
-for the canonical-helper rule. Missed ingests can be backfilled later
-with `python3 "$WIKI_SCRIPT" sync research-wiki/ --arxiv-ids <id1>,<id2>,...`
-after resolving `$WIKI_SCRIPT` as above.
-
-### Step 7: Final Output
-
-Summarize what was done:
-
-- `Found N papers for "query"`
-- `Downloaded: papers/2301.07041.pdf (842 KB)` (for each download)
-- `Canonical SearchRun recorded N papers` (when LiteratureSearch ran)
-- `Wiki-ingested N papers` (if `research-wiki/` was present)
-- Any warnings (rate limit hit, file too small, already exists)
-
-Suggest follow-up skills:
-
-```text
-/research-lit "topic"     - multi-source review: Zotero + Obsidian + local PDFs + web
-/novelty-check "idea"     - verify your idea is novel against these papers
-```
-
-## Key Rules
-
-- Always show the arXiv ID prominently - users need it for citations and reproducibility
-- Verify downloaded PDFs: file must be > 10 KB; warn and delete if smaller
-- Rate limit: wait 1 second between consecutive PDF downloads; retry once after 5 seconds on HTTP 429
-- Never overwrite an existing PDF at the same path - skip it and report "already exists"
-- Handle both arXiv ID formats: new (`2301.07041`) and old (`cs/0601001`)
-- PAPER_DIR is created automatically if it does not exist
-- If the arXiv API is unreachable, report the error clearly and suggest using `/research-lit` with `- sources: web` as a fallback
+End with: papers found, files downloaded, SearchRun recorded, papers
+wiki-ingested, warnings (rate limit, small file, already exists). Suggest
+`/research-lit "topic"` for a multi-source review and `/novelty-check "idea"`.
+If arXiv is unreachable, say so and suggest `/research-lit` instead.

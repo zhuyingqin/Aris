@@ -127,4 +127,20 @@ describe("AppNavigationRail", () => {
     view.rerender(rail());
     expect(document.querySelector(".app-rail-divider")).toBeNull();
   });
+
+  it("pins footer utility items like Settings in the rail footer", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(rail({
+      moreItems: moreItems.filter((item) => item.id !== "settings"),
+      footerItems: [{ id: "settings", label: "设置", icon: <span /> }],
+      activeTab: "settings",
+      onSelect,
+    }));
+    const settingsBtn = screen.getByRole("button", { name: "设置" });
+    expect(settingsBtn.getAttribute("aria-current")).toBe("page");
+    expect(settingsBtn.closest(".app-rail-footer")).not.toBeNull();
+    await user.click(settingsBtn);
+    expect(onSelect).toHaveBeenCalledWith("settings");
+  });
 });

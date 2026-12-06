@@ -893,7 +893,7 @@ pub struct LiteratureBackup {
     pub created_at: String,
 }
 
-/// A lightweight health report safe to expose to Desktop and CLI callers.
+/// A lightweight health report safe to expose to Desktop callers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiteratureHealth {
@@ -1203,7 +1203,7 @@ impl LiteratureStore {
     }
 
     /// Apply an object-level local Library patch. `expectedVersion`, when
-    /// supplied, is checked before the write; this gives Desktop and CLI a
+    /// supplied, is checked before the write; this gives every Desktop writer a
     /// deterministic conflict instead of silently replacing a newer edit.
     /// Supported patch keys are `itemType`, `parentItemId`, `key`, `trashed`,
     /// `deleted`, `fields`, `creators`, and `relations`.

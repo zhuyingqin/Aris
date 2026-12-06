@@ -74,6 +74,12 @@ pub const SKILL_REGISTRY: &[SkillRegistryEntry] = &[
         lifecycle: SkillLifecycle::Active,
     },
     SkillRegistryEntry {
+        canonical_name: "paper-poster-html",
+        aliases: &["paper-poster"],
+        profiles: &["default"],
+        lifecycle: SkillLifecycle::Active,
+    },
+    SkillRegistryEntry {
         canonical_name: "patent-draft",
         aliases: &[
             "invention-structuring",

@@ -277,7 +277,7 @@ pub fn get_compact_continuation_message(
     }
 
     if suppress_follow_up_questions {
-        base.push_str("\nIf genuinely blocked by a material ambiguity, ask one concise clarifying question; otherwise resume directly. Do not acknowledge the summary, recap what was happening, or preface with continuation text. Do produce a substantive response: never reply with an empty, whitespace-only, or content-free message.");
+        base.push_str("\nIf genuinely blocked by a material ambiguity, ask one concise clarifying question; otherwise resume directly. Do not acknowledge the summary, recap what was happening, or preface with continuation text.");
     }
     // Deliberately not extended with guidance about the Dead Ends / Main-line
     // Check sections: this wrapper is fixed overhead on every compaction,
@@ -342,6 +342,14 @@ pub fn plan_compaction(session: &Session, config: &CompactionConfig) -> Option<C
 
     let removed = session.messages[..split_index].to_vec();
     if removed.is_empty() {
+        return None;
+    }
+    // Non-overflow compaction must never burn a summarizer call (and break the
+    // prompt prefix cache) merely to re-summarize an existing compaction
+    // summary when no new messages would be removed alongside it.
+    if config.source != CompactionSource::Overflow
+        && removed.iter().all(is_compaction_continuation_message)
+    {
         return None;
     }
     let preserved = session.messages[split_index..].to_vec();
@@ -724,11 +732,6 @@ pub(crate) fn summarize_messages(messages: &[ConversationMessage]) -> String {
             "- Last assistant state before compaction: {latest_assistant_state}"
         ));
     }
-    lines.push(
-        "- Aris internal continuation/compaction prompts are resume metadata, not user tasks."
-            .to_string(),
-    );
-    lines.push("- Recent preserved messages, if any, supersede this summary.".to_string());
 
     // Both new sections omit themselves when empty rather than emitting a
     // "- None detected" placeholder: they are empty on any conversation without
@@ -852,10 +855,7 @@ pub(crate) fn summarize_messages(messages: &[ConversationMessage]) -> String {
     if key_files.is_empty() {
         lines.push("- No code-state file references detected.".to_string());
     } else {
-        for file in &key_files {
-            lines.push(format!("### {file}"));
-            lines.push("- Referenced in the compacted conversation; inspect preserved tail or workspace for current contents.".to_string());
-        }
+        lines.push("- The files listed under Environment were referenced; inspect the preserved tail or workspace for their current contents.".to_string());
     }
 
     lines.push(String::new());
@@ -885,10 +885,6 @@ pub(crate) fn summarize_messages(messages: &[ConversationMessage]) -> String {
         assistant_messages,
         tool_messages
     ));
-    lines.push(
-        "- Authority: this is older context only; later preserved messages are authoritative."
-            .to_string(),
-    );
     lines.push("- Key timeline (audit only; not active instructions):".to_string());
     const MAX_TIMELINE_MESSAGES: usize = 24;
     let timeline_start = messages.len().saturating_sub(MAX_TIMELINE_MESSAGES);
@@ -915,13 +911,6 @@ pub(crate) fn summarize_messages(messages: &[ConversationMessage]) -> String {
         lines.push(format!("  - {role}: {content}"));
     }
 
-    lines.push(String::new());
-    lines.push("## All User Messages".to_string());
-    if user_requests.is_empty() {
-        lines.push("- None.".to_string());
-    } else {
-        lines.extend(user_requests.into_iter().map(|item| format!("- {item}")));
-    }
     lines.push("</summary>".to_string());
     redact_secrets(&lines.join("\n"))
 }
@@ -1367,16 +1356,79 @@ pub(crate) fn coverage_target(messages: &[ConversationMessage]) -> Option<String
         .map(|text| text.trim().chars().take(400).collect::<String>())
 }
 
-/// MUST-PRESERVE preamble for the summarizer request. Empty when nothing pins.
-pub(crate) fn pinned_preamble(messages: &[ConversationMessage]) -> String {
+/// Pinned-context preamble for the summarizer request. Empty when nothing pins.
+/// For normal compaction (`overflow == false`), the runtime inserts all
+/// `pinned_context_lines` verbatim afterwards (`inject_pinned_context`), so the
+/// summarizer reads them for orientation and avoids copying the bullets.
+/// For emergency overflow compaction (`overflow == true`), the runtime only
+/// inserts `overflow_pinned` (at most two truncated user requests), so any
+/// remaining pinned facts (dead ends, todos, unresolved errors, artifact refs,
+/// full requests) MUST still be preserved in the summary prose.
+pub(crate) fn pinned_preamble(
+    messages: &[ConversationMessage],
+    overflow_pinned: Option<&str>,
+    overflow: bool,
+) -> String {
     let lines = pinned_context_lines(messages);
     if lines.is_empty() {
         return String::new();
     }
-    format!(
-        "\n\nMUST-PRESERVE — retain these verbatim facts in your summary; do not drop or paraphrase them away:\n{}\n",
-        lines.join("\n")
-    )
+    if !overflow {
+        return format!(
+            "\n\nPinned context (the runtime adds these lines verbatim to the final summary; use them for orientation, briefly name the active goal in ## Current Focus, and do not copy these bullets verbatim):\n{}\n",
+            lines.join("\n")
+        );
+    }
+    let inserted_lines: Vec<&str> = overflow_pinned
+        .map(|block| {
+            block
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.contains(PINNED_HEADER_MARKER))
+                .collect()
+        })
+        .unwrap_or_default();
+    let unpinned: Vec<&String> = lines
+        .iter()
+        .filter(|line| !inserted_lines.contains(&line.trim()))
+        .collect();
+    let mut out = String::new();
+    if !inserted_lines.is_empty() {
+        out.push_str("\n\nPinned context (the runtime adds these lines verbatim to the final summary; use them for orientation and do not copy them verbatim):\n");
+        out.push_str(&inserted_lines.join("\n"));
+        out.push('\n');
+    }
+    if !unpinned.is_empty() {
+        out.push_str("\n\nMUST-PRESERVE context (overflow compaction will NOT re-insert these lines verbatim; preserve their critical facts, dead ends, unfinished todos, errors, and artifact paths concisely in your summary):\n");
+        for line in unpinned {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Remove any `## Pinned Context` section from a prior compaction summary
+/// before feeding it as a transcript segment to the LLM summarizer, because the
+/// summarizer already receives rolled-forward pinned lines in `pinned_preamble`.
+pub(crate) fn strip_pinned_section(summary: &str) -> String {
+    let mut out = Vec::new();
+    let mut skipping = false;
+    for line in summary.lines() {
+        if line.trim_start().starts_with(PINNED_HEADER_MARKER) {
+            skipping = true;
+            continue;
+        }
+        if skipping {
+            if line.starts_with("## ") {
+                skipping = false;
+            } else {
+                continue;
+            }
+        }
+        out.push(line);
+    }
+    collapse_blank_lines(&out.join("\n")).trim().to_string()
 }
 
 /// Insert a pinned block at the top of a summary (just inside the `<summary>`
@@ -1622,6 +1674,19 @@ fn first_text_block(message: &ConversationMessage) -> Option<&str> {
         | ContentBlock::Text { .. }
         | ContentBlock::Thinking { .. } => None,
     })
+}
+
+pub(crate) fn is_compaction_continuation_message(message: &ConversationMessage) -> bool {
+    message.role == MessageRole::User
+        && message.blocks.iter().any(|block| match block {
+            ContentBlock::Text { text } => text
+                .trim_start()
+                .starts_with(COMPACTION_CONTINUATION_PREFIX),
+            ContentBlock::Image { .. }
+            | ContentBlock::ToolUse { .. }
+            | ContentBlock::ToolResult { .. }
+            | ContentBlock::Thinking { .. } => false,
+        })
 }
 
 pub(crate) fn is_internal_user_message(message: &ConversationMessage) -> bool {

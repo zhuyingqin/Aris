@@ -23,6 +23,9 @@ pub const BUILTIN_MAIL: &str = "mail";
 pub const BUILTIN_FIGURES: &str = "figures";
 pub const BUILTIN_LITERATURE: &str = "literature";
 pub const BUILTIN_LATEX: &str = "latex";
+/// The research team: role-bound models, delegation to resident member
+/// sessions and host-side receipts (`docs/development-logic/research-team.md`).
+pub const BUILTIN_TEAM: &str = "team";
 
 /// Whose choice a switch is by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +142,17 @@ const MAIL_TOOLS: &[BuiltinTool] = &[
     },
 ];
 
+/// The research team's ledger and delegation tools. The desktop executes them;
+/// which model each role runs on is the user's setting, never a tool input.
+pub const TEAM_TOOLS: &[BuiltinTool] = &[
+    tool("team_status"),
+    tool("team_assign"),
+    tool("team_report"),
+    tool("team_check"),
+    tool("team_acknowledge"),
+    tool("team_remember"),
+];
+
 /// The official plugin that contributes `tool_name`, and its declaration.
 #[must_use]
 pub fn builtin_tool(tool_name: &str) -> Option<(&'static BuiltinManifest, &'static BuiltinTool)> {
@@ -184,6 +198,16 @@ pub const BUILTIN_PLUGINS: &[BuiltinManifest] = &[
         default_enabled: false,
         tools: MAIL_TOOLS,
     },
+    BuiltinManifest {
+        id: BUILTIN_TEAM,
+        scope: BuiltinScope::Project,
+        toggleable: true,
+        // Delegation spends on the models the user picks per role, so the team
+        // stays off until the user turns it on; with it off, the tool list and
+        // prompt are exactly what they were before the plugin existed.
+        default_enabled: false,
+        tools: TEAM_TOOLS,
+    },
 ];
 
 #[must_use]
@@ -201,6 +225,7 @@ pub fn bundled_skill_plugin(name: &str) -> Option<&'static str> {
             Some(BUILTIN_LITERATURE)
         }
         "latex-diagrams" | "paper-compile" => Some(BUILTIN_LATEX),
+        "research-team" => Some(BUILTIN_TEAM),
         _ => None,
     }
 }
@@ -513,9 +538,13 @@ mod tests {
     }
 
     #[test]
-    fn defaults_keep_every_module_but_unseeded_mail() {
+    fn defaults_keep_every_module_but_unseeded_mail_and_the_team() {
         let (_dir, store) = store();
-        assert_eq!(store.builtin_disabled_now(), vec![BUILTIN_MAIL.to_string()]);
+        assert_eq!(
+            store.builtin_disabled_now(),
+            vec![BUILTIN_MAIL.to_string(), BUILTIN_TEAM.to_string()]
+        );
+        assert!(!store.builtin_enabled(BUILTIN_TEAM));
         assert!(store.builtin_enabled(BUILTIN_LITERATURE));
         assert!(!store.builtin_enabled(BUILTIN_MAIL));
         assert!(!store.builtin_enabled("no-such-plugin"));
@@ -635,7 +664,9 @@ mod tests {
         let (dir, store) = store();
         fs::create_dir_all(dir.path().join("user")).unwrap();
         fs::write(dir.path().join("user").join("builtin.json"), b"{not json").unwrap();
-        assert_eq!(store.builtin_disabled_now(), vec![BUILTIN_MAIL.to_string()]);
+        assert_eq!(store.builtin_disabled_now(), 
+            vec![BUILTIN_MAIL.to_string(), BUILTIN_TEAM.to_string()]
+        );
         assert!(store.builtin_enabled(BUILTIN_LITERATURE));
         assert!(store
             .set_builtin(BUILTIN_MAIL, BuiltinTarget::Global, Some(true))
@@ -677,6 +708,9 @@ mod tests {
     fn a_set_with_every_official_plugin_on_keeps_its_old_shape() {
         let (_dir, store) = store();
         store.seed_builtin_global(BUILTIN_MAIL, true).unwrap();
+        store
+            .set_builtin(BUILTIN_TEAM, BuiltinTarget::Global, Some(true))
+            .unwrap();
         let set = store.freeze().unwrap();
         // SHA-256 of nothing: the fingerprint an empty set always had.
         assert_eq!(
@@ -696,7 +730,14 @@ mod tests {
 
     #[test]
     fn every_skill_tied_to_an_official_plugin_is_actually_bundled() {
-        let tied = ["literature-search", "literature-screen", "literature-evidence", "latex-diagrams", "paper-compile"];
+        let tied = [
+            "literature-search",
+            "literature-screen",
+            "literature-evidence",
+            "latex-diagrams",
+            "paper-compile",
+            "research-team",
+        ];
         for name in tied {
             assert!(bundled_skill_plugin(name).is_some(), "{name}");
             assert!(

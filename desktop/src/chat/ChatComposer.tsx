@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   chatImportAttachment,
   chatImportAttachmentData,
@@ -10,6 +10,8 @@ import { useStore, type Language } from "../store";
 import { tr } from "../language";
 import { useAppearance } from "../appearance";
 import { SvgIcon } from "../SvgIcon";
+import { ComputerAccessCard, ComputerUseBanner, ComputerUsePill, type ComputerAccessRequest } from "./ComputerUseControls";
+import { ContextRing, GitMenu, PermissionMenu } from "./ChatSessionControls";
 import type { ChatAttachment, DesktopCommandSpec, PermissionModeView, SkillMeta } from "../types";
 import ChatImagePreview from "./ChatImagePreview";
 import ChatReasoningPanel from "./ChatReasoningPanel";
@@ -21,7 +23,6 @@ import { reasoningLevelName } from "./reasoningLevels";
 import { useMacImeGuard } from "./useMacImeGuard";
 import { NO_QUEUED_MESSAGES, type QueuedMessage } from "./useMessageQueue";
 import "../modelPricing.css";
-import "./ChatComposerGit.css";
 import "./ChatComposerModel.css";
 import "./ChatComposerLayout.css";
 import "./ChatComposerQueue.css";
@@ -275,43 +276,6 @@ export async function attachmentFromPath(path: string): Promise<ChatAttachment> 
   };
 }
 
-const PERMISSION_OPTIONS = [
-  { value: "read-only" },
-  { value: "workspace-write" },
-  { value: "prompt" },
-  { value: "danger-full-access" },
-];
-
-function ContextRing({ used, max }: { used: number; max: number }) {
-  const language = useStore((state) => state.language);
-  const rawPct = max > 0 ? used / max : 0;
-  const pct = Math.min(1, Math.max(0, rawPct));
-  const radius = 9;
-  const circ = 2 * Math.PI * radius;
-  const dash = pct * circ;
-  const stroke = rawPct < 0.5 ? "var(--green)" : rawPct < 0.8 ? "var(--amber)" : "var(--red)";
-  const label = used === 0 ? "0%" : rawPct < 0.01 ? "<1%" : `${Math.round(rawPct * 100)}%`;
-  const usedK = used >= 1000 ? `${(used / 1000).toFixed(0)}k` : String(used);
-  const maxK = max >= 1000 ? `${(max / 1000).toFixed(0)}k` : String(max);
-  return (
-    <div className="ctx-ring" title={tr(language, `上下文已用 ${label}（${usedK} / ${maxK} tokens）`, `Context window: ${label} used (${usedK} / ${maxK} tokens)`, `Ventana de contexto: ${label} usado (${usedK} / ${maxK} tokens)`)}>
-      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-        <circle cx="11" cy="11" r={radius} fill="none" stroke="var(--border)" strokeWidth="2.5" />
-        {pct > 0 && (
-          <circle
-            cx="11" cy="11" r={radius}
-            fill="none" stroke={stroke} strokeWidth="2.5"
-            strokeDasharray={`${dash} ${circ}`}
-            strokeLinecap="round"
-            transform="rotate(-90 11 11)"
-          />
-        )}
-      </svg>
-      <span className="ctx-ring-label">{label}</span>
-    </div>
-  );
-}
-
 interface Props {
   input: string;
   commands: DesktopCommandSpec[];
@@ -333,10 +297,26 @@ interface Props {
   onResumeQueue?: () => void;
   onCancelEdit: () => void;
   onHeightChange: (height: number) => void;
+  /** Shown at the top of the input card, so it shares its width and counts in its height (plugin updates). */
+  above?: ReactNode;
   focusRequest?: number;
   permission?: PermissionModeView | null;
   permissionBusy?: boolean;
   onPermissionChange?: (mode: string) => void;
+  /** Computer-use toggle and banner; omitted where the mode does not apply. */
+  computerUse?: {
+    enabled: boolean;
+    /** Show the composer switch; banner and access card show regardless. */
+    showToggle?: boolean;
+    busy: boolean;
+    controlling: boolean;
+    controlSinceMs: number | null;
+    observingTitle?: string | null;
+    pendingAccess?: ComputerAccessRequest | null;
+    onChange: (enabled: boolean) => void;
+    onStop: () => void;
+    onRespondAccess?: (toolUseId: string, hwnd: number | null) => void;
+  } | null;
   modelName?: string | null;
   modelOptions?: { value: string; label: string }[];
   modelPricing?: ModelPricingState | null;
@@ -362,6 +342,8 @@ interface Props {
   onInitializeGit?: () => void | Promise<void>;
   onSwitchGitBranch?: (branch: string) => void | Promise<void>;
   onCreateGitBranch?: (branch: string) => void | Promise<void>;
+  /** The window header shows permission, computer use, Git and context, so the toolbar leaves them out. */
+  sessionControlsInHeader?: boolean;
 }
 
 function ChatComposer({
@@ -383,10 +365,12 @@ function ChatComposer({
   onResumeQueue,
   onCancelEdit,
   onHeightChange,
+  above,
   focusRequest = 0,
   permission,
   permissionBusy,
   onPermissionChange,
+  computerUse,
   modelName,
   modelOptions,
   modelPricing,
@@ -411,6 +395,7 @@ function ChatComposer({
   onInitializeGit,
   onSwitchGitBranch,
   onCreateGitBranch,
+  sessionControlsInHeader = false,
 }: Props) {
   const language = useStore((state) => state.language);
   const uiTextScale = useStore((state) => state.uiFontMode === "manual" ? state.uiFontSize : state.uiRecommendedFontSize);
@@ -439,29 +424,16 @@ function ChatComposer({
   const [fileResults, setFileResults] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
-  const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [expandedModelSeries, setExpandedModelSeries] = useState<string | null>(null);
-  const [gitMenuOpen, setGitMenuOpen] = useState(false);
-  const [gitSearch, setGitSearch] = useState("");
-  const [gitBranchesOpen, setGitBranchesOpen] = useState(false);
-  const [gitCreatingBranch, setGitCreatingBranch] = useState(false);
-  const [gitNewBranch, setGitNewBranch] = useState("");
-  const [gitActionBusy, setGitActionBusy] = useState(false);
-  const [gitMenuError, setGitMenuError] = useState<string | null>(null);
   // These values change only when a picker selection is made. Keeping them in
   // state avoids parsing localStorage (and invalidating the picker memo) for
   // every streamed assistant update.
   const [recentSkills, setRecentSkills] = useState(() => loadRecent(RECENT_SKILLS_KEY));
   const [recentFiles, setRecentFiles] = useState(() => loadRecent(RECENT_FILES_KEY));
-  const permMenuRef = useRef<HTMLDivElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
-  const gitMenuRef = useRef<HTMLDivElement>(null);
-  const gitPopupRef = useRef<HTMLDivElement>(null);
-  const [gitMenuLayout, setGitMenuLayout] = useState({ left: 0, maxHeight: 430 });
   const fileSearchVersion = useRef(0);
-  const permissionLabel = permission ? (copy.permissionLabels[permission.mode] ?? permission.label) : "";
   const dismissContextLabel = tr(language, "关闭上下文提示", "Dismiss context notice", "Cerrar aviso de contexto");
   const modelSettingsLabel = tr(language, "模型与思考强度", "Model and reasoning effort", "Modelo y esfuerzo de razonamiento");
   const canChooseModel = Boolean(canSwitchModel && modelOptions?.length && onModelChange);
@@ -470,44 +442,6 @@ function ChatComposer({
   const reasoningLabel = reasoningApplied
     ? reasoningLevelName(reasoningEffort, language)
     : (tr(language, "服务端默认", "Provider default", "Predeterminado del proveedor"));
-  const repository = gitWorkspace ?? null;
-  const gitLabel = repository
-    ? !repository.gitAvailable
-      ? (tr(language, "Git 不可用", "Git unavailable", "Git no disponible"))
-      : !repository.isRepository
-        ? (tr(language, "未初始化 Git", "No Git repository", "Sin repositorio Git"))
-        : repository.detached
-          ? "Detached HEAD"
-          : (repository.branch ?? (tr(language, "未知分支", "Unknown branch", "Rama desconocida")))
-    : (tr(language, "正在读取 Git…", "Reading Git…", "Leyendo Git…"));
-  const gitChangeCount = repository?.isRepository ? repository.files.length : 0;
-  const filteredGitBranches = (repository?.branches ?? []).filter((branch) => (
-    branch.name.toLowerCase().includes(gitSearch.trim().toLowerCase())
-  ));
-
-  const runGitAction = async (action?: () => void | Promise<void>, closeAfter = false) => {
-    if (!action || gitActionBusy) return;
-    setGitActionBusy(true);
-    setGitMenuError(null);
-    try {
-      await action();
-      if (closeAfter) setGitMenuOpen(false);
-    } catch (reason) {
-      setGitMenuError(String(reason));
-    } finally {
-      setGitActionBusy(false);
-    }
-  };
-  const submitNewGitBranch = () => {
-    const branch = gitNewBranch.trim();
-    if (!branch || !onCreateGitBranch) return;
-    void runGitAction(async () => {
-      await onCreateGitBranch(branch);
-      setGitNewBranch("");
-      setGitCreatingBranch(false);
-    }, true);
-  };
-
   const slashItems = useMemo<SlashPickerItem[]>(() => {
     if (pickerMode !== "skill") return [];
     const commandMatches = commands
@@ -609,47 +543,17 @@ function ChatComposer({
     return () => observer.disconnect();
   }, [onHeightChange]);
 
-  useLayoutEffect(() => {
-    const anchor = gitMenuRef.current;
-    const popup = gitPopupRef.current;
-    if (!gitMenuOpen || !anchor || !popup) return;
-    const positionMenu = () => {
-      const rect = anchor.getBoundingClientRect();
-      const width = popup.getBoundingClientRect().width;
-      const viewportLeft = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-      const left = viewportLeft - rect.left;
-      const maxHeight = Math.max(0, Math.min(430, rect.top - 15));
-      setGitMenuLayout(previous => Math.abs(previous.left - left) < 0.5 && Math.abs(previous.maxHeight - maxHeight) < 0.5
-        ? previous : { left, maxHeight });
-    };
-    positionMenu();
-    const observer = new ResizeObserver(positionMenu);
-    observer.observe(anchor);
-    observer.observe(popup);
-    window.addEventListener("resize", positionMenu);
-    return () => { observer.disconnect(); window.removeEventListener("resize", positionMenu); };
-  }, [gitMenuOpen]);
-
   useEffect(() => {
-    if (!permMenuOpen && !modelMenuOpen && !gitMenuOpen) return;
+    if (!modelMenuOpen) return;
     const handler = (e: MouseEvent) => {
-      if (permMenuOpen && permMenuRef.current && !permMenuRef.current.contains(e.target as Node)) {
-        setPermMenuOpen(false);
-      }
-      if (modelMenuOpen && modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
         setModelMenuOpen(false);
-      }
-      if (gitMenuOpen && gitMenuRef.current && !gitMenuRef.current.contains(e.target as Node)) {
-        setGitMenuOpen(false);
       }
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setGitMenuOpen(false);
-        if (modelMenuOpen) {
-          setModelMenuOpen(false);
-          modelTriggerRef.current?.focus({ preventScroll: true });
-        }
+        setModelMenuOpen(false);
+        modelTriggerRef.current?.focus({ preventScroll: true });
       }
     };
     document.addEventListener("mousedown", handler);
@@ -658,7 +562,7 @@ function ChatComposer({
       document.removeEventListener("mousedown", handler);
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [gitMenuOpen, permMenuOpen, modelMenuOpen]);
+  }, [modelMenuOpen]);
 
   useEffect(() => {
     setModelMenuOpen(false);
@@ -872,7 +776,22 @@ function ChatComposer({
           )}
         </div>
       )}
-      <div className="chat-input">
+      {computerUse?.pendingAccess && computerUse.onRespondAccess && (
+        <ComputerAccessCard
+          language={language}
+          request={computerUse.pendingAccess}
+          onRespond={computerUse.onRespondAccess}
+        />
+      )}
+      {computerUse?.enabled && computerUse.controlling && (
+        <ComputerUseBanner
+          language={language}
+          controlSinceMs={computerUse.controlSinceMs}
+          observingTitle={computerUse.observingTitle ?? null}
+          onStop={computerUse.onStop}
+        />
+      )}
+      <div className="chat-input" data-onboarding-target="composer">
         {dragging && <div className="chat-drop-overlay">{copy.dropFiles}</div>}
         <input
           ref={fileInputRef}
@@ -921,6 +840,9 @@ function ChatComposer({
             {tr(language, "附件添加失败：", "Attachment could not be added: ", "No se pudo añadir el adjunto: ")}{attachmentError}
           </div>
         )}
+        {/* Plugin updates and queued messages sit inside the input card, so
+            they always share its width on every page. */}
+        {above}
         {queuedMessages.length > 0 && (
           <div className="chat-queue" aria-label={tr(language, "排队中的消息", "Queued messages", "Mensajes en cola")}>
             <div className="chat-queue-head">
@@ -992,7 +914,7 @@ function ChatComposer({
           ref={textareaRef}
           value={input}
           aria-busy={busy}
-          placeholder={ready ? copy.messagePlaceholder : copy.configurePlaceholder}
+          placeholder={!ready ? copy.configurePlaceholder : busy && !editing ? copy.queuePlaceholder : copy.messagePlaceholder}
           onCompositionStart={macIme.onCompositionStart}
           onCompositionEnd={macIme.onCompositionEnd}
           onKeyUp={macIme.onKeyUp}
@@ -1058,35 +980,14 @@ function ChatComposer({
         />
         <div className="chat-input-footer">
           <div className="chat-footer-left">
-            {permission != null && onPermissionChange && (
-              <div className="chat-pill-wrap" ref={permMenuRef}>
-                <button
-                  className={`chat-pill chat-perm-pill chat-perm-${permission.mode}`}
-                  onClick={() => setPermMenuOpen((v) => !v)}
-                  disabled={permissionBusy || busy}
-                  title={permission.description ?? copy.permissionMode}
-                >
-                  {permissionLabel}
-                  <span className="chat-pill-chevron"><SvgIcon name="chevronDown" size={12} /></span>
-                </button>
-                {permMenuOpen && (
-                  <div className="chat-pill-menu" role="menu">
-                    {PERMISSION_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        className={`chat-pill-menu-item${permission.mode === opt.value ? " active" : ""}`}
-                        role="menuitem"
-                        onClick={() => {
-                          void onPermissionChange(opt.value);
-                          setPermMenuOpen(false);
-                        }}
-                      >
-                        {copy.permissionLabels[opt.value] ?? opt.value}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+            {!sessionControlsInHeader && permission != null && onPermissionChange && (
+              <PermissionMenu permission={permission} disabled={Boolean(permissionBusy) || busy} onChange={onPermissionChange} />
+            )}
+            {permission != null && !onPermissionChange && (
+              <span className={`chat-pill chat-perm-pill chat-perm-static chat-perm-${permission.mode}`} title={permission.description ?? undefined}>
+                <SvgIcon name="shieldCheck" size={12} />
+                {permission.label}
+              </span>
             )}
             <button
               type="button"
@@ -1100,146 +1001,30 @@ function ChatComposer({
             >
               <SvgIcon name="plus" size={16} />
             </button>
-            {gitWorkspace !== undefined && (
-              <div className="chat-workspace-bar" aria-label={tr(language, "Git 工作区", "Git workspace", "Espacio de trabajo Git")}>
-                <div className="chat-git-menu-anchor" ref={gitMenuRef}>
-                  <button
-                    type="button"
-                    className={`chat-workspace-item chat-workspace-git${repository?.hasConflicts ? " has-conflicts" : ""}`}
-                    onClick={() => {
-                      setGitMenuOpen((open) => !open);
-                      setGitMenuError(null);
-                    }}
-                    aria-haspopup="menu"
-                  aria-expanded={gitMenuOpen}
-                  aria-label={tr(language, `Git 菜单，${gitLabel}`, `Git menu, ${gitLabel}`, `Menú de Git, ${gitLabel}`)}
-                  title={gitLabel}
-                  >
-                    <SvgIcon name="branch" size={14} />
-                  <span className="chat-workspace-branch">{gitLabel}</span>
-                    {gitChangeCount > 0 && <span className="chat-workspace-change-count">{gitChangeCount}</span>}
-                    <SvgIcon name="chevronDown" size={11} className="chat-workspace-chevron" />
-                  </button>
-                  {gitMenuOpen && (
-                  <div className="chat-git-menu" ref={gitPopupRef} style={gitMenuLayout} role="menu" aria-label={tr(language, "Git 操作", "Git actions", "Acciones de Git")}>
-                      <label className="chat-git-menu-search">
-                        <SvgIcon name="search" size={14} />
-                        <input
-                          type="search"
-                          value={gitSearch}
-                          autoFocus
-                          placeholder={tr(language, "搜索分支和操作", "Search branches and actions", "Buscar ramas y acciones")}
-                          aria-label={tr(language, "搜索分支和操作", "Search branches and actions", "Buscar ramas y acciones")}
-                          onChange={(event) => setGitSearch(event.target.value)}
-                        />
-                      </label>
-                      <div className="chat-git-menu-actions">
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={gitActionBusy || !onRefreshGit}
-                          onClick={() => void runGitAction(onRefreshGit)}
-                        >
-                          <SvgIcon name="refresh" size={14} />
-                          <span>{tr(language, "刷新 Git 状态", "Refresh Git status", "Actualizar estado de Git")}</span>
-                        </button>
-                        {repository?.isRepository ? (
-                          <>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              disabled={!onOpenGit}
-                              onClick={() => {
-                                setGitMenuOpen(false);
-                                onOpenGit?.();
-                              }}
-                            >
-                              <SvgIcon name="modified" size={14} />
-                              <span>{tr(language, "查看更改与提交…", "View changes and commit…", "Ver cambios y hacer commit…")}</span>
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              disabled={gitActionBusy || !onCreateGitBranch}
-                              onClick={() => setGitCreatingBranch((open) => !open)}
-                            >
-                              <SvgIcon name="branch" size={14} />
-                              <span>{tr(language, "新建分支…", "New branch…", "Nueva rama…")}</span>
-                            </button>
-                          </>
-                        ) : repository?.gitAvailable ? (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            disabled={gitActionBusy || !onInitializeGit}
-                            onClick={() => void runGitAction(onInitializeGit)}
-                          >
-                            <SvgIcon name="plus" size={14} />
-                            <span>{tr(language, "初始化 Git 仓库", "Initialize Git repository", "Inicializar repositorio Git")}</span>
-                          </button>
-                        ) : null}
-                      </div>
-                      {gitCreatingBranch && repository?.isRepository && (
-                        <div className="chat-git-new-branch">
-                          <input
-                            value={gitNewBranch}
-                            placeholder={tr(language, "新分支名称", "New branch name", "Nombre de la nueva rama")}
-                            aria-label={tr(language, "新分支名称", "New branch name", "Nombre de la nueva rama")}
-                            disabled={gitActionBusy}
-                            onChange={(event) => setGitNewBranch(event.target.value)}
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter") submitNewGitBranch();
-                            }}
-                          />
-                          <button type="button" disabled={gitActionBusy || !gitNewBranch.trim()} onClick={submitNewGitBranch}>
-                            {tr(language, "创建", "Create", "Crear")}
-                          </button>
-                        </div>
-                      )}
-                      {repository?.isRepository && (
-                        <section className="chat-git-branch-section">
-                          <button
-                            type="button"
-                            className="chat-git-branch-heading"
-                            aria-expanded={gitBranchesOpen || Boolean(gitSearch.trim())}
-                            onClick={() => setGitBranchesOpen((open) => !open)}
-                          >
-                            <SvgIcon name={gitBranchesOpen || gitSearch.trim() ? "chevronDown" : "chevronRight"} size={12} />
-                            <span>{tr(language, "本地分支", "Local branches", "Ramas locales")}</span>
-                            <small>{repository.branches.length}</small>
-                          </button>
-                          {(gitBranchesOpen || Boolean(gitSearch.trim())) && (
-                            <div className="chat-git-branch-list">
-                              {filteredGitBranches.map((branch) => (
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  key={branch.name}
-                                  className={branch.current ? "active" : ""}
-                                  disabled={gitActionBusy || branch.current || !onSwitchGitBranch}
-                                  onClick={() => void runGitAction(() => onSwitchGitBranch?.(branch.name), true)}
-                                >
-                                  <SvgIcon name="branch" size={13} />
-                                  <span>{branch.name}</span>
-                                  {branch.current && <SvgIcon name="check" size={13} />}
-                                </button>
-                              ))}
-                              {filteredGitBranches.length === 0 && (
-                                <p>{tr(language, "没有匹配的本地分支", "No matching local branches", "No hay ramas locales que coincidan")}</p>
-                              )}
-                            </div>
-                          )}
-                        </section>
-                      )}
-                      {gitMenuError && <div className="chat-git-menu-error" role="alert">{gitMenuError}</div>}
-                    </div>
-                  )}
-                </div>
-              </div>
+            {computerUse && computerUse.showToggle !== false && (
+              <ComputerUsePill
+                language={language}
+                compact={!computerUse.enabled}
+                enabled={computerUse.enabled}
+                // Fixed for a running turn: the backend refuses the switch then.
+                disabled={computerUse.busy || busy}
+                onChange={computerUse.onChange}
+              />
+            )}
+            {!sessionControlsInHeader && gitWorkspace !== undefined && (
+              <GitMenu
+                repository={gitWorkspace}
+                placement="footer"
+                onOpenGit={onOpenGit}
+                onRefreshGit={onRefreshGit}
+                onInitializeGit={onInitializeGit}
+                onSwitchGitBranch={onSwitchGitBranch}
+                onCreateGitBranch={onCreateGitBranch}
+              />
             )}
           </div>
           <div className="chat-footer-right">
-            {contextMax != null && contextMax > 0 && (
+            {!sessionControlsInHeader && contextMax != null && contextMax > 0 && (
               <ContextRing used={contextUsed ?? 0} max={contextMax} />
             )}
             {(modelName || reasoningSupported) && (
@@ -1335,18 +1120,30 @@ function ChatComposer({
                 )}
               </div>
             )}
-            {busy && canQueue && (
-              <button
-                className="chat-send-btn chat-queue-send-btn"
-                onClick={onSubmit}
-                aria-label={tr(language, "加入队列", "Add to queue", "Añadir a la cola")}
-                title={tr(language, "本轮结束后发送 (Enter)", "Send after this turn (Enter)", "Enviar al terminar este turno (Enter)")}
-              >
-                <SvgIcon name="send" size={15} />
-              </button>
-            )}
+            {/* While answering, Stop steps aside and the send button keeps its
+                place: it stays a send button (greyed only while the box is
+                empty) and queues the message for after this turn, so the
+                composer never looks locked. */}
             {busy ? (
-              <button className="chat-send-btn chat-stop-btn" onClick={onStop} aria-label={copy.stopResponse}><SvgIcon name="stop" size={15} /></button>
+              <>
+                <button
+                  className="chat-send-btn chat-stop-btn"
+                  onClick={onStop}
+                  aria-label={copy.stopResponse}
+                  title={copy.stopResponse}
+                >
+                  <SvgIcon name="stop" size={13} />
+                </button>
+                <button
+                  className="chat-send-btn chat-queue-send-btn"
+                  onClick={onSubmit}
+                  disabled={!canQueue}
+                  aria-label={tr(language, "加入队列", "Add to queue", "Añadir a la cola")}
+                  title={tr(language, "本轮结束后发送 (Enter)", "Send after this turn (Enter)", "Enviar al terminar este turno (Enter)")}
+                >
+                  <SvgIcon name="send" size={17} />
+                </button>
+              </>
             ) : (
               <button
                 className="chat-send-btn"

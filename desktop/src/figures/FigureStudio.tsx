@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
+import { confirmDialog } from "../ui/appDialog";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { isTauri } from "../api/tauri";
 import ImageLightbox from "../ImageLightbox";
@@ -254,7 +255,7 @@ export default function FigureStudio({ visible = true }: { visible?: boolean }) 
     const id = entry.run.id; const unsaved = id === selected && dirty; const title = titleFromDescription(entry.run.title);
     const message = t(`删除「${title}」？\n该绘图的原图、草稿、全部版本和本地运行记录将从磁盘删除，无法恢复。${unsaved ? "\n未保存的编辑也会丢失。" : ""}`,
       `Delete "${title}"?\nThe source image, draft, all versions and local run records will be deleted from disk. This cannot be undone.${unsaved ? "\nUnsaved edits are lost too." : ""}`, `¿Eliminar «${title}»?\nLa imagen original, el borrador, todas las versiones y los registros locales de ejecución se eliminarán del disco. No se puede deshacer.${unsaved ? "\nTambién se perderán los cambios sin guardar." : ""}`);
-    if (!window.confirm(message)) return;
+    if (!(await confirmDialog({ message, tone: "danger" }))) return;
     const owner = projectId;
     submitting.current = true; setBusy(true);
     try {

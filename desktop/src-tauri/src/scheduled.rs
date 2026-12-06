@@ -28,8 +28,15 @@
 //!   creation and reused, or a new conversation per delivery. All three go
 //!   through `queue_scheduled_run` → the work-task engine → independent review.
 
+pub(crate) mod agent_tools;
 mod ledger;
 mod rules;
+
+pub(crate) use agent_tools::{
+    is_schedule_tool, may_wait_on_card, new_registry,
+    run_schedule_tool, tool_specs as schedule_tool_specs, Caller as ScheduleCaller,
+    ScheduleApprovalRegistry, ScheduleToolCall, ScheduleTurn,
+};
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -241,7 +248,7 @@ struct ArisScheduledRecord {
     waiting_reason: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledTaskInput {
     #[serde(default)]
@@ -618,12 +625,15 @@ fn normalize_timing(
             let unit = IntervalUnit::parse(&input.interval_unit)?;
             // Without a start, the first run is one interval from now — what
             // the interval-only editor always did. The derived start is
-            // stored, so later edits keep the same grid.
+            // stored, so later edits keep the same grid. It is cut to the
+            // minute like every stored start: with the seconds kept, the grid
+            // re-read from `start_local` on the next edit was a different one,
+            // and even a rename re-committed the next run.
             let local = start_local.unwrap_or_else(|| {
-                rules::local_at(
+                rules::truncate_to_minute(rules::local_at(
                     tz,
                     now.saturating_add(interval_step_ms(input.interval_value, unit.as_str())),
-                )
+                ))
             });
             let schedule = Schedule::interval(
                 tz,
@@ -1731,8 +1741,12 @@ fn set_status_core(id: &str, status: &str, now: i64) -> Result<ScheduledTask, St
 
 #[tauri::command]
 pub fn scheduled_task_delete(id: String) -> Result<(), String> {
+    delete_core(&id)
+}
+
+fn delete_core(id: &str) -> Result<(), String> {
     let _guard = schedule_lock();
-    let dir = task_dir(&id)?;
+    let dir = task_dir(id)?;
     if dir.exists() {
         fs::remove_dir_all(dir).map_err(|error| error.to_string())?;
     }

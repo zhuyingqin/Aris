@@ -6,6 +6,9 @@
 //! session key, so repeated executes share one long-lived kernel + its state.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -67,7 +70,38 @@ pub struct NotebookRunInput {
     pub kernel: Option<String>,
 }
 
-pub fn run_notebook_execute(input: NotebookExecuteInput) -> Result<String, String> {
+/// Run `work` on its own thread while watching `should_cancel` (the turn's
+/// Stop). On Stop, `on_cancel` runs (interrupt the kernel, flag the run) and
+/// the call returns at once; the thread finishes in the background once the
+/// kernel reports back, so Stop never waits on a cell that keeps running.
+pub(crate) fn run_until_cancelled<T: Send + 'static>(
+    should_cancel: &dyn Fn() -> bool,
+    on_cancel: impl FnOnce(),
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    loop {
+        match receiver.recv_timeout(Duration::from_millis(200)) {
+            Ok(value) => return Ok(value),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("notebook worker stopped unexpectedly".to_string())
+            }
+            Err(RecvTimeoutError::Timeout) if should_cancel() => {
+                on_cancel();
+                return Err("interrupted by user".to_string());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+pub fn run_notebook_execute(
+    input: NotebookExecuteInput,
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<String, String> {
     let notebook_path = resolve_path(&input.notebook_path);
     let session_id = session_id_for(&notebook_path);
     let workdir = workdir_for(&notebook_path);
@@ -87,7 +121,15 @@ pub fn run_notebook_execute(input: NotebookExecuteInput) -> Result<String, Strin
         (None, None) => return Err("provide either `cell_index` or `code`".to_string()),
     };
 
-    let outcome = KernelManager::execute(&session_id, &code, timeout).map_err(stringify)?;
+    let execute_session = session_id.clone();
+    let outcome = run_until_cancelled(
+        should_cancel,
+        || {
+            let _ = KernelManager::interrupt(&session_id);
+        },
+        move || KernelManager::execute(&execute_session, &code, timeout),
+    )?
+    .map_err(stringify)?;
 
     let mut wrote_back = false;
     if let Some(index) = cell_index {
@@ -115,7 +157,25 @@ pub fn run_notebook_execute(input: NotebookExecuteInput) -> Result<String, Strin
     serde_json::to_string_pretty(&result).map_err(stringify)
 }
 
-pub fn run_notebook_run(input: NotebookRunInput) -> Result<String, String> {
+pub fn run_notebook_run(
+    input: NotebookRunInput,
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<String, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    // The whole run moves to the worker so its run record is still finalized
+    // after Stop returned.
+    run_until_cancelled(
+        should_cancel,
+        move || flag.store(true, Ordering::SeqCst),
+        move || run_notebook_run_inner(input, cancel),
+    )?
+}
+
+fn run_notebook_run_inner(
+    input: NotebookRunInput,
+    cancel: Arc<AtomicBool>,
+) -> Result<String, String> {
     let notebook_path = resolve_path(&input.notebook_path);
     let session_id = session_id_for(&notebook_path);
     let base = workspace_root();
@@ -144,6 +204,7 @@ pub fn run_notebook_run(input: NotebookRunInput) -> Result<String, String> {
         kernel: input.kernel,
         parameters: input.parameters,
         write_to,
+        cancel: Some(cancel),
     };
     let result = notebook::run_all(&session_id, &notebook_path, &opts);
     let (report, run_value) = match (result, run_record) {

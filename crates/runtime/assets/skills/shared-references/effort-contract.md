@@ -1,186 +1,78 @@
 # Effort Contract
 
-## Overview
+Every ARIS skill accepts `— effort: lite | balanced | max | beast` (default
+`balanced`). Effort changes breadth, depth and iteration counts; it never changes
+review quality or integrity rules. The loop procedure (gather → reason → act →
+verify → repeat) is what effort scales, not any single prompt.
 
-Every ARIS skill accepts an optional `effort` parameter that controls how much work the system does. This affects breadth, depth, iterations, and coverage — but **never** the quality of cross-model review.
+## Never changed by effort
 
-```
-/any-skill "args" — effort: lite | balanced | max | beast
-```
+Citation verification, reviewer independence, experiment integrity, sanity
+checks, and mandatory audit emission at `assurance: submission`
+(`assurance-contract.md`). `AUTO_PROCEED` and `difficulty` are the user's choice,
+orthogonal to effort. The reviewer model is set in Settings, not by effort.
 
-Default: `balanced` (current behavior, zero change for existing users).
+## Levels
 
-## Hard Invariants (NEVER changed by effort)
+| Level | Tokens | Wall-clock | Implied `assurance` | Use |
+|-------|--------|-----------|---------------------|-----|
+| `lite` | ~0.4x | ~0.5x | `draft` | Quick exploration, tight budget |
+| `balanced` | 1x | 1x | `draft` | Normal workflow |
+| `max` | ~2.5x | ~2x | `submission` | Serious submission prep |
+| `beast` | ~5-8x | ~3-4x | `submission` | Top-venue sprint; still finite limits |
 
-| Setting | Value | Why |
-|---------|-------|-----|
-| DBLP/CrossRef citations | **on** | Citation integrity is non-negotiable |
-| Reviewer independence | **on** | Cross-model protocol is non-negotiable |
-| Experiment integrity | **on** | Fraud prevention is non-negotiable |
-| Sanity check | **on** | Safety is non-negotiable |
-| **Mandatory audit emission** | **always** | At `assurance: submission`, every mandatory audit emits a verdict (PASS/WARN/FAIL/NOT_APPLICABLE/BLOCKED/ERROR). Silent skip is forbidden. See `assurance-contract.md`. |
-| AUTO_PROCEED | **user decides** | Orthogonal to effort |
-| difficulty | **user decides** | Orthogonal to effort |
-| `assurance` | **derived from `effort`** (see Assurance Axis below) | Audit strictness is a separate axis from depth |
-
-## Four Levels
-
-### `lite` (~0.4x tokens)
-For budget-constrained users or quick explorations. Minimum viable depth.
-Implies `assurance: draft` (see below).
-
-### `balanced` (1x tokens) — DEFAULT
-Current ARIS behavior. What existing users get today. No breakage.
-Implies `assurance: draft`.
-
-### `max` (~2.5x tokens)
-Go deeper than defaults. More papers, more ideas, more rounds, more detail.
-Implies `assurance: submission` — mandatory audits are load-bearing.
-
-### `beast` (~5-8x tokens)
-Highest bounded depth for top-venue submission sprints. All iteration limits remain finite; stop early when the acceptance criteria are met.
-Implies `assurance: submission` — mandatory audits are load-bearing and the
-final report is tagged `submission-ready` only when the verifier agrees.
-
-## Assurance Axis (separate concern from `effort`)
-
-Audit strictness lives on a second axis, `assurance`. Full contract:
-**`shared-references/assurance-contract.md`**.
-
-```
-— assurance: draft | submission
-```
-
-Default mapping (if `assurance` not given explicitly):
-
-| `effort` | implied `assurance` | Behavior |
-|----------|---------------------|----------|
-| `lite` | `draft` | Audits run only if content detector matches; silent skip allowed |
-| `balanced` | `draft` | Same as lite — current behavior, zero breakage |
-| `max` | `submission` | Every mandatory audit emits a verdict; verifier blocks submission-ready certification on FAIL/BLOCKED/ERROR/STALE; always deliver the report |
-| `beast` | `submission` | Same as max + final report tagged `submission-ready` |
-
-User can override independently:
-- `— effort: balanced, assurance: submission` → normal depth, strict audits
-- `— effort: beast, assurance: draft` → maximum depth, no audit gate (legal but discouraged for real submissions)
-
-**Why split the axes?** Historically `effort: beast` did not enforce audits — phases like `/proof-checker`, `/paper-claim-audit`, `/citation-audit` were gated by content detectors that allowed silent skip. A user reported `effort: beast` produced a "draft-quality" paper with all three submission gates skipped. The split makes audit strictness independently verifiable and stops conflating "do more work" with "be more rigorous."
-
-## Per-Skill Profiles
-
-### Discovery & Planning
+## Per-skill profiles
 
 | Skill | Dimension | lite | balanced | max | beast |
 |-------|-----------|------|----------|-----|-------|
 | research-lit | papers found | 6-8 | 10-15 | 18-25 | 40-50 |
-| research-lit | query variants | 2 | 5 | 8 | 15+ |
-| research-lit | deep reads | 3 | 5-8 | 8 | 15+ |
-| idea-creator | ideas generated | 4-6 | 8-12 | 12-16 | 20-30 |
-| idea-creator | pilots | 1-2 | 2-3 | 3-4 | 5-6 |
-| novelty-check | claims checked | 2-3 | 3-4 | 4-6 | all |
-| novelty-check | closest works | top-3 | top-5 | top-8 | top-10+ |
-| research-refine | max rounds | 3 | 5 | 7 | 10 |
-| research-refine | papers considered | 8 | 15 | 24 | 30+ |
-| experiment-plan | core experiments | 3 | 5 | 7 | 10+ |
-| experiment-plan | seeds | 1 | 3 | 5 | 5 |
-| experiment-plan | baseline families | 2 | 3 | 4 | 5+ |
-
-### Execution
-
-| Skill | Dimension | lite | balanced | max | beast |
-|-------|-----------|------|----------|-----|-------|
-| experiment-bridge | scope | sanity + main | main + basic ablation | + top ablation + robustness | full suite + cross-validation |
-| run-experiment | launches | smoke + main | smoke + multi-seed | + dry run + manifest | full config + multi-GPU parallel |
-| monitor-experiment | depth | latest log | log + JSON | + W&B + anomaly | real-time + auto-alert + trend |
-| analyze-results | findings | 3 | 5 | 8 | full-dimensional + stat tests |
-| ablation-planner | ablations | 2-3 | 4-5 | 6-8 | 10+ |
-
-### Review
-
-| Skill | Dimension | lite | balanced | max | beast |
-|-------|-----------|------|----------|-----|-------|
-| auto-review-loop | max rounds | 2 | 4 | 6 | 8 |
-| auto-review-loop | blocking fixes per round | 1-2 | 3-4 | 4-6 | all open blocking issues |
-| research-review | passes | 1 | 1 + follow-up | 1 + 2 follow-ups | 2 independent + cross-compare |
+| research-lit | query variants | 2 | 5 | 8 | 15 |
+| research-lit | deep reads | 3 | 5-8 | 8 | 15 |
+| idea-creator | ideas / pilots | 4-6 / 1-2 | 8-12 / 2-3 | 12-16 / 3-4 | 20-30 / 5-6 |
+| novelty-check | claims / closest works | 2-3 / top-3 | 3-4 / top-5 | 4-6 / top-8 | all / top-10 |
+| research-refine | rounds / papers | 3 / 8 | 5 / 15 | 7 / 24 | 10 / 30 |
+| experiment-plan | core exps / seeds / baseline families | 3 / 1 / 2 | 5 / 3 / 3 | 7 / 5 / 4 | 10 / 5 / 5 |
+| experiment-bridge | scope | sanity + main | + basic ablation | + top ablation + robustness | full suite + cross-validation |
+| run-experiment | launches | smoke + main | + multi-seed | + dry run + manifest | full config + multi-GPU |
+| monitor-experiment | depth | latest log | + JSON | + W&B + anomaly | + trend + alerts |
+| analyze-results | findings | 3 | 5 | 8 | full + stat tests |
+| ablation-planner | ablations | 2-3 | 4-5 | 6-8 | 10 |
+| auto-review-loop | rounds / blocking fixes per round | 2 / 1-2 | 4 / 3-4 | 6 / 4-6 | 8 / all open |
+| research-review | passes | 1 | 1 + follow-up | 1 + 2 follow-ups | 2 independent + compare |
 | experiment-audit | depth | skip | basic 4 checks | full 6 checks | line-by-line + reproduce |
-
-### Writing & Rebuttal
-
-| Skill | Dimension | lite | balanced | max | beast |
-|-------|-----------|------|----------|-----|-------|
-| paper-plan | outline reviews | 0 | 1 | 2 | 3 |
-| paper-plan | citations/section | 2-3 | 4-5 | 5-8 | 8+ |
+| paper-plan | outline reviews / cites per section | 0 / 2-3 | 1 / 4-5 | 2 / 5-8 | 3 / 8+ |
 | paper-figure | caption reviews | 1 | 1 | 2 | 3 |
-| paper-write | abstract variants | 1 | 1 | 2 | 3 |
-| paper-write | related work depth | shallow | standard | deep | exhaustive |
+| paper-write | abstract variants / related-work depth | 1 / shallow | 1 / standard | 2 / deep | 3 / exhaustive |
 | paper-compile | fix attempts | 2 | 3 | 4 | 5 |
-| auto-paper-improvement | rounds | 1 | 2 | 3 | 5 |
+| auto-paper-improvement-loop | rounds | 1 | 2 | 3 | 5 |
 | paper-illustration | render iterations | 2 | 3 | 5 | 7 |
-| rebuttal | draft rounds | 1 | 2 | 3 | 5 |
-| rebuttal | stress tests | 0-1 | 1 | 2 | 3 |
+| rebuttal | draft rounds / stress tests | 1 / 0-1 | 2 / 1 | 3 / 2 | 5 / 3 |
 
-## How to Read Effort in a Skill
+## In a skill
 
-Add this to the Constants section of each skill:
-
-```markdown
-## Constants
-
-- **EFFORT = `balanced`** — Work intensity. Options: `lite`, `balanced`, `max`, `beast`. Override: `— effort: max`
-```
-
-Then adjust numeric constants based on effort level. Example:
+Declare `- **EFFORT = balanced** — Override: — effort: max` in Constants, derive the
+numeric constants from it, and print the configuration at start:
 
 ```
-Parse $ARGUMENTS for `— effort:` directive.
-If not specified, default to `balanced`.
-
-Adjust constants:
-  if effort == "lite":     MAX_PAPERS = 8,  MAX_IDEAS = 6,  MAX_ROUNDS = 2
-  if effort == "balanced": MAX_PAPERS = 15, MAX_IDEAS = 12, MAX_ROUNDS = 4
-  if effort == "max":      MAX_PAPERS = 25, MAX_IDEAS = 16, MAX_ROUNDS = 6
-  if effort == "beast":    MAX_PAPERS = 50, MAX_IDEAS = 30, MAX_ROUNDS = 8
+⚡ [effort: max] papers=25, ideas=16, rounds=6
 ```
+
+Precedence: explicit concrete knob (`review_rounds: 2`) > explicit dimension
+override > effort level > skill default. `assurance` resolves independently:
+explicit `assurance:` > effort-implied default > `draft`.
 
 ## Iteration boundaries
 
-Round and repair counts are upper bounds, not quotas. Explicit numeric overrides must be finite positive integers. Stop early when essential acceptance criteria are met. After two consecutive attempts on the same issue without new evidence or measurable progress, reassess; continue only with a materially different, evidence-backed approach, otherwise stop that branch and deliver its status. Do not restart counters after compaction or a helper call. Continue other unblocked work and never convert an exhausted budget into a passing verdict.
+Round and repair counts are upper bounds, not quotas; explicit overrides must be
+finite positive integers. Stop early when the acceptance criteria are met. After
+two consecutive attempts on the same issue without new evidence or measurable
+progress, reassess: continue only with a materially different, evidence-backed
+approach (including discarding the attempt and rebuilding from the plan,
+`external-cadence.md`), otherwise stop that branch and report its status. Do not
+reset counters after compaction or a helper call. Keep doing other unblocked work,
+and never turn an exhausted budget into a passing verdict.
 
-Compilation repair rounds exclude the initial build. A build tool's internal passes count as one build. Fix errors, unresolved references, missing content, and visible clipping; report harmless residual warnings rather than requiring zero warnings, unless the user explicitly requires it.
-
-## Transparency
-
-Every skill should print its effort configuration at the start:
-
-```
-⚡ [effort: max] papers=25, ideas=16, rounds=6 | Reviewer: (always)
-```
-
-## Precedence
-
-```
-explicit concrete knob (e.g., review_rounds: 2)
-  > explicit dimension override
-    > overall effort level
-      > skill default (balanced)
-```
-
-Example: `— effort: beast, review_rounds: 3` → everything beast except review capped at 3.
-
-For the `assurance` axis, precedence is independent:
-```
-explicit `assurance: ...` directive
-  > effort-implied default (lite/balanced → draft, max/beast → submission)
-    > skill default (draft)
-```
-
-Example: `— effort: balanced, assurance: submission` → normal depth knobs but submission-gate audit enforcement.
-
-## Token Cost Estimation
-
-| Level | LLM tokens | GPU/wall-clock | Best for |
-|-------|-----------|----------------|----------|
-| lite | ~0.4x | ~0.5x | Quick exploration, budget users |
-| balanced | 1x | 1x | Normal research workflow |
-| max | ~2.5x | ~2x | Serious submission prep |
-| beast | ~5-8x | ~3-4x | Top-venue final sprint |
+Compile repair rounds exclude the initial build, and a build tool's internal passes
+count as one build. Fix errors, unresolved references, missing content and visible
+clipping; report harmless residual warnings instead of chasing zero warnings,
+unless the user requires it.

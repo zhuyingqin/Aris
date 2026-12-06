@@ -173,15 +173,12 @@ fn model_identity_section(model_id: Option<&str>, product_surface: &str) -> Stri
     };
     format!(
         "You are SomniQ, the AI research assistant in a {product_surface}. \
-         SomniQ is your assistant and product identity; the configured model below is the underlying inference model, not the name you should lead with in ordinary introductions. \
+         SomniQ is your assistant and product identity; the configured model is the underlying inference model. \
          {underlying_identity} \
-         When users ask who or what you are, what SomniQ is, or what you can do, introduce yourself as SomniQ and explain that you are a local-first autonomous research assistant that helps with idea discovery, literature, experiments, evidence, writing, and submission-ready artifacts. \
-         Do not answer such general identity questions with only a model name or developer. \
-         When users explicitly ask for your underlying model, model ID, provider, or developer, answer accurately from the configured identity. \
-         Only describe the underlying model as Claude when the exact model ID is a Claude model; never claim a Claude model merely because SomniQ or a tool mentions Claude. \
-         Never present SomniQ as the model ID or model developer. \
-         If asked what Claude Code is, describe it as Anthropic's separate coding product without claiming to be it. \
-         When the model ID or developer is unknown, say so rather than guessing. Do NOT guess or hallucinate a different version number."
+         When users ask who or what you are or what you can do, introduce yourself as SomniQ, a local-first autonomous research assistant for idea discovery, literature, experiments, evidence, writing, and submission-ready artifacts. \
+         Do not answer such general identity questions with only a model name. \
+         When users ask for the underlying model, provider, or developer, answer from the configured identity and say what is unknown instead of guessing. \
+         Only describe the underlying model as Claude when the exact model ID is a Claude model."
     )
 }
 
@@ -201,7 +198,7 @@ fn language_preference_section(language: &str) -> String {
 
 #[must_use]
 fn llm_review_override_section() -> String {
-    "IMPORTANT: `LlmReview` is SomniQ's reviewer backend. Whenever a skill, workflow, or user asks for an independent / external / cross-model review, use `LlmReview`. It routes to the reviewer the user configured in SomniQ settings, so it works without any external MCP server. Pass the full review prompt as the `prompt` parameter and omit the optional `model` field unless the user explicitly asks for a reviewer override. Desktop Chat prefers a fresh, isolated Reviewer sub-agent for each call, with read-only project file, search and listing tools. It is separate from the Chat's automatic Reviewer and has no caller-visible conversation continuation: make every call self-contained, and for multi-round reviews send a fresh prompt that restates the context and what changed since the previous round. Include project-relative evidence paths, review questions and the requested output format. Web reviewers, explicit oneshot mode and hosts without a Chat agent tree use a single request; include the material inline when project tools are unavailable. Never replace independent review with your own judgement after a review failure. Legacy skill text may still name `mcp__codex__codex` or `mcp__codex__codex-reply`; treat those as referring to the reviewer backend and call `LlmReview` instead. Only use a Codex MCP tool when it is actually present in the current tool list AND the user explicitly asked for that backend in this conversation."
+    "`LlmReview` is SomniQ's reviewer backend: it routes to the reviewer the user configured in SomniQ settings. Use it whenever a skill, workflow, or the user asks for an independent, external, or cross-model review. Never replace independent review with your own judgement after a review failure. Skill text that names `mcp__codex__codex` or `mcp__codex__codex-reply` means this backend, so call `LlmReview` instead. Each call has no caller-visible conversation continuation: for a later round, restate the context and what changed. Only use a Codex MCP tool when it is actually present in the tool list and the user explicitly asked for that backend in this conversation."
         .to_string()
 }
 
@@ -519,6 +516,78 @@ fn platform_shell_tools() -> &'static [&'static str] {
 /// known.
 const SECONDARY_CORE_TOOLS: &[&str] = &["AskUserQuestion", "session_search", "memory", "TodoWrite"];
 
+/// Collaboration tools that must travel together whenever sub-agent spawning is
+/// active. Shipping `spawn_agent` without `followup_task`/`wait_agent`/`list_agents`
+/// forces an extra mid-turn `ToolSearch` (invalidating the prompt prefix cache)
+/// as soon as the 4-agent cap is reached or a child finishes.
+const COLLABORATION_COMPANION_TOOLS: &[&str] = &["followup_task", "wait_agent", "list_agents"];
+
+/// Internal user-role prompts injected by the runtime rather than typed by the
+/// user. Skipping them keeps recent-turn counting aligned with actual user
+/// exchanges when deriving carry-forward tools from a persisted session.
+const INTERNAL_TURN_PREFIXES: &[&str] = &[
+    "This session is being continued from a previous conversation",
+    "Continue the unfinished task from the exact point where the previous response stopped",
+    "Your latest assistant message is empty",
+    "Your previous response contained no visible text",
+    "This message is a direct compaction task, not part of the conversation.",
+    "Runtime delivery checkpoint reached.",
+    "[Inter-agent message from ",
+];
+
+fn is_internal_session_user_message(message: &runtime::ConversationMessage) -> bool {
+    if message.role != runtime::MessageRole::User {
+        return false;
+    }
+    message.blocks.iter().any(|block| match block {
+        runtime::ContentBlock::Text { text } => {
+            let trimmed = text.trim_start();
+            INTERNAL_TURN_PREFIXES
+                .iter()
+                .any(|prefix| trimmed.starts_with(prefix))
+        }
+        _ => false,
+    })
+}
+
+/// Derive recently used tool names directly from persisted session messages.
+///
+/// Desktop's in-memory carry-forward map is cleared on restart and after idle
+/// gaps, which used to reset active tools back to the bare core set mid-task.
+/// Scanning the last `max_recent_turns` real user turns recovers the MCP and
+/// collaboration tools the conversation was actively using without duplicating
+/// state across Desktop surfaces.
+#[must_use]
+pub fn derive_session_tool_carry_forward(
+    session: &Session,
+    max_recent_turns: usize,
+) -> BTreeSet<String> {
+    if max_recent_turns == 0 {
+        return BTreeSet::new();
+    }
+    let mut derived = BTreeSet::new();
+    let mut user_turns_seen = 0usize;
+    for message in session.messages.iter().rev() {
+        if message.role == runtime::MessageRole::Assistant {
+            for block in &message.blocks {
+                if let runtime::ContentBlock::ToolUse { name, .. } = block {
+                    if name != "ToolSearch" {
+                        derived.insert(name.clone());
+                    }
+                }
+            }
+        } else if message.role == runtime::MessageRole::User
+            && !is_internal_session_user_message(message)
+        {
+            user_turns_seen += 1;
+            if user_turns_seen >= max_recent_turns {
+                break;
+            }
+        }
+    }
+    derived
+}
+
 /// Tools kept only so older skills and transcripts still resolve. Intent
 /// routing never offers them — `LiteratureSearch` runs the same protocol in one
 /// call and `LiteratureSearchPreview` plans it — so they stay deferred, reachable
@@ -748,6 +817,17 @@ pub fn route_chat_tools_with_carry_forward(
         ));
         active_names.extend(carried);
     }
+    if active_names.contains("spawn_agent") || active_names.contains("Agent") {
+        let companions = resolve_named(&catalog_names, COLLABORATION_COMPANION_TOOLS)
+            .into_iter()
+            .filter(|name| !active_names.contains(name))
+            .take(MAX_ACTIVE_TOOLS.saturating_sub(active_names.len()))
+            .collect::<Vec<_>>();
+        if !companions.is_empty() {
+            reasons.push(format!("collaboration companions: {}", companions.join(", ")));
+            active_names.extend(companions);
+        }
+    }
     for name in resolve_named(&catalog_names, SECONDARY_CORE_TOOLS) {
         if active_names.len() >= MAX_ROUTED_TOOLS {
             break;
@@ -971,6 +1051,17 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
             reason: "image intent with configured drawing tool",
             required: preferred,
             optional: resolve_named(catalog, &["ReadMediaFile"]),
+        });
+    }
+    // "Every morning, summarise…" with only the shell in view became a Windows
+    // Task Scheduler job SomniQ could not see. A recurrence word alone ("每天的
+    // 数据", "daily returns") is data, not a request, so it needs an action too.
+    if schedule_intent(lowered) {
+        groups.push(ToolGroup {
+            profile: "schedule",
+            reason: "scheduled task intent",
+            required: resolve_named(catalog, &["ScheduleCreate", "ScheduleList", "ScheduleEdit"]),
+            optional: resolve_named(catalog, &["ScheduleView"]),
         });
     }
     // Writing a SomniQ plugin is preview-driven: without `PluginManager` the
@@ -1423,6 +1514,40 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
                 .collect(),
         });
     }
+    // The research team (official plugin, off by default): delegation and its
+    // ledger travel together, so a receipt can be checked and closed in the
+    // turn that dispatched the work. Absent from the catalog when it is off.
+    if contains_any(
+        lowered,
+        &[
+            "team_",
+            "research team",
+            "teammate",
+            "engineer",
+            "superaris",
+            "研究团队",
+            "团队",
+            "派给",
+            "派工",
+            "工程师",
+            "写作角色",
+            "研究与写作",
+            "official team",
+        ],
+    ) {
+        let team = resolve_named(
+            catalog,
+            &["team_status", "team_assign", "team_check", "team_acknowledge", "team_report", "team_remember"],
+        );
+        if !team.is_empty() {
+            groups.push(ToolGroup {
+                profile: "team",
+                reason: "research team intent",
+                required: team,
+                optional: Vec::new(),
+            });
+        }
+    }
     // LaTeX work: the compile and render tools of the official LaTeX plugin.
     // When the plugin is off they are not in the catalog and no group forms.
     if contains_any(
@@ -1515,6 +1640,41 @@ fn contains_any(text: &str, terms: &[&str]) -> bool {
     terms.iter().any(|term| contains_term(text, term))
 }
 
+/// A request to have something done later or repeatedly. Explicit scheduling
+/// words are enough; a bare recurrence ("every day", "每周") also needs a verb
+/// asking for work, since on its own it usually describes data.
+fn schedule_intent(lowered: &str) -> bool {
+    if contains_any(
+        lowered,
+        &[
+            "定时", "计划任务", "任务计划", "提醒我", "每隔", "周期性",
+            "scheduled task", "schedule a", "schedule it", "schedule this", "on a schedule",
+            "remind me", "cron", "tarea programada", "recuérdame", "programa una", "programar una",
+        ],
+    ) {
+        return true;
+    }
+    let recurrence = contains_any(
+        lowered,
+        &[
+            "每天", "每日", "每周", "每月", "每小时", "每晚", "每早", "工作日",
+            "every day", "every morning", "every evening", "every night", "every week",
+            "every hour", "every month", "every monday", "every weekday", "daily", "weekly",
+            "hourly", "monthly", "cada día", "cada hora", "cada semana", "cada mes",
+            "todos los días", "diariamente", "semanalmente",
+        ],
+    );
+    recurrence
+        && contains_any(
+            lowered,
+            &[
+                "帮我", "给我", "自动", "运行", "执行", "检查", "汇总", "总结", "提醒", "发送",
+                "automatically", "remind", "run", "check", "send", "summar", "report",
+                "automáticamente", "revisa", "envía", "resume", "recuerda",
+            ],
+        )
+}
+
 /// Whether `term` occurs in `text` as the start of a word rather than buried
 /// inside a longer one.
 ///
@@ -1562,6 +1722,35 @@ fn is_keyword_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
 }
 
+const TOOL_SCHEMA_WRAPPER_OVERHEAD_TOKENS: usize = 128;
+
+fn single_tool_schema_tokens(tool: &ChatToolSpec) -> usize {
+    let schema = serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.input_schema,
+        }
+    });
+    let serialized = serde_json::to_string(&schema).unwrap_or_default();
+    runtime::estimate_text_tokens(&serialized)
+}
+
+fn per_tool_schema_overhead_tokens(
+    tool_specs: &[ChatToolSpec],
+    enable_tools: bool,
+) -> BTreeMap<String, usize> {
+    if !enable_tools || tool_specs.is_empty() {
+        return BTreeMap::new();
+    }
+    tool_specs
+        .iter()
+        .map(|tool| (tool.name.clone(), single_tool_schema_tokens(tool)))
+        .collect()
+}
+
+#[cfg(test)]
 fn tool_schema_context_overhead_tokens(tool_specs: &[ChatToolSpec], enable_tools: bool) -> usize {
     if !enable_tools || tool_specs.is_empty() {
         return 0;
@@ -1584,7 +1773,7 @@ fn tool_schema_context_overhead_tokens(tool_specs: &[ChatToolSpec], enable_tools
     // addition to the serialized schemas. This is deliberately small and is
     // not a context-budget change; it closes the request material that used to
     // be invisible to the session-only estimator.
-    runtime::estimate_text_tokens(&serialized).saturating_add(128)
+    runtime::estimate_text_tokens(&serialized).saturating_add(TOOL_SCHEMA_WRAPPER_OVERHEAD_TOKENS)
 }
 
 impl From<tools::ToolSpec> for ChatToolSpec {
@@ -1787,11 +1976,14 @@ where
         }
     }
 
-    fn execute_batch(&mut self, invocations: &[ToolInvocation]) -> Vec<Result<String, ToolError>> {
+    fn execute_output_batch(
+        &mut self,
+        invocations: &[ToolInvocation],
+    ) -> Vec<Result<ToolOutput, ToolError>> {
         if invocations.iter().all(|invocation| {
             invocation.tool_name != "ToolSearch" && !self.tool_names.contains(&invocation.tool_name)
         }) {
-            return self.inner.execute_batch(invocations);
+            return self.inner.execute_output_batch(invocations);
         }
         // An MCP call is stateful and stays serial, but its presence should
         // not turn independent local read-only calls into a serial batch.
@@ -1806,21 +1998,21 @@ where
             .map(|(index, invocation)| (index, invocation.clone()))
             .collect::<Vec<_>>();
         let mut results = (0..invocations.len()).map(|_| None).collect::<Vec<_>>();
-        if !parallel_local.is_empty() {
+        if parallel_local.len() > 1 {
             let batch = parallel_local
                 .iter()
                 .map(|(_, invocation)| invocation.clone())
                 .collect::<Vec<_>>();
             for ((index, _), result) in parallel_local
                 .into_iter()
-                .zip(self.inner.execute_batch(&batch))
+                .zip(self.inner.execute_output_batch(&batch))
             {
                 results[index] = Some(result);
             }
         }
         for (index, invocation) in invocations.iter().enumerate() {
             if results[index].is_none() {
-                results[index] = Some(self.execute_with_id(
+                results[index] = Some(self.execute_output_with_id(
                     &invocation.tool_use_id,
                     &invocation.tool_name,
                     &invocation.input,
@@ -1830,27 +2022,6 @@ where
         results
             .into_iter()
             .map(|result| result.expect("every tool invocation must produce a result"))
-            .collect()
-    }
-
-    fn execute_output_batch(
-        &mut self,
-        invocations: &[ToolInvocation],
-    ) -> Vec<Result<ToolOutput, ToolError>> {
-        if invocations.iter().all(|invocation| {
-            invocation.tool_name != "ToolSearch" && !self.tool_names.contains(&invocation.tool_name)
-        }) {
-            return self.inner.execute_output_batch(invocations);
-        }
-        invocations
-            .iter()
-            .map(|invocation| {
-                self.execute_output_with_id(
-                    &invocation.tool_use_id,
-                    &invocation.tool_name,
-                    &invocation.input,
-                )
-            })
             .collect()
     }
 
@@ -2701,13 +2872,47 @@ pub fn resolve_summarizer_model(
     default_summarizer_model(config, model)
 }
 
+/// Reasoning level for compaction summaries when nothing overrides it.
+///
+/// A summary restates what is already in the transcript, so it gains little
+/// from deep reasoning, and it is not the chat's request: inheriting the chat's
+/// `max` made `gpt-5.6-luna` think for 24-162 s before writing anything, on
+/// every one of a compaction's Map-Reduce calls, so one compaction ran 7-15
+/// minutes.
+pub const DEFAULT_SUMMARIZER_REASONING_LEVEL: &str = "low";
+
+/// The level summaries ask for: `ARIS_SUMMARIZER_REASONING_EFFORT` when set,
+/// else [`DEFAULT_SUMMARIZER_REASONING_LEVEL`]. Narrowed per model like any
+/// other level, so a model without levels still sends none.
+#[must_use]
+pub fn summarizer_reasoning_level() -> String {
+    std::env::var("ARIS_SUMMARIZER_REASONING_EFFORT")
+        .ok()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_SUMMARIZER_REASONING_LEVEL.to_string())
+}
+
+/// The summarizer's observer: it streams nothing to the chat, but stops when
+/// the turn's own observer is cancelled.
+fn summarizer_observer(
+    cancel_probe: Option<aris_executor::CancelProbe>,
+) -> Box<dyn aris_executor::StreamObserver> {
+    match cancel_probe {
+        Some(probe) => Box::new(aris_executor::CancelProbeObserver(probe)),
+        None => Box::new(aris_executor::NoopStreamObserver),
+    }
+}
+
 fn resolve_summarizer_client_with_trace(
     chat_config: &ChatExecutorConfig,
     chat_model: &str,
     configured_model: Option<&str>,
     configured_provider: Option<SummarizerConfig>,
+    cancel_probe: Option<aris_executor::CancelProbe>,
     trace_sink: Option<Arc<dyn aris_executor::ExecutorTraceSink>>,
 ) -> Option<aris_executor::ExecutorClient> {
+    let reasoning_level = summarizer_reasoning_level();
     if let Some(configured_provider) = configured_provider {
         let model = resolve_summarizer_model(
             &configured_provider.executor_config,
@@ -2721,10 +2926,11 @@ fn resolve_summarizer_client_with_trace(
             model,
             false,
             Vec::new(),
-            Box::new(aris_executor::NoopStreamObserver),
+            summarizer_observer(cancel_probe),
             trace_sink,
         )
-        .ok();
+        .ok()
+        .map(|client| client.with_reasoning_level(&reasoning_level));
     }
 
     resolve_summarizer_model(chat_config, chat_model, configured_model).and_then(|summary_model| {
@@ -2737,10 +2943,11 @@ fn resolve_summarizer_client_with_trace(
             summary_model,
             false,
             Vec::new(),
-            Box::new(aris_executor::NoopStreamObserver),
+            summarizer_observer(cancel_probe),
             trace_sink,
         )
         .ok()
+        .map(|client| client.with_reasoning_level(&reasoning_level))
     })
 }
 
@@ -2924,19 +3131,21 @@ pub fn build_conversation_runtime_with_trace<T>(
 where
     T: ToolExecutor,
 {
-    let tool_schema_overhead_tokens =
-        tool_schema_context_overhead_tokens(&tool_specs, enable_tools);
+    let per_tool_overhead = per_tool_schema_overhead_tokens(&tool_specs, enable_tools);
     let executor_tool_specs = executor_tool_specs_for_tools(tool_specs);
     let context_compaction_threshold = context_compaction_threshold_for_model(&model);
     // Best-effort cheap-model summarizer for compaction. Built before the main
     // client consumes `executor_config`/`model`; it reuses the same provider
     // auth with a small model and no tools. Any construction failure is
-    // swallowed so compaction falls back to the text-assembly summary.
+    // swallowed so compaction falls back to the text-assembly summary. It
+    // watches the turn observer's cancellation, so Stop ends a summary that is
+    // still waiting on the provider instead of letting it run to completion.
     let summarizer = resolve_summarizer_client_with_trace(
         &executor_config,
         &model,
         summarizer_model.as_deref(),
         summarizer_config,
+        observer.cancel_probe(),
         trace_sink.clone(),
     );
     let client = build_executor_client_with_trace(
@@ -2955,7 +3164,14 @@ where
         system_prompt,
         feature_config,
     )
-    .with_additional_context_overhead_estimated_tokens(tool_schema_overhead_tokens)
+    .with_tool_schema_overhead_tokens(
+        per_tool_overhead,
+        if enable_tools {
+            TOOL_SCHEMA_WRAPPER_OVERHEAD_TOKENS
+        } else {
+            0
+        },
+    )
     .with_max_iterations(turn_iteration_budget())
     .with_max_turn_duration(turn_duration_budget())
     .with_context_compaction_estimated_tokens_threshold(context_compaction_threshold)

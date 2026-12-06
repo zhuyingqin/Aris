@@ -8,6 +8,8 @@ mod codebridge;
 mod codeserver;
 mod commands;
 mod compute;
+mod computer_control;
+mod computer_tools;
 mod config;
 /// Loopback HTTP host for the `AppCtx`-ported commands, used to drive the UI
 /// from a plain browser. Compiled only for the `aris-devserver` binary.
@@ -36,6 +38,8 @@ mod official_plugins;
 mod oracle_web;
 mod platform;
 mod plugins;
+mod plugin_render;
+mod plugin_render_capture;
 mod playwright_pdf;
 mod ppt_master;
 mod process;
@@ -49,6 +53,7 @@ mod sessions;
 mod slash_commands;
 mod state;
 mod system_prompt;
+mod team;
 mod tencentdb_memory;
 mod textdiff;
 mod tool_output;
@@ -57,6 +62,7 @@ mod typeset_state;
 mod updater;
 mod usage_log;
 mod watcher;
+mod window_fit;
 mod work_task;
 mod workflow;
 
@@ -127,7 +133,7 @@ fn open_chat_companion_window(
         *pending = Some(handoff);
     }
 
-    let window = commands::route_new_windows_to_browser(WebviewWindowBuilder::new(
+    let window = commands::harden_app_webview(WebviewWindowBuilder::new(
         &app,
         "chat-companion",
         // `WebviewUrl::App` accepts an asset path, not a URL-with-query. A
@@ -672,6 +678,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -712,13 +719,27 @@ pub fn run() {
         .manage(codeserver::CodeServerState::default())
         .manage(codebridge::CodeBridgeState::default())
         .manage(screenshot::ScreenshotState::default())
+        .manage(computer_control::ComputerControlState::default())
         .setup(|app| {
             // The main window is declared in tauri.conf.json but built here, so
-            // it can route new-window requests to the system browser.
+            // it can route new-window requests to the system browser and guard
+            // frames without an origin of their own (see `harden_app_webview`).
             let main = app.config().app.windows.iter().find(|window| window.label == "main" && !window.create).cloned();
             if let (Some(main), None) = (main, app.get_webview_window("main")) {
-                commands::route_new_windows_to_browser(WebviewWindowBuilder::from_config(app.handle(), &main)?)
+                // Built hidden and shown once it fits the screen, so a small
+                // screen never sees the configured size spill past its edges.
+                let window = commands::harden_app_webview(WebviewWindowBuilder::from_config(app.handle(), &main)?)
+                    .visible(false)
                     .build()?;
+                window_fit::fit_to_screen(
+                    &window,
+                    (main.width, main.height),
+                    (main.min_width.unwrap_or(0.0), main.min_height.unwrap_or(0.0)),
+                );
+                if main.visible {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
             }
             register_screenshot_shortcut(app.handle());
             // Retire the old HTTP account before bundled settings can be
@@ -778,6 +799,8 @@ pub fn run() {
             }
             projects::init(&app.state::<projects::ProjectState>())
                 .map_err(std::io::Error::other)?;
+            // Which projects keep which plugin snapshots: what none keeps is collected.
+            projects::sync_plugin_snapshot_index(app.state::<projects::ProjectState>().inner());
             let browser_project =
                 projects::current_project_path(app.state::<projects::ProjectState>().inner())
                     .map_err(std::io::Error::other)?;
@@ -941,6 +964,10 @@ pub fn run() {
             memory::memory_status,
             memory::memory_v2_status,
             memory::memory_v2_confirm_r3,
+            memory::memory_lessons_status,
+            memory::memory_lessons_set_enabled,
+            memory::memory_lesson_delete,
+            memory::memory_lesson_set_active,
             memory::memory_v2_pending_r3,
             memory::memory_v2_wake,
             memory::memory_v2_history_preview,
@@ -952,8 +979,6 @@ pub fn run() {
             memory::memory_recall_preview,
             memory::memory_governance_search,
             memory::memory_governance_read_scenario,
-            memory::memory_governance_update,
-            memory::memory_governance_delete,
             memory::memory_export,
             newapi::newapi_auth_status,
             newapi::newapi_logout,
@@ -973,7 +998,6 @@ pub fn run() {
             figures::raster::figures_raster_document,
             figures::raster::figures_select_raster,
             figures::raster::figures_edit_image,
-            figures::raster::figures_export_raster,
             figures::raster_result::figures_edit_result_document,
             figures::raster_result::figures_resolve_edit_result,
             figures::figures_cancel,
@@ -1013,9 +1037,16 @@ pub fn run() {
             scheduled::scheduled_task_preview,
             scheduled::scheduled_task_history,
             scheduled::scheduled_task_run_now,
+            scheduled::agent_tools::chat_schedule_approval_respond,
+            engine::bulk_jobs::bulk_job_approval_respond,
+            engine::bulk_jobs::bulk_jobs_list,
+            engine::bulk_jobs::bulk_job_items,
+            engine::bulk_jobs::bulk_job_control,
             mcp::mcp_config_get,
             official_plugins::official_plugins_list,
             official_plugins::official_plugins_set,
+            team::team_snapshot,
+            team::team_role_set,
             plugins::plugins_list,
             plugins::plugins_preview,
             plugins::plugins_install,
@@ -1023,6 +1054,8 @@ pub fn run() {
             plugins::plugins_set_global,
             plugins::plugins_upgrade,
             plugins::plugins_rollback,
+            plugins::plugins_rollback_preview,
+            plugins::plugins_workspace_file_changes,
             plugins::plugins_draft_changes,
             plugins::plugins_draft_page,
             plugins::plugins_check_mcp,
@@ -1030,7 +1063,13 @@ pub fn run() {
             plugins::plugins_ui_list,
             plugins::plugins_ui_state_get,
             plugins::plugins_ui_state_update,
+            plugins::plugins_events_pending,
+            plugins::plugins_events_post,
+            plugins::plugins_events_take,
             plugins::plugins_ui_page,
+            plugins::plugins_ui_run_tool,
+            plugins::plugins_ui_cancel_tool,
+            plugins::plugins_web_probe,
             mcp::mcp_config_set,
             mcp::mcp_config_test,
             oracle_web::oracle_web_status,
@@ -1106,7 +1145,6 @@ pub fn run() {
             paper_reading::paper_reading_ask,
             literature::literature_rag_index_pdf,
             literature::literature_rag_index_library,
-            literature::literature_rag_search,
             literature::literature_rag_status,
             literature::literature_rag_cards,
             literature::literature_pdf_bytes,
@@ -1119,8 +1157,6 @@ pub fn run() {
             literature::literature_attachment_read_text,
             literature::literature_attachment_read_external_text,
             literature::literature_index_attachment_text,
-            literature::literature_read_annotation_export,
-            literature::literature_write_annotation_export,
             knowledge::knowledge_load,
             knowledge::knowledge_search,
             knowledge::knowledge_retrieval_cards_build,
@@ -1151,6 +1187,12 @@ pub fn run() {
             engine::collaboration::chat_agent_interrupt,
             engine::collaboration::chat_agent_trace,
             engine::chat_permission_set,
+            engine::chat_computer_use_get,
+            engine::chat_computer_use_set,
+            computer_control::computer_control_status,
+            computer_control::computer_control_stop,
+            computer_tools::computer_access_respond,
+            computer_tools::computer_access_pending,
             engine::chat_permission_respond,
             engine::chat_question_respond,
             plugins::chat_plugin_approval_respond,
@@ -1207,11 +1249,10 @@ pub fn run() {
             typeset_state::typeset_change_proposal_load,
             typeset_state::typeset_change_proposal_clear,
             typeset_state::typeset_comments_list,
+            typeset_state::typeset_tracked_changes_load,
+            typeset_state::typeset_tracked_changes_save,
             typeset_state::typeset_comment_upsert,
             typeset_state::typeset_comment_delete,
-            typeset_state::typeset_history_create,
-            typeset_state::typeset_history_list,
-            typeset_state::typeset_history_read,
             typeset_state::typeset_revision_capture,
             typeset_state::typeset_revision_list,
             typeset_state::typeset_revision_compare,
@@ -1225,6 +1266,9 @@ pub fn run() {
             typeset_state::typeset_changeset_resolve,
             typeset_state::typeset_project_search,
             typeset_state::typeset_project_replace,
+            typeset_state::typeset_project_settings_read,
+            typeset_state::typeset_project_settings_write,
+            typeset_state::typeset_revision_blob_text,
         ])
         .build(app_context())
         .expect("error while building SomniQ Studio")

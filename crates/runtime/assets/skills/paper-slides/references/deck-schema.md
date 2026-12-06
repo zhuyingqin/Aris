@@ -147,7 +147,8 @@ Values are numbers with full precision; formatting is display-only.
 ## Running
 
 ```bash
-DECK_BUILDER="${ARIS_CACHE_DIR:-$HOME/.aris/cache}/skills/paper-slides/tools/deck_builder.py"
+CACHE_ROOT="${ARIS_CACHE_DIR:-$(ls -dt "$HOME/.config/SomniQ/cache"/*/ 2>/dev/null | head -n 1 | sed 's:/$::')}"
+DECK_BUILDER="$CACHE_ROOT/skills/paper-slides/tools/deck_builder.py"
 python3 "$DECK_BUILDER" slides/slides.json -o slides/presentation.pptx \
   --report slides/deck_report.json --notes-md slides/speaker_notes.md
 ```

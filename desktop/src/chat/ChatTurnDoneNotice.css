@@ -1,0 +1,137 @@
+/* Finished-turn bubbles, top-right under the page header (where the error
+   toast also lives) so they never cover the composer's model chip or send
+   button at the bottom of the chat. */
+.turn-done-stack {
+  position: fixed;
+  right: 18px;
+  top: calc(var(--app-titlebar-height, 36px) + var(--app-header-height, 44px) + 12px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  z-index: 14900;
+  pointer-events: none;
+}
+
+.turn-done-bubble {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: min(340px, calc(100vw - 36px));
+  padding: 11px 30px 11px 12px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--green) 40%, var(--border));
+  background: color-mix(in srgb, var(--green) 8%, var(--bg-1));
+  color: var(--text);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+  pointer-events: auto;
+  animation: turn-done-in 0.32s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+
+:root[data-theme="light"] .turn-done-bubble {
+  background: color-mix(in srgb, var(--green) 6%, var(--bg-1));
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+}
+
+.turn-done-bubble.failed {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--border));
+  background: color-mix(in srgb, var(--red) 9%, var(--bg-1));
+}
+
+.turn-done-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border-radius: 50%;
+  color: #fff;
+  background: var(--green);
+}
+
+.turn-done-bubble.failed .turn-done-icon {
+  background: var(--red);
+}
+
+.turn-done-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.turn-done-heading {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.turn-done-title {
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-done-preview {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-dim);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.turn-done-open {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--accent);
+}
+
+.turn-done-body:hover .turn-done-open {
+  text-decoration: underline;
+}
+
+.turn-done-close {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.turn-done-close:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+}
+
+@keyframes turn-done-in {
+  from { opacity: 0; transform: translateY(-10px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn-done-bubble { animation: none; }
+}

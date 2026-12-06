@@ -9,51 +9,29 @@ const TEST_TESTING_LABEL: Record<Language, string> = { cn: "测试中...", en: "
 export interface SettingsGeneralCopy {
   settingsCategories: string;
   loading: string;
-  statusModelService: string;
-  statusVersion: string;
   languageTitle: string;
-  languageSub: string;
-  saveSaving: string;
-  saveSaved: string;
-  savePrefs: string;
-  appearanceTitle: string;
-  appearanceSub: string;
   themeLabel: string;
   fontSizeLabel: string;
-  fontSizeDescription: string;
   fontSizeModeLabel: string;
   fontSizeAuto: string;
   fontSizeManual: string;
   fontSizeCurrent: (size: number) => string;
-  fontSizeRecommended: (size: number) => string;
   fontSizeAutoHint: string;
   fontSizeManualHint: string;
   fontSizePreviewTitle: string;
   fontSizePreviewHeading: string;
   fontSizePreviewBody: string;
-  fontSizePreviewMeta: string;
   light: string;
   dark: string;
   localBehaviorTitle: string;
-  localBehaviorSub: string;
   screenshotTitle: string;
-  screenshotSub: string;
   screenshotUnavailable: (error: string) => string;
   confirmBeforeWrite: string;
   autoWrite: string;
-  saveBehavior: string;
-  modulesVisibilityTitle: string;
-  modulesVisibilitySub: string;
   moduleMailTitle: string;
-  moduleMailSub: string;
   moduleWorkflowsTitle: string;
-  moduleWorkflowsSub: string;
-  moduleShow: string;
-  moduleHide: string;
   systemPromptTitle: string;
-  systemPromptSub: string;
   userPromptTitle: string;
-  userPromptSub: string;
   promptView: string;
   promptHide: string;
   promptModel: string;
@@ -99,20 +77,12 @@ export interface SettingsGeneralCopy {
   usagePrev: string;
   usageNext: string;
   usageEmpty: string;
-  authAccountTitle: string;
-  authAccountSub: string;
   authRefresh: string;
   authRefreshing: string;
   authLogout: string;
   authChangePassword: string;
-  authSignedIn: string;
-  authSignedOut: string;
-  authSignedOutSub: string;
   authSubscriptionLabel: string;
   authGroupTag: (group: string) => string;
-  authRefreshFailed: (error: string) => string;
-  aboutUpdateTitle: string;
-  aboutUpdateSub: string;
   aboutCheck: string;
   aboutChecking: string;
   aboutDownloadInstall: string;
@@ -120,7 +90,6 @@ export interface SettingsGeneralCopy {
   aboutUpdateAvailable: (version: string) => string;
   aboutUpdateReady: (version: string) => string;
   aboutInstalling: string;
-  aboutConnected: string;
   aboutCurrentVersion: (version: string) => string;
   aboutRemoteVersion: (version: string) => string;
   envTitle: string;
@@ -171,16 +140,13 @@ export interface SettingsGeneralCopy {
 export interface SettingsProvidersCopy {
   currentModelFallback: string;
   modelServiceTitle: string;
-  modelServiceSub: string;
   modelSync: string;
   modelSyncing: string;
   executorModel: string;
-  executorModelHint: string;
   transportResponses: string;
   transportChat: string;
   transportHint: string;
   reviewerModel: string;
-  reviewerModelHint: string;
   reviewerModelOff: string;
   reviewMode: string;
   reviewModeThread: string;
@@ -194,98 +160,30 @@ export interface SettingsProvidersCopy {
   modelSyncingStatus: string;
   modelSynced: (count: number) => string;
   modelSyncAfterLoginStatus: string;
-  advancedExecutor: string;
-  advancedReviewer: string;
-  advancedProviderType: string;
-  advancedSummaryTools: string;
-  advancedSummaryToolsSub: string;
   sectionAuxiliaryModels: string;
-  sectionAuxiliaryModelsSub: string;
   sectionLiteratureServices: string;
-  sectionLiteratureServicesSub: string;
   sectionWebSearchServices: string;
   sectionWebSearchServicesSub: string;
-  advancedCollapse: string;
-  advancedExpand: string;
-  summaryProvider: string;
-  summaryProviderHint: string;
-  summaryFollowExecutor: string;
-  summaryManual: string;
-  summaryProtocol: string;
-  summaryBaseUrl: string;
-  summaryApiKey: string;
   summaryModel: string;
   summaryModelHint: string;
   retrievalCardModel: string;
   retrievalCardModelHint: string;
   retrievalCardFollowExecutor: string;
   testTesting: string;
-  testConnectionConfig: string;
-  saveConnectionConfig: string;
-  saveConnectionSavedInfo: string;
-  fieldModel: string;
-  fieldBaseUrl: string;
-  fieldApiKey: string;
   fieldConfigFile: string;
-  fieldScopusKey: string;
-  fieldOpenalexKey: string;
   openalexGatewayHint: string;
   scopusSchoolRouteHint: string;
-  fieldBochaKey: string;
-  fieldBraveSearchKey: string;
-  fieldExaKey: string;
-  fieldZhihuAccessSecret: string;
-  /** Takes one of the `field*Key` labels above so the two can't drift apart. */
-  clearProviderKeyConfirm: (secretLabel: string) => string;
-  bochaSearchHint: string;
-  zhihuSearchHint: string;
   fieldWebProxyUrl: string;
   webProxyHint: string;
   webProxyPlaceholder: string;
   presetCustom: string;
   presetOfficial: string;
   presetHints: Record<string, string>;
-  keySaved: (masked: string) => string;
-  keyNone: string;
-  keyConfigured: string;
-  keyKeep: string;
-  keyPasteExecutor: string;
-  keyPasteReviewer: string;
-  keyPasteSummary: string;
-  keyPasteScopus: string;
-  keyPasteOpenalex: string;
-  keyPasteBocha: string;
-  keyPasteBraveSearch: string;
-  keyPasteExa: string;
-  keyPasteZhihuAccessSecret: string;
-  keyNoSavedSecret: string;
-  keyHideSecret: string;
-  keyShowSecret: string;
-  keyHide: string;
-  keyShow: string;
   managedModelServerLabel: string;
-  serverNotConfigured: string;
-  unknownLabel: string;
-  executorProviderLabels: Record<string, string>;
-  executorProviderHints: Record<string, string>;
-  reviewerProviderLabels: Record<string, string>;
-  reviewerProviderHints: Record<string, string>;
   summaryAutoLabel: string;
-  summaryAutoHint: string;
-  summaryFastHint: string;
   summaryOffLabel: string;
-  summaryOffHint: string;
-  summaryProviderExecutor: string;
-  summaryProviderReviewer: string;
   protocolOpenAiCompatible: string;
-  protocolAnthropicCompatible: string;
-  officialDefaultPlaceholder: string;
-  providerDefaultPlaceholder: string;
   automaticPlaceholder: string;
-  previewConnectionTest: string;
-  previewExecutorLabel: string;
-  previewReviewerLabel: string;
-  previewSettingsLabel: string;
   previewMode: string;
 }
 
@@ -352,8 +250,6 @@ export interface SettingsMailCopy {
   notConnected: string;
   accountSummaryEmpty: string;
   accountSummary: (connected: number, total: number) => string;
-  detailTitle: string;
-  detailSub: string;
   connectedCount: (count: number) => string;
   oauthTitle: string;
   oauthSub: string;
@@ -364,7 +260,6 @@ export interface SettingsMailCopy {
   displayName: string;
   displayNamePlaceholder: string;
   discoverTitle: string;
-  discoverSub: string;
   discoverUsed: (source: string, notes: string[]) => string;
   discovering: string;
   discover: string;
@@ -378,7 +273,6 @@ export interface SettingsMailCopy {
   testConnection: string;
   connectMailbox: string;
   connectedAccounts: string;
-  connectedAccountsSub: string;
   disconnect: string;
   noConnectedAccounts: string;
   emailRequired: string;
@@ -509,7 +403,6 @@ export interface SettingsLocalCapabilitiesCopy {
 
 export interface SettingsMemoryExplorerCopy {
   layerNames: Record<"l0" | "l1" | "l2" | "l3", string>;
-  editMemoryContentAriaLabel: string;
   collapseFull: string;
   expandFull: string;
   contextLabel: string;
@@ -519,7 +412,6 @@ export interface SettingsMemoryExplorerCopy {
   supersedes: string;
   sourceSessionLabel: string;
   noSourceSessionRecorded: string;
-  saveCorrection: string;
   cancel: string;
   edit: string;
   delete: string;
@@ -537,15 +429,6 @@ export interface SettingsMemoryExplorerCopy {
   resultsCount: (count: number) => string;
   noMatchingMemories: string;
   layerEmptyContent: string;
-  researchEpisodesAriaLabel: string;
-  untitledEpisode: string;
-  noResearchEpisodesYet: string;
-  episodeEmpty: string;
-  selectEpisodeToInspect: string;
-  readOnlyConsolidatedFooter: string;
-  coreProfile: string;
-  derivedFromTracedFooter: string;
-  coreProfileNotGenerated: string;
   loadedLabel: string;
   entriesPerLayerNote: (limit: number) => string;
 }
@@ -576,40 +459,13 @@ export interface SettingsMemoryRecallPreviewCopy {
 }
 
 export interface SettingsMemoryCopy {
-  requeuedTasks: (restored: number) => string;
   exportedTo: (path: string) => string;
   unavailable: string;
   loadingStatus: string;
-  researchMemoryTitle: string;
   pending: string;
   refresh: string;
-  tasksNeedingAttention: (count: number) => string;
-  deadLetterSubtitle: string;
-  requeuingEllipsis: string;
-  requeue: string;
-  attemptsLabel: string;
-  rederiveTitle: string;
-  rederiveSubtitle: string;
-  rederiveStaleAtoms: (count: number) => string;
-  rederiveConfirm: string;
-  rederiveButton: string;
-  rederivingEllipsis: string;
-  rederiveSummary: (
-    projects: number,
-    replayed: number,
-    written: number,
-    preserved: number,
-  ) => string;
-  rederiveFailures: (projects: number) => string;
-  backfillHistoryTitle: string;
-  backfillSubtitle: string;
-  previewButton: string;
   cancel: string;
   exportMemory: string;
-  previewSummaryLabel: string;
-  alreadyBackfilled: string;
-  completedLabel: string;
-  cancelledLabel: string;
 }
 
 export interface SettingsNavCopy {
@@ -654,51 +510,29 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
     general: {
       settingsCategories: "设置分类",
       loading: "加载中...",
-      statusModelService: "模型服务",
-      statusVersion: "版本",
       languageTitle: "界面语言",
-      languageSub: "自动保存界面与后续助手回复的语言偏好。",
-      saveSaving: "保存中...",
-      saveSaved: "已保存",
-      savePrefs: "保存偏好",
-      appearanceTitle: "外观",
-      appearanceSub: "调整明暗主题和整体字号，立即生效。",
       themeLabel: "主题",
       fontSizeLabel: "整体字体大小",
-      fontSizeDescription: "统一调整界面文字，立即生效并自动保存。",
       fontSizeModeLabel: "字号模式",
       fontSizeAuto: "自动适应",
       fontSizeManual: "自定义",
       fontSizeCurrent: (size) => `当前字号 ${size}px`,
-      fontSizeRecommended: (size) => `当前窗口推荐 ${size}px`,
       fontSizeAutoHint: "根据可用屏幕和窗口空间自动调整，窗口大小变化时更新。",
       fontSizeManualHint: "自定义字号保持固定；选择自动适应可恢复推荐值。",
       fontSizePreviewTitle: "文字预览",
       fontSizePreviewHeading: "SomniQ，让研究更清晰",
       fontSizePreviewBody: "从想法、文献到实验和写作，让每一步都有据可查。",
-      fontSizePreviewMeta: "侧栏、菜单和正文将按同一比例调整。",
       light: "浅色",
       dark: "深色",
       localBehaviorTitle: "记忆策略",
-      localBehaviorSub: "AI 助手记忆提取与写入策略，仅保存在这台设备。",
       screenshotTitle: "截图快捷键",
-      screenshotSub: "全局热键，在任何应用中按下都会冻结屏幕。拖动框选或点击某个窗口直接框住它，可用矩形/箭头/荧光笔/马赛克/文字圈重点，确认后发送到聊天输入框或复制到剪贴板。",
       screenshotUnavailable: (error) => error ? `截图快捷键未能注册：${error}` : "截图快捷键尚未注册，请重试或选择其他快捷键。",
       confirmBeforeWrite: "写入前确认",
       autoWrite: "自动写入",
-      saveBehavior: "保存行为",
-      modulesVisibilityTitle: "导航模块显示",
-      modulesVisibilitySub: "控制主界面顶部导航栏和菜单中各功能模块的显示与隐藏。",
       moduleMailTitle: "邮箱 (Mail)",
-      moduleMailSub: "学术邮箱收发与邮件通知集成模块。",
       moduleWorkflowsTitle: "研究流程 (Workflows)",
-      moduleWorkflowsSub: "研究工作流编排与阶段审核面板。",
-      moduleShow: "显示",
-      moduleHide: "已隐藏",
       systemPromptTitle: "系统提示词",
-      systemPromptSub: "普通对话使用的只读提示词预览。",
       userPromptTitle: "用户提示词",
-      userPromptSub: "最近一次从对话或代理界面实际发送的用户提示词。",
       promptView: "查看",
       promptHide: "收起",
       promptModel: "模型",
@@ -737,20 +571,12 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       usagePrev: "上一页",
       usageNext: "下一页",
       usageEmpty: "暂无调用记录。",
-      authAccountTitle: "账户与用量",
-      authAccountSub: "用量从服务器同步，本机保留最近快照。",
       authRefresh: "刷新",
       authRefreshing: "刷新中...",
       authLogout: "退出登录",
       authChangePassword: "修改密码",
-      authSignedIn: "已登录",
-      authSignedOut: "未登录",
-      authSignedOutSub: "登录后显示账号信息",
       authSubscriptionLabel: "订阅套餐",
       authGroupTag: (group) => `分组 ${group}`,
-      authRefreshFailed: (error) => `刷新失败，当前显示上次缓存 · ${error}`,
-      aboutUpdateTitle: "应用更新",
-      aboutUpdateSub: "通过 GitHub Release 检查、下载并安装 SomniQ Studio 更新。",
       aboutCheck: "检查更新",
       aboutChecking: "检查中...",
       aboutDownloadInstall: "下载并安装",
@@ -758,7 +584,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       aboutUpdateAvailable: (version) => `可更新到 v${version}`,
       aboutUpdateReady: (version) => `v${version} 已安装`,
       aboutInstalling: "正在安装更新",
-      aboutConnected: "SomniQ Studio 已连接更新通道",
       aboutCurrentVersion: (version) => `当前版本 v${version}`,
       aboutRemoteVersion: (version) => `远端版本 v${version}`,
       envTitle: "本地环境检查",
@@ -808,16 +633,13 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
     providers: {
       currentModelFallback: "未选择",
       modelServiceTitle: "模型服务",
-      modelServiceSub: "从账号已有模型中分别选择对话执行模型和 Reviewer 模型；对话中也可以临时切换任意已同步模型。",
       modelSync: "同步模型",
       modelSyncing: "同步中...",
       executorModel: "执行模型",
-      executorModelHint: "默认值尚未保存",
       transportResponses: "Responses 接口",
       transportChat: "Chat 接口",
       transportHint: "测试连接时检测接口，不支持时自动回退。",
       reviewerModel: "Reviewer 模型",
-      reviewerModelHint: "默认值尚未保存",
       reviewerModelOff: "关闭 Reviewer 模型",
       reviewMode: "审查方式",
       reviewModeThread: "常驻 Reviewer（默认）",
@@ -831,50 +653,19 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       modelSyncingStatus: "正在同步模型",
       modelSynced: (count) => `已同步 ${count} 个模型`,
       modelSyncAfterLoginStatus: "登录后将自动同步模型",
-      advancedExecutor: "执行器",
-      advancedReviewer: "Reviewer",
-      advancedProviderType: "供应商类型",
-      advancedSummaryTools: "摘要与研究服务",
-      advancedSummaryToolsSub: "辅助模型、文献接口与网络检索配置",
       sectionAuxiliaryModels: "辅助模型",
-      sectionAuxiliaryModelsSub: "长上下文压缩与 PDF 知识库构建",
       sectionLiteratureServices: "学术文献检索",
-      sectionLiteratureServicesSub: "Scopus 与 OpenAlex 数据库接口",
       sectionWebSearchServices: "网络与社区搜索",
       sectionWebSearchServicesSub: "DeepSeek 搜索使用当前 SomniQ 账号；Go、Plus、Pro、千研可用，成功返回结果每次 1 积分，优先使用月度额度",
-      advancedCollapse: "收起",
-      advancedExpand: "展开",
-      summaryProvider: "摘要服务商",
-      summaryProviderHint: "自动模式生效",
-      summaryFollowExecutor: "跟随执行器",
-      summaryManual: "手动配置",
-      summaryProtocol: "摘要协议",
-      summaryBaseUrl: "摘要 Base URL",
-      summaryApiKey: "摘要 API Key",
       summaryModel: "摘要模型",
       summaryModelHint: "留空自动选择",
       retrievalCardModel: "PDF 检索卡模型",
       retrievalCardModelHint: "提取 PDF 概念；留空跟随执行模型",
       retrievalCardFollowExecutor: "跟随执行模型",
       testTesting: TEST_TESTING_LABEL.cn,
-      testConnectionConfig: "测试连接配置",
-      saveConnectionConfig: "保存连接配置",
-      saveConnectionSavedInfo: "已保存。下次对话时生效。",
-      fieldModel: "模型",
-      fieldBaseUrl: "接口地址",
-      fieldApiKey: "API 密钥",
       fieldConfigFile: "配置文件",
-      fieldScopusKey: "Scopus 密钥",
-      fieldOpenalexKey: "OpenAlex 文献检索",
       openalexGatewayHint: "SomniQ 已内置，无需 API 密钥",
       scopusSchoolRouteHint: "登录后通过 SomniQ 学校通道检索 Scopus",
-      fieldBochaKey: "博查备用直连密钥",
-      fieldBraveSearchKey: "Brave Search 密钥",
-      fieldExaKey: "Exa 密钥",
-      fieldZhihuAccessSecret: "知乎备用直连密钥",
-      clearProviderKeyConfirm: (secretLabel) => `确认清除已保存的${secretLabel}？`,
-      bochaSearchHint: "已内置；此密钥仅供直连诊断",
-      zhihuSearchHint: "已内置；此密钥仅供直连诊断",
       fieldWebProxyUrl: "网络检索代理",
       webProxyHint: "可选；留空直接联网",
       webProxyPlaceholder: "例如 http://127.0.0.1:10808",
@@ -894,77 +685,11 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
         google: "Google",
         anthropicCompatible: "Anthropic 兼容",
       },
-      keySaved: (masked) => `已保存：${masked}`,
-      keyNone: "未设置密钥",
-      keyConfigured: "已配置",
-      keyKeep: "留空则保持不变",
-      keyPasteExecutor: "粘贴 API 密钥",
-      keyPasteReviewer: "粘贴 Reviewer 密钥",
-      keyPasteSummary: "粘贴摘要模型密钥",
-      keyPasteScopus: "粘贴 Elsevier 密钥",
-      keyPasteOpenalex: "粘贴 OpenAlex API 密钥",
-      keyPasteBocha: "粘贴 Bocha API Key",
-      keyPasteBraveSearch: "粘贴 Brave Search API 密钥",
-      keyPasteExa: "粘贴 Exa API 密钥",
-      keyPasteZhihuAccessSecret: "粘贴知乎开放平台 Access Secret",
-      keyNoSavedSecret: "没有可显示的已保存密钥",
-      keyHideSecret: "隐藏密钥",
-      keyShowSecret: "显示密钥",
-      keyHide: "隐藏",
-      keyShow: "显示",
       managedModelServerLabel: "通用模型服务器",
-      serverNotConfigured: "未配置",
-      unknownLabel: "未知",
-      executorProviderLabels: {
-        anthropic: "Anthropic",
-        "anthropic-compat": "Anthropic 兼容",
-        openai: "OpenAI 兼容",
-        custom: "自定义",
-      },
-      executorProviderHints: {
-        anthropic: "Claude 官方 API",
-        "anthropic-compat": "Claude 兼容的自定义端点",
-        openai: "OpenAI、MiniMax、DeepSeek、Kimi…",
-        custom: "任意其他供应商",
-      },
-      reviewerProviderLabels: {
-        "": "停用",
-        openai: "OpenAI 兼容",
-        gemini: "Gemini",
-        glm: "GLM",
-        minimax: "MiniMax",
-        kimi: "Kimi",
-        deepseek: "DeepSeek",
-        "anthropic-compat": "Anthropic 兼容",
-        custom: "自定义",
-      },
-      reviewerProviderHints: {
-        "": "不使用独立的 Reviewer 模型",
-        openai: "OpenAI 或兼容的 Reviewer API",
-        gemini: "Google",
-        glm: "智谱",
-        minimax: "MiniMax Reviewer",
-        kimi: "Moonshot Reviewer",
-        deepseek: "DeepSeek Anthropic 兼容 Reviewer",
-        "anthropic-compat": "Claude 兼容的 Reviewer / 代理",
-        custom: "手动指定供应商与端点",
-      },
       summaryAutoLabel: "自动",
-      summaryAutoHint: "自动选择",
-      summaryFastHint: "经济快速",
       summaryOffLabel: "关闭",
-      summaryOffHint: "不使用 LLM 摘要",
-      summaryProviderExecutor: "执行器",
-      summaryProviderReviewer: "Reviewer",
       protocolOpenAiCompatible: "OpenAI 兼容",
-      protocolAnthropicCompatible: "Anthropic 兼容",
-      officialDefaultPlaceholder: "（官方默认值）",
-      providerDefaultPlaceholder: "（供应商默认值）",
       automaticPlaceholder: "自动",
-      previewConnectionTest: "浏览器预览：连接测试为模拟结果。",
-      previewExecutorLabel: "执行器",
-      previewReviewerLabel: "Reviewer",
-      previewSettingsLabel: "设置",
       previewMode: "预览模式",
     },
     profile: {
@@ -1028,8 +753,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       notConnected: "未连接",
       accountSummaryEmpty: "尚未连接邮箱",
       accountSummary: (connected, total) => `${connected}/${total} 个账户已连接`,
-      detailTitle: "邮箱连接",
-      detailSub: "Gmail 和 Outlook 使用 OAuth/API。通用 IMAP/SMTP 仅用于仍支持授权码或应用专用密码的邮箱。",
       connectedCount: (count) => `${count} 个已连接`,
       oauthTitle: "Gmail / Outlook 推荐连接方式",
       oauthSub: "通过服务商授权登录；下方 IMAP 表单请勿使用普通账户密码。",
@@ -1040,7 +763,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       displayName: "显示名称",
       displayNamePlaceholder: "发件时显示",
       discoverTitle: "自动发现 IMAP/SMTP",
-      discoverSub: "按 Thunderbird Autoconfig、Thunderbird ISPDB、内置服务商规则和通用域名猜测依次查找配置。",
       discoverUsed: (source, notes) => `已使用：${source}${notes.length > 0 ? ` · ${notes.join(" ")}` : ""}`,
       discovering: "发现中...",
       discover: "自动发现",
@@ -1054,7 +776,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       testConnection: "测试连接",
       connectMailbox: "连接邮箱",
       connectedAccounts: "已连接账户",
-      connectedAccountsSub: "连接后，对话和邮件页面会复用同一个账户服务。",
       disconnect: "断开连接",
       noConnectedAccounts: "没有已连接的邮箱账户。",
       emailRequired: "请先输入邮箱地址。",
@@ -1194,7 +915,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
         l2: "研究情景",
         l3: "研究画像",
       },
-      editMemoryContentAriaLabel: "编辑记忆内容",
       collapseFull: "收起全文",
       expandFull: "展开全文",
       contextLabel: "背景",
@@ -1204,7 +924,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       supersedes: "替代",
       sourceSessionLabel: "来源 Session",
       noSourceSessionRecorded: "没有记录来源 Session",
-      saveCorrection: "保存修正",
       cancel: "取消",
       edit: "修正",
       delete: "删除",
@@ -1222,15 +941,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       resultsCount: (count) => `${count} 条`,
       noMatchingMemories: "没有找到匹配记忆。",
       layerEmptyContent: "这一层还没有内容。",
-      researchEpisodesAriaLabel: "研究情景",
-      untitledEpisode: "未命名情景",
-      noResearchEpisodesYet: "还没有研究情景。",
-      episodeEmpty: "这个情景还没有内容。",
-      selectEpisodeToInspect: "选择一个研究情景查看内容。",
-      readOnlyConsolidatedFooter: "只读 · 由 R1 原子汇总而成；要修改请编辑对应的 R1 条目",
-      coreProfile: "核心画像",
-      derivedFromTracedFooter: "由已追踪来源的 R1 原子派生；Project Goal、Workflow 和证据库仍是独立权威。",
-      coreProfileNotGenerated: "核心画像尚未生成。完成更多对话后会在后台更新。",
       loadedLabel: "最近加载",
       entriesPerLayerNote: (limit) => `每层仅显示最近 ${limit} 条；可搜索更早内容`,
     },
@@ -1268,38 +978,13 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       raw: "原文",
     },
     memory: {
-      requeuedTasks: (restored) => `已重新排队 ${restored} 条记忆任务`,
       exportedTo: (path) => `已导出到 ${path}`,
       unavailable: "不可用",
       loadingStatus: "读取中",
-      researchMemoryTitle: "SomniQ 科研记忆",
       pending: "待提炼",
       refresh: "刷新",
-      tasksNeedingAttention: (count) => `需要处理的记忆任务 (${count})`,
-      deadLetterSubtitle: "这些记忆任务已重试多次仍未成功；原始会话不会被删除。重新排队会清零重试次数并立即再试一遍。",
-      requeuingEllipsis: "重新排队中…",
-      requeue: "重新排队",
-      attemptsLabel: "次尝试",
-      rederiveTitle: "重新提炼",
-      rederiveSubtitle:
-        "R1 只在对话结束时提炼一次，之后不再重算，所以提炼规则的改进不会自动应用到已有记忆。这里用当前规则重放全部项目的已存对话；原始对话不动，你确认过的修正和删除过的条目都会保留。",
-      rederiveStaleAtoms: (count) => `全部项目共 ${count} 条记忆来自旧的提炼规则`,
-      rederiveConfirm:
-        "用当前的提炼规则重新生成全部项目的 R1–R3？原始对话不会被修改，你确认过和删除过的记忆会保留。",
-      rederiveButton: "重新提炼 R1–R3",
-      rederivingEllipsis: "重放中…",
-      rederiveSummary: (projects, replayed, written, preserved) =>
-        `已重放 ${projects} 个项目 · ${replayed} 轮对话 · 重建 ${written} 条记忆 · 保留 ${preserved} 条人工确认`,
-      rederiveFailures: (projects) => `${projects} 个项目重放失败，可重新运行`,
-      backfillHistoryTitle: "回填历史",
-      backfillSubtitle: "新完成的普通对话会自动提炼 R1–R3；这里用于安全回填已有历史。工作流 Session 会被排除，不修改或删除原始对话。",
-      previewButton: "预览",
       cancel: "取消",
       exportMemory: "导出记忆",
-      previewSummaryLabel: "待检查",
-      alreadyBackfilled: "已回填",
-      completedLabel: "完成",
-      cancelledLabel: "已取消",
     },
     nav: {
       labels: {
@@ -1323,52 +1008,30 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
     general: {
       settingsCategories: "Settings categories",
       loading: "Loading…",
-      statusModelService: "Model service",
-      statusVersion: "Version",
       languageTitle: "Interface language",
-      languageSub: "Applies to the interface and future assistant replies. Saved automatically.",
-      saveSaving: "Saving…",
-      saveSaved: "Saved",
-      savePrefs: "Save preference",
-      appearanceTitle: "Appearance",
-      appearanceSub: "Adjust the theme and overall text size. Changes apply immediately.",
       themeLabel: "Theme",
       fontSizeLabel: "Overall text size",
-      fontSizeDescription: "Resize interface text. Changes apply and save immediately.",
       fontSizeModeLabel: "Text size mode",
       fontSizeAuto: "Automatic",
       fontSizeManual: "Custom",
       fontSizeCurrent: (size) => `Current text size ${size}px`,
-      fontSizeRecommended: (size) => `Recommended for this window: ${size}px`,
       fontSizeAutoHint: "Adapts to available screen and window space as the window size changes.",
       fontSizeManualHint: "Your custom size stays fixed. Select Automatic to restore the recommendation.",
       fontSizePreviewTitle: "Text preview",
       fontSizePreviewHeading: "SomniQ brings research into focus",
       fontSizePreviewBody: "From ideas and literature to experiments and writing, keep every step grounded in evidence.",
-      fontSizePreviewMeta: "Sidebars, menus, and body text resize proportionally.",
       light: "Light",
       dark: "Dark",
       localBehaviorTitle: "Memory policy",
-      localBehaviorSub: "Memory extraction and write behavior, stored only on this device.",
       screenshotTitle: "Screenshot shortcut",
-      screenshotSub: "A system-wide hotkey: press it from any application to freeze the screen. Drag a region or click a window to capture it, mark it up with shapes, a highlighter, mosaic or text, then send it to the chat composer or copy it.",
       screenshotUnavailable: (error) =>
         error ? `The screenshot shortcut could not be registered: ${error}` : "The screenshot shortcut is not registered. Retry or choose a different shortcut.",
       confirmBeforeWrite: "Confirm before writing",
       autoWrite: "Write automatically",
-      saveBehavior: "Save behavior",
-      modulesVisibilityTitle: "Navigation modules",
-      modulesVisibilitySub: "Choose which feature modules appear in the top navigation bar and menus.",
       moduleMailTitle: "Mail",
-      moduleMailSub: "Send and receive academic mail, with new-mail notifications.",
       moduleWorkflowsTitle: "Research workflows",
-      moduleWorkflowsSub: "Orchestrate research workflows and review each stage.",
-      moduleShow: "Visible",
-      moduleHide: "Hidden",
       systemPromptTitle: "System prompt",
-      systemPromptSub: "Read-only preview of the prompt used by normal Chat sessions.",
       userPromptTitle: "User prompt",
-      userPromptSub: "Most recent user prompt actually sent from Chat or an agent surface.",
       promptView: "View",
       promptHide: "Hide",
       promptModel: "Model",
@@ -1407,20 +1070,12 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       usagePrev: "Previous",
       usageNext: "Next",
       usageEmpty: "No usage records yet.",
-      authAccountTitle: "Account & usage",
-      authAccountSub: "Usage syncs from the server; the latest snapshot stays on this device.",
       authRefresh: "Refresh",
       authRefreshing: "Refreshing…",
       authLogout: "Sign out",
       authChangePassword: "Change password",
-      authSignedIn: "Signed in",
-      authSignedOut: "Not signed in",
-      authSignedOutSub: "Sign in to show account information",
       authSubscriptionLabel: "Subscription",
       authGroupTag: (group) => `Group ${group}`,
-      authRefreshFailed: (error) => `Refresh failed; showing cached data · ${error}`,
-      aboutUpdateTitle: "App updates",
-      aboutUpdateSub: "Check, download, and install SomniQ Studio updates from GitHub Releases.",
       aboutCheck: "Check for updates",
       aboutChecking: "Checking…",
       aboutDownloadInstall: "Download and install",
@@ -1428,7 +1083,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       aboutUpdateAvailable: (version) => `Update available: v${version}`,
       aboutUpdateReady: (version) => `v${version} installed`,
       aboutInstalling: "Installing update",
-      aboutConnected: "SomniQ Studio is connected to the update channel",
       aboutCurrentVersion: (version) => `Current version v${version}`,
       aboutRemoteVersion: (version) => `Remote version v${version}`,
       envTitle: "Local environment",
@@ -1478,16 +1132,13 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
     providers: {
       currentModelFallback: "Not selected",
       modelServiceTitle: "Model service",
-      modelServiceSub: "Choose the Executor model and the Reviewer model from your account's synced models. In Chat you can also switch to any synced model temporarily.",
       modelSync: "Sync models",
       modelSyncing: "Syncing…",
       executorModel: "Executor model",
-      executorModelHint: "Default value is not saved yet",
       transportResponses: "Responses API",
       transportChat: "Chat API",
       transportHint: "Test connection checks API support; unsupported APIs fall back automatically.",
       reviewerModel: "Reviewer model",
-      reviewerModelHint: "Default value is not saved yet",
       reviewerModelOff: "Turn off Reviewer model",
       reviewMode: "Review mode",
       reviewModeThread: "Resident Reviewer (default)",
@@ -1501,50 +1152,19 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       modelSyncingStatus: "Syncing models",
       modelSynced: (count) => `${count} models synced`,
       modelSyncAfterLoginStatus: "Models will sync automatically after sign-in",
-      advancedExecutor: "Executor",
-      advancedReviewer: "Reviewer",
-      advancedProviderType: "Provider type",
-      advancedSummaryTools: "Summary and research services",
-      advancedSummaryToolsSub: "Auxiliary models, literature APIs, and search configuration",
       sectionAuxiliaryModels: "Auxiliary models",
-      sectionAuxiliaryModelsSub: "Context summarization and PDF retrieval cards",
       sectionLiteratureServices: "Literature search",
-      sectionLiteratureServicesSub: "Scopus and OpenAlex database APIs",
       sectionWebSearchServices: "Web & community search",
       sectionWebSearchServicesSub: "DeepSeek search uses your SomniQ account. Available to Go, Plus, Pro and Qianyan (千研); 1 credit per search with results, using the monthly allowance first.",
-      advancedCollapse: "Collapse",
-      advancedExpand: "Expand",
-      summaryProvider: "Summary provider",
-      summaryProviderHint: "Applies in auto mode",
-      summaryFollowExecutor: "Follow Executor",
-      summaryManual: "Manual configuration",
-      summaryProtocol: "Summary protocol",
-      summaryBaseUrl: "Summary base URL",
-      summaryApiKey: "Summary API key",
       summaryModel: "Summary model",
       summaryModelHint: "Leave blank for auto",
       retrievalCardModel: "Retrieval-card model",
       retrievalCardModelHint: "Extracts PDF concepts; leave blank to follow the Executor model",
       retrievalCardFollowExecutor: "Follow Executor model",
       testTesting: TEST_TESTING_LABEL.en,
-      testConnectionConfig: "Test connection settings",
-      saveConnectionConfig: "Save connection settings",
-      saveConnectionSavedInfo: "Saved. Applies to the next chat.",
-      fieldModel: "Model",
-      fieldBaseUrl: "Base URL",
-      fieldApiKey: "API key",
       fieldConfigFile: "Config file",
-      fieldScopusKey: "Scopus key",
-      fieldOpenalexKey: "OpenAlex literature search",
       openalexGatewayHint: "Built into SomniQ; no API key required",
       scopusSchoolRouteHint: "After sign-in, Scopus searches use the SomniQ school route",
-      fieldBochaKey: "Bocha direct fallback key",
-      fieldBraveSearchKey: "Brave Search key",
-      fieldExaKey: "Exa key",
-      fieldZhihuAccessSecret: "Zhihu direct fallback key",
-      clearProviderKeyConfirm: (secretLabel) => `Clear the saved ${secretLabel}?`,
-      bochaSearchHint: "Built in; this key is for direct diagnostics",
-      zhihuSearchHint: "Built in; this key is for direct diagnostics",
       fieldWebProxyUrl: "Web search proxy",
       webProxyHint: "Optional; leave blank for direct access",
       webProxyPlaceholder: "For example, http://127.0.0.1:10808",
@@ -1564,77 +1184,11 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
         google: "Google",
         anthropicCompatible: "Anthropic-compatible",
       },
-      keySaved: (masked) => `Saved: ${masked}`,
-      keyNone: "No key",
-      keyConfigured: "Configured",
-      keyKeep: "Leave blank to keep",
-      keyPasteExecutor: "Paste API key",
-      keyPasteReviewer: "Paste Reviewer key",
-      keyPasteSummary: "Paste summary key",
-      keyPasteScopus: "Paste Elsevier key",
-      keyPasteOpenalex: "Paste OpenAlex API key",
-      keyPasteBocha: "Paste Bocha API key",
-      keyPasteBraveSearch: "Paste Brave Search API key",
-      keyPasteExa: "Paste Exa API key",
-      keyPasteZhihuAccessSecret: "Paste Zhihu Open Platform Access Secret",
-      keyNoSavedSecret: "No saved key to reveal",
-      keyHideSecret: "Hide key",
-      keyShowSecret: "Show key",
-      keyHide: "Hide",
-      keyShow: "Show",
       managedModelServerLabel: "Managed model server",
-      serverNotConfigured: "Not configured",
-      unknownLabel: "Unknown",
-      executorProviderLabels: {
-        anthropic: "Anthropic",
-        "anthropic-compat": "Anthropic-compatible",
-        openai: "OpenAI-compatible",
-        custom: "Custom",
-      },
-      executorProviderHints: {
-        anthropic: "Claude official API",
-        "anthropic-compat": "Claude-compatible custom endpoint",
-        openai: "OpenAI, MiniMax, DeepSeek, Kimi…",
-        custom: "Any other provider",
-      },
-      reviewerProviderLabels: {
-        "": "Disabled",
-        openai: "OpenAI-compatible",
-        gemini: "Gemini",
-        glm: "GLM",
-        minimax: "MiniMax",
-        kimi: "Kimi",
-        deepseek: "DeepSeek",
-        "anthropic-compat": "Anthropic-compatible",
-        custom: "Custom",
-      },
-      reviewerProviderHints: {
-        "": "No separate Reviewer model",
-        openai: "OpenAI or compatible Reviewer API",
-        gemini: "Google",
-        glm: "Zhipu",
-        minimax: "MiniMax Reviewer",
-        kimi: "Moonshot Reviewer",
-        deepseek: "DeepSeek Anthropic-compatible Reviewer",
-        "anthropic-compat": "Claude-compatible Reviewer/proxy",
-        custom: "Manual provider and endpoint",
-      },
       summaryAutoLabel: "Auto",
-      summaryAutoHint: "Select automatically",
-      summaryFastHint: "Fast and economical",
       summaryOffLabel: "Off",
-      summaryOffHint: "Do not use LLM summaries",
-      summaryProviderExecutor: "Executor",
-      summaryProviderReviewer: "Reviewer",
       protocolOpenAiCompatible: "OpenAI-compatible",
-      protocolAnthropicCompatible: "Anthropic-compatible",
-      officialDefaultPlaceholder: "(official default)",
-      providerDefaultPlaceholder: "(provider default)",
       automaticPlaceholder: "Auto",
-      previewConnectionTest: "Browser preview: connection test is simulated.",
-      previewExecutorLabel: "Executor",
-      previewReviewerLabel: "Reviewer",
-      previewSettingsLabel: "Settings",
       previewMode: "Preview mode",
     },
     profile: {
@@ -1698,8 +1252,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       notConnected: "Not connected",
       accountSummaryEmpty: "No mailbox connected",
       accountSummary: (connected, total) => `${connected}/${total} accounts connected`,
-      detailTitle: "Mail connections",
-      detailSub: "Gmail and Outlook use OAuth/API. Generic IMAP/SMTP is only for providers that still support app passwords or authorization codes.",
       connectedCount: (count) => `${count} connected`,
       oauthTitle: "Recommended for Gmail / Outlook",
       oauthSub: "Sign in with your provider; do not use a regular password in the IMAP form below.",
@@ -1710,7 +1262,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       displayName: "Display name",
       displayNamePlaceholder: "Shown when sending",
       discoverTitle: "Discover IMAP/SMTP",
-      discoverSub: "Checks Thunderbird Autoconfig, Thunderbird ISPDB, built-in provider rules, and common domain guesses.",
       discoverUsed: (source, notes) => `Using: ${source}${notes.length > 0 ? ` · ${notes.join(" ")}` : ""}`,
       discovering: "Discovering…",
       discover: "Auto-discover",
@@ -1724,7 +1275,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       testConnection: "Test connection",
       connectMailbox: "Connect mailbox",
       connectedAccounts: "Connected accounts",
-      connectedAccountsSub: "After connecting, Chat and Mail reuse the same account service.",
       disconnect: "Disconnect",
       noConnectedAccounts: "No connected mail accounts.",
       emailRequired: "Enter an email address first.",
@@ -1864,7 +1414,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
         l2: "Research episodes",
         l3: "Research profile",
       },
-      editMemoryContentAriaLabel: "Edit memory content",
       collapseFull: "Collapse",
       expandFull: "Show full entry",
       contextLabel: "Context",
@@ -1874,7 +1423,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       supersedes: "Supersedes",
       sourceSessionLabel: "Source session",
       noSourceSessionRecorded: "No source session recorded",
-      saveCorrection: "Save correction",
       cancel: "Cancel",
       edit: "Edit",
       delete: "Delete",
@@ -1892,15 +1440,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       resultsCount: (count) => `${count} results`,
       noMatchingMemories: "No matching memories found.",
       layerEmptyContent: "This layer does not have any content yet.",
-      researchEpisodesAriaLabel: "Research episodes",
-      untitledEpisode: "Untitled episode",
-      noResearchEpisodesYet: "No research episodes yet.",
-      episodeEmpty: "This episode is empty.",
-      selectEpisodeToInspect: "Select a research episode to inspect its content.",
-      readOnlyConsolidatedFooter: "Read only · consolidated from R1 atoms; correct the underlying R1 entry instead",
-      coreProfile: "Core profile",
-      derivedFromTracedFooter: "Derived from R1 atoms with traced sources; the project goal, workflows, and evidence library remain independent sources of truth.",
-      coreProfileNotGenerated: "The core profile has not been generated yet. It updates after more conversations.",
       loadedLabel: "Loaded",
       entriesPerLayerNote: (limit) => `showing the newest ${limit} entries per layer; search for older content`,
     },
@@ -1938,40 +1477,13 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       raw: "Raw",
     },
     memory: {
-      requeuedTasks: (restored) => `Requeued ${restored} memory ${restored === 1 ? "task" : "tasks"}`,
       exportedTo: (path) => `Exported to ${path}`,
       unavailable: "unavailable",
       loadingStatus: "loading",
-      researchMemoryTitle: "SomniQ Research Memory",
       pending: "Pending",
       refresh: "Refresh",
-      tasksNeedingAttention: (count) => `Memory tasks needing attention (${count})`,
-      deadLetterSubtitle: "These memory tasks exhausted their retries; their source sessions remain intact. Requeuing resets the attempt count and runs them again now.",
-      requeuingEllipsis: "Requeuing…",
-      requeue: "Requeue",
-      attemptsLabel: "attempts",
-      rederiveTitle: "Re-derive memories",
-      rederiveSubtitle:
-        "R1 is derived once when a conversation ends and never revisited, so an improvement to the extraction rules does not reach memories you already have. This replays every stored conversation in every project with the current rules; originals are untouched, and your corrections and deletions are kept.",
-      rederiveStaleAtoms: (count) =>
-        `${count} ${count === 1 ? "memory" : "memories"} across all projects came from an older rule set`,
-      rederiveConfirm:
-        "Re-derive R1–R3 across every project with the current extraction rules? Original conversations are untouched, and memories you confirmed or deleted are kept.",
-      rederiveButton: "Re-derive R1–R3",
-      rederivingEllipsis: "Replaying…",
-      rederiveSummary: (projects, replayed, written, preserved) =>
-        `Replayed ${projects} ${projects === 1 ? "project" : "projects"} · ${replayed} turns · rebuilt ${written} memories · kept ${preserved} human-confirmed`,
-      rederiveFailures: (projects) =>
-        `${projects} ${projects === 1 ? "project" : "projects"} failed to replay; running it again is safe`,
-      backfillHistoryTitle: "Backfill history",
-      backfillSubtitle: "Newly finished ordinary chats derive R1–R3 automatically; use this to safely backfill existing history. Workflow sessions are excluded, and original chats are never modified or deleted.",
-      previewButton: "Preview",
       cancel: "Cancel",
       exportMemory: "Export memory",
-      previewSummaryLabel: "To review",
-      alreadyBackfilled: "already backfilled",
-      completedLabel: "Completed",
-      cancelledLabel: "cancelled",
     },
     nav: {
       labels: {
@@ -1995,52 +1507,30 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
     general: {
       settingsCategories: "Categorías de ajustes",
       loading: "Cargando…",
-      statusModelService: "Servicio de modelos",
-      statusVersion: "Versión",
       languageTitle: "Idioma de la interfaz",
-      languageSub: "Se aplica a la interfaz y a las próximas respuestas del asistente. Se guarda automáticamente.",
-      saveSaving: "Guardando…",
-      saveSaved: "Guardado",
-      savePrefs: "Guardar preferencia",
-      appearanceTitle: "Apariencia",
-      appearanceSub: "Ajusta el tema y el tamaño general del texto. Los cambios se aplican al instante.",
       themeLabel: "Tema",
       fontSizeLabel: "Tamaño general del texto",
-      fontSizeDescription: "Cambia el tamaño del texto de la interfaz. Los cambios se aplican y guardan al instante.",
       fontSizeModeLabel: "Modo de tamaño de texto",
       fontSizeAuto: "Automático",
       fontSizeManual: "Personalizado",
       fontSizeCurrent: (size) => `Tamaño de texto actual: ${size}px`,
-      fontSizeRecommended: (size) => `Recomendado para esta ventana: ${size}px`,
       fontSizeAutoHint: "Se adapta al espacio disponible de la pantalla y la ventana cuando cambia el tamaño de la ventana.",
       fontSizeManualHint: "Tu tamaño personalizado se mantiene fijo. Selecciona Automático para restaurar la recomendación.",
       fontSizePreviewTitle: "Vista previa del texto",
       fontSizePreviewHeading: "SomniQ pone tu investigación en foco",
       fontSizePreviewBody: "De las ideas y la literatura a los experimentos y la redacción, cada paso se apoya en evidencia.",
-      fontSizePreviewMeta: "Las barras laterales, los menús y el texto se ajustan proporcionalmente.",
       light: "Claro",
       dark: "Oscuro",
       localBehaviorTitle: "Política de memoria",
-      localBehaviorSub: "Extracción y escritura de memoria; se guarda solo en este dispositivo.",
       screenshotTitle: "Atajo de captura de pantalla",
-      screenshotSub: "Un atajo global: púlsalo desde cualquier aplicación para congelar la pantalla. Arrastra una región o haz clic en una ventana para capturarla, márcala con formas, resaltador, mosaico o texto y envíala al compositor del chat o cópiala.",
       screenshotUnavailable: (error) =>
         error ? `No se pudo registrar el atajo de captura: ${error}` : "El atajo de captura no está registrado. Reinténtalo o elige otro atajo.",
       confirmBeforeWrite: "Confirmar antes de escribir",
       autoWrite: "Escribir automáticamente",
-      saveBehavior: "Comportamiento de guardado",
-      modulesVisibilityTitle: "Módulos de navegación",
-      modulesVisibilitySub: "Elige qué módulos aparecen en la barra de navegación superior y en los menús.",
       moduleMailTitle: "Correo",
-      moduleMailSub: "Envía y recibe correo académico, con avisos de correo nuevo.",
       moduleWorkflowsTitle: "Flujos de investigación",
-      moduleWorkflowsSub: "Orquesta flujos de investigación y revisa cada etapa.",
-      moduleShow: "Visible",
-      moduleHide: "Oculto",
       systemPromptTitle: "Prompt del sistema",
-      systemPromptSub: "Vista previa de solo lectura del prompt que usan las sesiones normales de Chat.",
       userPromptTitle: "Prompt del usuario",
-      userPromptSub: "Último prompt de usuario enviado realmente desde Chat o desde un agente.",
       promptView: "Ver",
       promptHide: "Ocultar",
       promptModel: "Modelo",
@@ -2079,20 +1569,12 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       usagePrev: "Anterior",
       usageNext: "Siguiente",
       usageEmpty: "Aún no hay registros de uso.",
-      authAccountTitle: "Cuenta y uso",
-      authAccountSub: "El uso se sincroniza desde el servidor; la última instantánea se guarda en este dispositivo.",
       authRefresh: "Actualizar",
       authRefreshing: "Actualizando…",
       authLogout: "Cerrar sesión",
       authChangePassword: "Cambiar contraseña",
-      authSignedIn: "Sesión iniciada",
-      authSignedOut: "Sin sesión iniciada",
-      authSignedOutSub: "Inicia sesión para ver la información de la cuenta",
       authSubscriptionLabel: "Suscripción",
       authGroupTag: (group) => `Grupo ${group}`,
-      authRefreshFailed: (error) => `No se pudo actualizar. Se muestran datos en caché. ${error}`,
-      aboutUpdateTitle: "Actualizaciones de la app",
-      aboutUpdateSub: "Busca, descarga e instala actualizaciones de SomniQ Studio desde GitHub Releases.",
       aboutCheck: "Buscar actualizaciones",
       aboutChecking: "Buscando…",
       aboutDownloadInstall: "Descargar e instalar",
@@ -2100,7 +1582,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       aboutUpdateAvailable: (version) => `Actualización disponible: v${version}`,
       aboutUpdateReady: (version) => `v${version} instalada`,
       aboutInstalling: "Instalando actualización",
-      aboutConnected: "SomniQ Studio está conectado al canal de actualizaciones",
       aboutCurrentVersion: (version) => `Versión actual v${version}`,
       aboutRemoteVersion: (version) => `Versión remota v${version}`,
       envTitle: "Entorno local",
@@ -2150,16 +1631,13 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
     providers: {
       currentModelFallback: "Sin seleccionar",
       modelServiceTitle: "Servicio de modelos",
-      modelServiceSub: "Elige el modelo del Ejecutor y el modelo del Revisor entre los modelos sincronizados de tu cuenta. En Chat también puedes cambiar temporalmente a cualquier modelo sincronizado.",
       modelSync: "Sincronizar modelos",
       modelSyncing: "Sincronizando…",
       executorModel: "Modelo de ejecución",
-      executorModelHint: "El valor predeterminado aún no se ha guardado",
       transportResponses: "Responses API",
       transportChat: "Chat API",
       transportHint: "Probar conexión comprueba qué API se admite; las no admitidas recurren automáticamente a la alternativa.",
       reviewerModel: "Modelo de revisión",
-      reviewerModelHint: "El valor predeterminado aún no se ha guardado",
       reviewerModelOff: "Desactivar modelo de revisión",
       reviewMode: "Modo de revisión",
       reviewModeThread: "Revisor residente (predeterminado)",
@@ -2173,50 +1651,19 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       modelSyncingStatus: "Sincronizando modelos",
       modelSynced: (count) => `${count} modelos sincronizados`,
       modelSyncAfterLoginStatus: "Los modelos se sincronizarán automáticamente tras iniciar sesión",
-      advancedExecutor: "Ejecutor",
-      advancedReviewer: "Revisor",
-      advancedProviderType: "Tipo de proveedor",
-      advancedSummaryTools: "Servicios de resumen e investigación",
-      advancedSummaryToolsSub: "Modelos auxiliares, API de literatura y configuración de búsqueda",
       sectionAuxiliaryModels: "Modelos auxiliares",
-      sectionAuxiliaryModelsSub: "Resumen de contexto y fichas de recuperación de PDF",
       sectionLiteratureServices: "Búsqueda de literatura",
-      sectionLiteratureServicesSub: "API de las bases de datos Scopus y OpenAlex",
       sectionWebSearchServices: "Búsqueda web y comunidad",
       sectionWebSearchServicesSub: "La búsqueda de DeepSeek usa tu cuenta de SomniQ. Disponible en Go, Plus, Pro y Qianyan (千研); 1 crédito por búsqueda con resultados, usando primero la asignación mensual.",
-      advancedCollapse: "Contraer",
-      advancedExpand: "Expandir",
-      summaryProvider: "Proveedor de resúmenes",
-      summaryProviderHint: "Se aplica en modo automático",
-      summaryFollowExecutor: "Seguir al ejecutor",
-      summaryManual: "Configuración manual",
-      summaryProtocol: "Protocolo de resúmenes",
-      summaryBaseUrl: "Base URL de resúmenes",
-      summaryApiKey: "Clave API de resúmenes",
       summaryModel: "Modelo de resúmenes",
       summaryModelHint: "Déjalo vacío para modo automático",
       retrievalCardModel: "Modelo de fichas de recuperación",
       retrievalCardModelHint: "Extrae conceptos de PDF; vacío sigue al ejecutor",
       retrievalCardFollowExecutor: "Seguir al ejecutor",
       testTesting: TEST_TESTING_LABEL.es,
-      testConnectionConfig: "Probar configuración de conexión",
-      saveConnectionConfig: "Guardar configuración de conexión",
-      saveConnectionSavedInfo: "Guardado. Se aplica al próximo chat.",
-      fieldModel: "Modelo",
-      fieldBaseUrl: "Base URL",
-      fieldApiKey: "Clave API",
       fieldConfigFile: "Archivo de configuración",
-      fieldScopusKey: "Clave de Scopus",
-      fieldOpenalexKey: "Búsqueda de literatura OpenAlex",
       openalexGatewayHint: "Integrado en SomniQ; no requiere API key",
       scopusSchoolRouteHint: "Tras iniciar sesión, las búsquedas en Scopus usan la ruta institucional de SomniQ",
-      fieldBochaKey: "Clave directa de respaldo de Bocha",
-      fieldBraveSearchKey: "Clave de Brave Search",
-      fieldExaKey: "Clave de Exa",
-      fieldZhihuAccessSecret: "Clave directa de respaldo de Zhihu",
-      clearProviderKeyConfirm: (secretLabel) => `¿Borrar el valor guardado de ${secretLabel}?`,
-      bochaSearchHint: "Integrado; esta clave es para diagnóstico directo",
-      zhihuSearchHint: "Integrado; esta clave es para diagnóstico directo",
       fieldWebProxyUrl: "Proxy web de investigación",
       webProxyHint: "Opcional; déjalo vacío para acceso directo",
       webProxyPlaceholder: "Por ejemplo, http://127.0.0.1:10808",
@@ -2236,77 +1683,11 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
         google: "Google",
         anthropicCompatible: "Compatible con Anthropic",
       },
-      keySaved: (masked) => `Guardada: ${masked}`,
-      keyNone: "Sin clave",
-      keyConfigured: "Configurada",
-      keyKeep: "Déjalo vacío para conservarla",
-      keyPasteExecutor: "Pega la API key",
-      keyPasteReviewer: "Pega la clave del Revisor",
-      keyPasteSummary: "Pega la clave de resúmenes",
-      keyPasteScopus: "Pega la clave de Elsevier",
-      keyPasteOpenalex: "Pega la API key de OpenAlex",
-      keyPasteBocha: "Pega la API key de Bocha",
-      keyPasteBraveSearch: "Pega la API key de Brave Search",
-      keyPasteExa: "Pega la API key de Exa",
-      keyPasteZhihuAccessSecret: "Pega el Access Secret de Zhihu Open Platform",
-      keyNoSavedSecret: "No hay ninguna clave guardada que mostrar",
-      keyHideSecret: "Ocultar clave",
-      keyShowSecret: "Mostrar clave",
-      keyHide: "Ocultar",
-      keyShow: "Mostrar",
       managedModelServerLabel: "Servidor de modelos gestionado",
-      serverNotConfigured: "Sin configurar",
-      unknownLabel: "Desconocido",
-      executorProviderLabels: {
-        anthropic: "Anthropic",
-        "anthropic-compat": "Compatible con Anthropic",
-        openai: "Compatible con OpenAI",
-        custom: "Personalizado",
-      },
-      executorProviderHints: {
-        anthropic: "API oficial de Claude",
-        "anthropic-compat": "Endpoint personalizado compatible con Claude",
-        openai: "OpenAI, MiniMax, DeepSeek, Kimi…",
-        custom: "Cualquier otro proveedor",
-      },
-      reviewerProviderLabels: {
-        "": "Desactivado",
-        openai: "Compatible con OpenAI",
-        gemini: "Gemini",
-        glm: "GLM",
-        minimax: "MiniMax",
-        kimi: "Kimi",
-        deepseek: "DeepSeek",
-        "anthropic-compat": "Compatible con Anthropic",
-        custom: "Personalizado",
-      },
-      reviewerProviderHints: {
-        "": "No usar un modelo de revisión aparte",
-        openai: "API de revisor OpenAI o compatible",
-        gemini: "Google",
-        glm: "Zhipu",
-        minimax: "Revisor MiniMax",
-        kimi: "Revisor Moonshot",
-        deepseek: "Revisor DeepSeek compatible con Anthropic",
-        "anthropic-compat": "Revisor/proxy compatible con Claude",
-        custom: "Proveedor y endpoint manuales",
-      },
       summaryAutoLabel: "Automático",
-      summaryAutoHint: "Selección automática",
-      summaryFastHint: "Rápido y económico",
       summaryOffLabel: "Desactivado",
-      summaryOffHint: "No usar resúmenes con LLM",
-      summaryProviderExecutor: "Ejecutor",
-      summaryProviderReviewer: "Revisor",
       protocolOpenAiCompatible: "Compatible con OpenAI",
-      protocolAnthropicCompatible: "Compatible con Anthropic",
-      officialDefaultPlaceholder: "(predeterminado oficial)",
-      providerDefaultPlaceholder: "(predeterminado del proveedor)",
       automaticPlaceholder: "Automático",
-      previewConnectionTest: "Vista previa en navegador: la prueba de conexión es simulada.",
-      previewExecutorLabel: "Ejecutor",
-      previewReviewerLabel: "Revisor",
-      previewSettingsLabel: "Ajustes",
       previewMode: "Modo de vista previa",
     },
     profile: {
@@ -2370,8 +1751,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       notConnected: "Sin conectar",
       accountSummaryEmpty: "Ningún buzón conectado",
       accountSummary: (connected, total) => `${connected}/${total} cuentas conectadas`,
-      detailTitle: "Conexiones de correo",
-      detailSub: "Gmail y Outlook usan OAuth/API. IMAP/SMTP genérico es solo para proveedores que aún admiten contraseñas de aplicación o códigos de autorización.",
       connectedCount: (count) => `${count} conectadas`,
       oauthTitle: "Recomendado para Gmail / Outlook",
       oauthSub: "Inicia sesión con tu proveedor; no uses una contraseña normal en el formulario IMAP de abajo.",
@@ -2382,7 +1761,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       displayName: "Nombre visible",
       displayNamePlaceholder: "Se muestra al enviar",
       discoverTitle: "Detectar IMAP/SMTP",
-      discoverSub: "Consulta Thunderbird Autoconfig, Thunderbird ISPDB, reglas de proveedores integradas y suposiciones habituales por dominio.",
       discoverUsed: (source, notes) => `Usando: ${source}${notes.length > 0 ? ` · ${notes.join(" ")}` : ""}`,
       discovering: "Detectando…",
       discover: "Detectar automáticamente",
@@ -2396,7 +1774,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       testConnection: "Probar conexión",
       connectMailbox: "Conectar buzón",
       connectedAccounts: "Cuentas conectadas",
-      connectedAccountsSub: "Tras conectar, Chat y Correo reutilizan el mismo servicio de cuenta.",
       disconnect: "Desconectar",
       noConnectedAccounts: "No hay cuentas de correo conectadas.",
       emailRequired: "Introduce primero una dirección de correo.",
@@ -2536,7 +1913,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
         l2: "Episodios de investigación",
         l3: "Perfil de investigación",
       },
-      editMemoryContentAriaLabel: "Editar contenido de la memoria",
       collapseFull: "Contraer",
       expandFull: "Ver entrada completa",
       contextLabel: "Contexto",
@@ -2546,7 +1922,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       supersedes: "Reemplaza a",
       sourceSessionLabel: "Sesión de origen",
       noSourceSessionRecorded: "No hay sesión de origen registrada",
-      saveCorrection: "Guardar corrección",
       cancel: "Cancelar",
       edit: "Editar",
       delete: "Eliminar",
@@ -2564,15 +1939,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       resultsCount: (count) => `${count} resultados`,
       noMatchingMemories: "No se encontraron memorias coincidentes.",
       layerEmptyContent: "Esta capa aún no tiene contenido.",
-      researchEpisodesAriaLabel: "Episodios de investigación",
-      untitledEpisode: "Episodio sin título",
-      noResearchEpisodesYet: "Aún no hay episodios de investigación.",
-      episodeEmpty: "Este episodio está vacío.",
-      selectEpisodeToInspect: "Selecciona un episodio de investigación para ver su contenido.",
-      readOnlyConsolidatedFooter: "Solo lectura · consolidado a partir de átomos R1; corrige la entrada R1 subyacente",
-      coreProfile: "Perfil central",
-      derivedFromTracedFooter: "Derivado de átomos R1 con fuentes trazadas; el objetivo del proyecto, los flujos de trabajo y la biblioteca de evidencias siguen siendo fuentes de verdad independientes.",
-      coreProfileNotGenerated: "El perfil central aún no se ha generado. Se actualizará tras más conversaciones.",
       loadedLabel: "Cargado",
       entriesPerLayerNote: (limit) => `se muestran las ${limit} entradas más recientes por capa; busca para ver contenido más antiguo`,
     },
@@ -2610,40 +1976,13 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       raw: "Sin procesar",
     },
     memory: {
-      requeuedTasks: (restored) => `${restored} ${restored === 1 ? "tarea" : "tareas"} de memoria en cola de nuevo`,
       exportedTo: (path) => `Exportado a ${path}`,
       unavailable: "no disponible",
       loadingStatus: "cargando",
-      researchMemoryTitle: "SomniQ Research Memory",
       pending: "Pendientes",
       refresh: "Actualizar",
-      tasksNeedingAttention: (count) => `Tareas de memoria que requieren atención (${count})`,
-      deadLetterSubtitle: "Estas tareas de memoria agotaron sus reintentos; sus sesiones de origen siguen intactas. Volver a encolarlas reinicia el contador de intentos y las ejecuta ahora.",
-      requeuingEllipsis: "Volviendo a encolar…",
-      requeue: "Volver a encolar",
-      attemptsLabel: "intentos",
-      rederiveTitle: "Volver a derivar memorias",
-      rederiveSubtitle:
-        "R1 se deriva una sola vez al terminar una conversación y no se revisa después, así que una mejora en las reglas de extracción no llega a las memorias que ya tienes. Esto reproduce todas las conversaciones guardadas de todos los proyectos con las reglas actuales; los originales no se tocan y se conservan tus correcciones y eliminaciones.",
-      rederiveStaleAtoms: (count) =>
-        `${count} ${count === 1 ? "memoria" : "memorias"} de todos los proyectos proceden de un conjunto de reglas anterior`,
-      rederiveConfirm:
-        "¿Volver a derivar R1–R3 en todos los proyectos con las reglas de extracción actuales? Las conversaciones originales no se tocan y se conservan las memorias que confirmaste o eliminaste.",
-      rederiveButton: "Volver a derivar R1–R3",
-      rederivingEllipsis: "Reproduciendo…",
-      rederiveSummary: (projects, replayed, written, preserved) =>
-        `${projects} ${projects === 1 ? "proyecto reproducido" : "proyectos reproducidos"} · ${replayed} turnos · ${written} memorias reconstruidas · ${preserved} confirmadas por humanos conservadas`,
-      rederiveFailures: (projects) =>
-        `${projects} ${projects === 1 ? "proyecto no se pudo" : "proyectos no se pudieron"} reproducir; volver a ejecutarlo es seguro`,
-      backfillHistoryTitle: "Completar historial",
-      backfillSubtitle: "Las conversaciones normales recién terminadas derivan R1–R3 automáticamente; usa esto para completar de forma segura el historial existente. Las sesiones de flujos de trabajo se excluyen y las conversaciones originales nunca se modifican ni se eliminan.",
-      previewButton: "Vista previa",
       cancel: "Cancelar",
       exportMemory: "Exportar memoria",
-      previewSummaryLabel: "Por revisar",
-      alreadyBackfilled: "ya completado",
-      completedLabel: "Completado",
-      cancelledLabel: "cancelado",
     },
     nav: {
       labels: {

@@ -1,8 +1,8 @@
 ---
 name: monitor-experiment
-description: Monitor running experiments, check progress, collect results. Use when user says "check results", "is it done", "monitor", or wants experiment output.
+description: Monitor running experiments, check progress, collect results. Use when user says "check results", "is it done", "monitor", "实验跑完没", or wants experiment output.
 argument-hint: [server-alias or screen-name]
-allowed-tools: read_file, write_file, edit_file, bash
+allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash
 ---
 
 # Monitor Experiment Results
@@ -11,82 +11,41 @@ Monitor: $ARGUMENTS
 
 ## Workflow
 
-### Step 1: Check What's Running
+### Step 1: What is running
 
-**SSH server:**
-```bash
-ssh <server> "screen -ls"
-```
+- **SSH:** `ssh <server> "screen -ls"`
+- **Local background job:** read its log at the `persistedOutputPath` reported at launch.
+- **Compute Job / notebook runs:** the `ComputeJobSubmit` result (stdout, exit status, artifact manifest) or `experiments/runs.json`.
+- **Batches:** the status column of `refine-logs/EXPERIMENT_TRACKER.md` (see `/run-experiment` → Batches).
 
-### Step 2: Collect Output from Each Screen
-For each screen session, capture the last N lines:
+### Step 2: Collect output
+
 ```bash
 ssh <server> "screen -S <name> -X hardcopy /tmp/screen_<name>.txt && tail -50 /tmp/screen_<name>.txt"
-```
-
-If hardcopy fails, check for log files or tee output.
-
-### Step 3: Check for JSON Result Files
-```bash
 ssh <server> "ls -lt <results_dir>/*.json 2>/dev/null | head -20"
-```
-
-If JSON results exist, fetch and parse them:
-```bash
 ssh <server> "cat <results_dir>/<latest>.json"
 ```
 
-### Step 3.5: Pull W&B Metrics (when `wandb: true` in CLAUDE.md)
+If hardcopy fails, read the `tee` log instead.
 
-**Skip this step entirely if `wandb` is not set or is `false` in CLAUDE.md.**
-
-Pull training curves and metrics from Weights & Biases via Python API:
+### Step 3: W&B (only when `wandb: true`)
 
 ```bash
-# List recent runs in the project
-ssh <server> "python3 -c \"
-import wandb
-api = wandb.Api()
-runs = api.runs('<entity>/<project>', per_page=10)
-for r in runs:
-    print(f'{r.id}  {r.state}  {r.name}  {r.summary.get(\"eval/loss\", \"N/A\")}')
-\""
-
-# Pull specific metrics from a run (last 50 steps)
 ssh <server> "python3 -c \"
 import wandb, json
 api = wandb.Api()
+for r in api.runs('<entity>/<project>', per_page=10):
+    print(r.id, r.state, r.name, r.summary.get('eval/loss', 'N/A'))
 run = api.run('<entity>/<project>/<run_id>')
-history = list(run.scan_history(keys=['train/loss', 'eval/loss', 'eval/ppl', 'train/lr'], page_size=50))
-print(json.dumps(history[-10:], indent=2))
-\""
-
-# Pull run summary (final metrics)
-ssh <server> "python3 -c \"
-import wandb, json
-api = wandb.Api()
-run = api.run('<entity>/<project>/<run_id>')
+print(json.dumps(list(run.scan_history(keys=['train/loss','eval/loss','train/lr'], page_size=50))[-10:], indent=2))
 print(json.dumps(dict(run.summary), indent=2, default=str))
 \""
 ```
 
-**What to extract:**
-- **Training loss curve** — is it converging? diverging? plateauing?
-- **Eval metrics** — loss, PPL, accuracy at latest checkpoint
-- **Learning rate** — is the schedule behaving as expected?
-- **GPU memory** — any OOM risk?
-- **Run status** — running / finished / crashed?
+Look at convergence, latest eval metrics, the LR schedule, GPU memory and run state. Include `https://wandb.ai/<entity>/<project>/runs/<run_id>` in the summary.
 
-**W&B dashboard link** (include in summary for user):
-```
-https://wandb.ai/<entity>/<project>/runs/<run_id>
-```
+### Step 4: Summarize
 
-> This gives the auto-review-loop richer signal than just screen output — training dynamics, loss curves, and metric trends over time.
-
-### Step 4: Summarize Results
-
-Present results in a comparison table:
 ```
 | Experiment | Metric | Delta vs Baseline | Status |
 |-----------|--------|-------------------|--------|
@@ -94,14 +53,9 @@ Present results in a comparison table:
 | Method A  | X.XX   | +Y.Y              | done   |
 ```
 
-### Step 5: Interpret
-- Compare against known baselines
-- Flag unexpected results (negative delta, NaN, divergence)
-- Suggest next steps based on findings
+Show raw numbers before interpretation, compare against the baseline with the same config, and say which runs are still in progress (iteration counts, progress bars). Flag NaN, divergence or a negative delta; check the training log for errors before concluding anything.
 
-## Key Rules
-- Always show raw numbers before interpretation
-- Compare against the correct baseline (same config)
-- Note if experiments are still running (check progress bars, iteration counts)
-- If results look wrong, check training logs for errors before concluding
-- **Free the machine when done**: once all experiments on a remote server have finished and results are downloaded, kill leftover screen sessions so the GPUs aren't held
+## Rules
+
+- Waiting on a run is a fine thing to schedule (a periodic check via `ScheduleCreate`, only when the user asks for it). Each check judges only machine-checkable completion — exit status, output file present, epoch logged — never result quality. Run any verdict step (`/result-to-claim`, `/experiment-audit`) once, after the wait clears.
+- Once all runs on a server are finished and results are downloaded, kill leftover screen sessions so the GPUs are released.

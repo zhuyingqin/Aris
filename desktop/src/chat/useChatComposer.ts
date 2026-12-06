@@ -7,30 +7,55 @@
 import { useCallback, useEffect, useState } from "react";
 import { attachmentFromFile } from "./ChatComposer";
 import { isTauri } from "../api/tauri";
+import { chatImageMimeType } from "../imageFiles";
 import { useStore } from "../store";
 import { makeId } from "./model";
 import type { ChatSession } from "./types";
 import type { ChatAttachment } from "../types";
 
-// Matches relative file paths like `desktop/src/chat/Chat.tsx` or `./src/lib.rs:42`
-const FILE_PATH_RE = /^(\.\.?\/)?([a-zA-Z0-9_\-.]+\/)+[a-zA-Z0-9_\-.]+(:\d+)?$/;
+// Matches relative paths (`desktop/src/chat/Chat.tsx`, `报告/总结.md`, `./src/lib.rs:42`),
+// Windows absolute paths (`F:\dir\file.py`), and Unix absolute paths (`/Users/a/file.tex`).
+const WINDOWS_ABS_PATH_RE = /^[a-zA-Z]:[\\/][^<>:"|?*\r\n]+$/;
+const RELATIVE_OR_UNIX_PATH_RE = /^(\.\.?[\\/]|\/)?([^\s<>:"|?*\r\n\\/]+[\\/])+[^\s<>:"|?*\r\n\\/]+(:\d+(?::\d+)?)?$/;
+const URL_SCHEME_RE = /^(https?:|mailto:|tel:|data:|blob:|javascript:)/i;
+const NUMERIC_RATIO_RE = /^\d+([\\/]\d+)+$/;
+
+/** Strip trailing `:line` or `:line:col` editor suffixes without touching Windows drive colons. */
+export function stripPathLocationSuffix(path: string): string {
+  const trimmed = path.trim();
+  const match = trimmed.match(/^(.*?)(:\d+(?::\d+)?)$/);
+  if (!match) return trimmed;
+  const candidate = match[1];
+  // Never strip down to an empty string or a bare drive letter like `C:`.
+  if (!candidate || /^[a-zA-Z]:$/.test(candidate)) return trimmed;
+  return candidate;
+}
+
+function isLikelyFilePath(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length >= 260 || trimmed.includes("\n") || trimmed.includes("\r")) return false;
+  if (URL_SCHEME_RE.test(trimmed)) return false;
+  if (NUMERIC_RATIO_RE.test(trimmed)) return false;
+  if (/[\\/]$/.test(trimmed)) return false;
+  return WINDOWS_ABS_PATH_RE.test(trimmed) || RELATIVE_OR_UNIX_PATH_RE.test(trimmed);
+}
 
 function basename(path: string): string {
   return path.replace(/\\/g, "/").split("/").pop() || path;
 }
 
-function detectFilePath(element: HTMLElement): string | null {
+export function detectFilePath(element: HTMLElement): string | null {
   // Local markdown link — use the href (already decoded by MarkdownLink)
   if (element.tagName === "A") {
     const href = element.getAttribute("href");
     if (href && !/^(https?:|#|mailto:)/i.test(href)) {
       const decoded = (() => { try { return decodeURIComponent(href); } catch { return href; } })();
-      if (FILE_PATH_RE.test(decoded)) return decoded;
+      if (isLikelyFilePath(decoded)) return decoded;
     }
   }
   // Inline code or any element whose entire text looks like a path
   const text = element.textContent?.trim() ?? "";
-  if (text && text.length < 260 && !text.includes("\n") && FILE_PATH_RE.test(text)) return text;
+  if (isLikelyFilePath(text)) return text;
   return null;
 }
 
@@ -124,22 +149,47 @@ export function useChatComposer({
     focusComposer();
   }, [currentSession, focusComposer, updateSession]);
 
-  const attachFileFromMenu = useCallback(async (path: string, content: string) => {
+  const attachFileFromMenu = useCallback(async (path: string, content: string, options?: { image?: boolean }) => {
     const session = currentSessionRef.current;
     if (!session) return;
-    const attachment: ChatAttachment = {
-      id: makeId("att"),
-      kind: "file",
-      name: path.split(/[\\/]/).pop() ?? path,
-      path,
-      content: content || undefined,
-    };
+    const cleanPath = stripPathLocationSuffix(path);
+    const mimeType = chatImageMimeType(cleanPath);
+    const asImage = Boolean(mimeType || (options?.image && !content));
+    const attachment: ChatAttachment = asImage
+      ? {
+          id: makeId("att"),
+          kind: "image",
+          name: basename(cleanPath),
+          path: cleanPath,
+          mimeType: mimeType ?? "image/png",
+        }
+      : {
+          id: makeId("att"),
+          kind: "file",
+          name: basename(cleanPath),
+          path: cleanPath,
+          content: content || undefined,
+        };
     updateSession(session.id, (s) => ({
       ...s,
       draftAttachments: [...(s.draftAttachments ?? []), attachment],
     }));
     focusComposer();
   }, [focusComposer, updateSession, currentSessionRef]);
+
+  const quoteInComposer = useCallback((rawText: string) => {
+    const session = currentSessionRef.current;
+    const cleaned = rawText.trim();
+    if (!session || !cleaned) return;
+    const quoted = cleaned
+      .split(/\r?\n/)
+      .map((line) => `> ${line}`)
+      .join("\n");
+    const existing = session.draft?.trimEnd() ?? "";
+    const nextDraft = existing ? `${existing}\n\n${quoted}\n\n` : `${quoted}\n\n`;
+    setDraft(session.id, nextDraft);
+    focusComposer();
+  }, [currentSessionRef, focusComposer, setDraft]);
 
   const handleChatContextMenu = useCallback((e: React.MouseEvent<HTMLElement>) => {
     let node = e.target as HTMLElement | null;
@@ -216,6 +266,7 @@ export function useChatComposer({
     addFilesToChat,
     addPathsToChat,
     attachFileFromMenu,
+    quoteInComposer,
     handleChatContextMenu,
   };
 }

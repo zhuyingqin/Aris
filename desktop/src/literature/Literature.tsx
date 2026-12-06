@@ -1,5 +1,6 @@
 import { Fragment, lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { confirmDialog, promptDialog } from "../ui/appDialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -1268,7 +1269,7 @@ function LiteratureRagPanel({
 
   const indexLibrary = async (forceRebuild: boolean) => {
     if (busy) return;
-    if (forceRebuild && !window.confirm(copy.ragPanel.forceRebuildConfirm)) return;
+    if (forceRebuild && !(await confirmDialog({ message: copy.ragPanel.forceRebuildConfirm, tone: "danger" }))) return;
     setBusy(forceRebuild ? "rebuild" : "library");
     setLibraryResult(null);
     setStatus(forceRebuild ? copy.ragPanel.forceRebuilding : copy.ragPanel.incrementalUpdating);
@@ -1877,6 +1878,7 @@ export default function Literature({
   const toggleCollection = useLiteratureStore((s) => s.toggleCollection);
   const addPdfAnnotation = useLiteratureStore((s) => s.addPdfAnnotation);
   const addNote = useLiteratureStore((s) => s.addNote);
+  const deleteNote = useLiteratureStore((s) => s.deleteNote);
   const updatePdfAnnotation = useLiteratureStore((s) => s.updatePdfAnnotation);
   const deletePdfAnnotation = useLiteratureStore((s) => s.deletePdfAnnotation);
   const addAttachment = useLiteratureStore((s) => s.addAttachment);
@@ -1949,6 +1951,8 @@ export default function Literature({
   ));
   const [trashUndo, setTrashUndo] = useState<{ ids: string[] } | null>(null);
   const [rowMenu, setRowMenu] = useState<{ ids: string[]; paperId: string; anchor: LibraryMenuAnchor } | null>(null);
+  const [childMenu, setChildMenu] = useState<{ paper: LiteraturePaper; child: LiteratureTreeChild; anchor: LibraryMenuAnchor } | null>(null);
+  const [trashMenu, setTrashMenu] = useState<{ anchor: LibraryMenuAnchor } | null>(null);
   const rowMenuReturnRef = useRef<HTMLElement | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -2001,25 +2005,26 @@ export default function Literature({
     sortReversed,
   });
   const panelDragRef = useRef<{ panel: "sidebar" | "workspace"; startX: number; startW: number } | null>(null);
-  // Context menu shown when right-clicking a saved-search row. `null` keeps
-  // the menu closed; otherwise the state is enough to anchor, label and act
-  // on the row the user opened.
+  // Context menus for sidebar items — all rendered through the shared
+  // `LibraryMenuPopup` so they get real DOM viewport clamping, keyboard
+  // navigation, scroll/resize dismissal, and native-menu suppression.
   const [savedSearchMenu, setSavedSearchMenu] = useState<{
     searchId: string;
     query: string;
-    x: number;
-    y: number;
+    anchor: LibraryMenuAnchor;
   } | null>(null);
-  // Same idea for the collection tree. `collectionId: null` anchors the menu
-  // on the library root, where Zotero also offers "New Collection" — the row
-  // buttons alone were too easy to miss for people looking for that.
   const [collectionMenu, setCollectionMenu] = useState<{
     collectionId: string | null;
     label: string;
-    x: number;
-    y: number;
+    anchor: LibraryMenuAnchor;
   } | null>(null);
-  const closeSavedSearchMenu = () => setSavedSearchMenu(null);
+  const closeAllContextMenus = useCallback(() => {
+    setRowMenu(null);
+    setChildMenu(null);
+    setTrashMenu(null);
+    setSavedSearchMenu(null);
+    setCollectionMenu(null);
+  }, []);
   const openSavedSearchMenu = useCallback(
     ({
       searchId,
@@ -2032,20 +2037,14 @@ export default function Literature({
       clientX: number;
       clientY: number;
     }) => {
-      // Clamp into the viewport so the menu never opens half off-screen,
-      // which would make the delete option invisible on long-query rows.
-      const menuWidth = 220;
-      const menuHeight = 96;
-      const maxX = Math.max(0, window.innerWidth - menuWidth);
-      const maxY = Math.max(0, window.innerHeight - menuHeight);
+      closeAllContextMenus();
       setSavedSearchMenu({
         searchId,
         query,
-        x: Math.min(Math.max(0, clientX), maxX),
-        y: Math.min(Math.max(0, clientY), maxY),
+        anchor: { left: clientX, top: clientY, bottom: clientY },
       });
     },
-    [],
+    [closeAllContextMenus],
   );
 
   const openCollectionMenu = useCallback(
@@ -2060,40 +2059,26 @@ export default function Literature({
       clientX: number;
       clientY: number;
     }) => {
-      const menuWidth = 220;
-      const menuHeight = 132;
-      const maxX = Math.max(0, window.innerWidth - menuWidth);
-      const maxY = Math.max(0, window.innerHeight - menuHeight);
+      closeAllContextMenus();
       setCollectionMenu({
         collectionId,
         label,
-        x: Math.min(Math.max(0, clientX), maxX),
-        y: Math.min(Math.max(0, clientY), maxY),
+        anchor: { left: clientX, top: clientY, bottom: clientY },
       });
     },
-    [],
+    [closeAllContextMenus],
   );
 
-  useEffect(() => {
-    if (!savedSearchMenu && !collectionMenu) return;
-    const dismiss = () => {
-      setSavedSearchMenu(null);
-      setCollectionMenu(null);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") dismiss();
-    };
-    // Pointerdown captures outside-clicks before the menu's own onClick runs.
-    window.addEventListener("pointerdown", dismiss);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("pointerdown", dismiss);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [savedSearchMenu, collectionMenu]);
+  const openTrashMenu = useCallback(
+    (clientX: number, clientY: number) => {
+      closeAllContextMenus();
+      setTrashMenu({ anchor: { left: clientX, top: clientY, bottom: clientY } });
+    },
+    [closeAllContextMenus],
+  );
 
   const confirmAndDeleteSavedSearch = useCallback(
-    (searchId: string) => {
+    async (searchId: string) => {
       // A context menu can stay open while a background refresh completes.
       // Read the latest snapshot at click time instead of using a stale render.
       const current = useLiteratureStore.getState().library;
@@ -2104,13 +2089,14 @@ export default function Literature({
       }
       const impact = savedSearchRemovalImpact(current, searchId);
       if (
-        !window.confirm(
-          copy.sidebar.deleteSavedSearchConfirm(
+        !(await confirmDialog({
+          message: copy.sidebar.deleteSavedSearchConfirm(
             target.query,
             impact.removablePaperIds.length,
             impact.sharedPaperIds.length,
           ),
-        )
+          tone: "danger",
+        }))
       ) {
         return;
       }
@@ -2450,7 +2436,7 @@ export default function Literature({
 
   const addIdentifier = async () => {
     if (!isTauri()) return;
-    const identifier = window.prompt(copy.dialogs.doiIsbnPrompt);
+    const identifier = await promptDialog(copy.dialogs.doiIsbnPrompt);
     if (!identifier?.trim()) return;
     try {
       const result = await literatureAddIdentifier<{ papers?: Array<{ id: string }> }>(identifier);
@@ -3069,13 +3055,13 @@ export default function Literature({
     }
   };
 
-  const addExternalAttachment = (id: string) => {
-    const url = window.prompt(copy.dialogs.externalLinkPrompt)?.trim();
+  const addExternalAttachment = async (id: string) => {
+    const url = (await promptDialog(copy.dialogs.externalLinkPrompt))?.trim();
     if (!url) return;
     try {
       const parsed = new URL(url);
       if (!/^https?:$/.test(parsed.protocol)) throw new Error("unsupported protocol");
-      const label = window.prompt(copy.dialogs.linkLabelPrompt, parsed.hostname)?.trim() || parsed.hostname;
+      const label = (await promptDialog(copy.dialogs.linkLabelPrompt, parsed.hostname))?.trim() || parsed.hostname;
       addAttachment(id, { label, kind: "externalLink", url: parsed.toString() });
     } catch {
       setError(copy.dialogs.invalidLinkError);
@@ -3461,11 +3447,99 @@ export default function Literature({
   /** Right-clicking a ticked row acts on every ticked row; right-clicking any
    * other row makes it the only target, as in a file manager. */
   const openRowMenu = (paper: LiteraturePaper, anchor: LibraryMenuAnchor, origin: HTMLElement) => {
+    closeAllContextMenus();
     const inBatch = checked.has(paper.id) && batchIds.length > 0;
     if (!inBatch && checked.size > 0) setChecked(new Set());
     selectPaper(paper);
     rowMenuReturnRef.current = origin;
     setRowMenu({ ids: inBatch ? batchIds : [paper.id], paperId: paper.id, anchor });
+  };
+
+  const openChildMenu = (paper: LiteraturePaper, child: LiteratureTreeChild, anchor: LibraryMenuAnchor, origin: HTMLElement) => {
+    closeAllContextMenus();
+    setSelectedId(paper.id);
+    setSelectedChildId(child.id);
+    setSelectionCleared(false);
+    rowMenuReturnRef.current = origin;
+    setChildMenu({ paper, child, anchor });
+  };
+
+  const childMenuActions = (paper: LiteraturePaper, child: LiteratureTreeChild): LibraryMenuAction[] => {
+    if (child.kind === "attachment") {
+      const attachment = paper.attachments?.find((entry) => entry.id === child.id || entry.id === child.attachmentId);
+      const actions: LibraryMenuAction[] = [
+        {
+          id: "open",
+          label: copy.files.openAttachmentGeneric,
+          icon: "bookOpen",
+          onSelect: () => selectLibraryChild(paper, child),
+        },
+      ];
+      if (attachment?.externalPath || attachment?.path) {
+        actions.push({
+          id: "open-external",
+          label: tr(language, "用系统程序打开", "Open with system app", "Abrir con la app del sistema"),
+          icon: "externalLink",
+          onSelect: () => {
+            const call = attachment.externalPath
+              ? literatureAttachmentOpenExternal(attachment.externalPath)
+              : literatureAttachmentOpen(attachment.path ?? "");
+            void call.catch((error) => setError(copy.dialogs.openAttachmentFailed(String(error))));
+          },
+        });
+      }
+      if (attachment) {
+        actions.push({
+          id: "remove",
+          label: tr(language, "移除附件", "Remove attachment", "Quitar adjunto"),
+          icon: "trash",
+          danger: true,
+          onSelect: () => {
+            removeAttachment(paper.id, attachment.id);
+            if (selectedChildId === child.id) setSelectedChildId(null);
+          },
+        });
+      }
+      return actions;
+    }
+    if (child.kind === "note") {
+      return [
+        {
+          id: "open-note",
+          label: tr(language, "查看笔记", "View note", "Ver nota"),
+          icon: "notebook",
+          onSelect: () => selectLibraryChild(paper, child),
+        },
+        {
+          id: "delete-note",
+          label: tr(language, "删除笔记", "Delete note", "Eliminar nota"),
+          icon: "trash",
+          danger: true,
+          onSelect: () => {
+            deleteNote(paper.id, child.id);
+            if (selectedChildId === child.id) setSelectedChildId(null);
+          },
+        },
+      ];
+    }
+    return [
+      {
+        id: "open-annotation",
+        label: tr(language, "跳转到批注", "Jump to annotation", "Ir a la anotación"),
+        icon: "bookOpen",
+        onSelect: () => selectLibraryChild(paper, child),
+      },
+      {
+        id: "delete-annotation",
+        label: tr(language, "删除批注", "Delete annotation", "Eliminar anotación"),
+        icon: "trash",
+        danger: true,
+        onSelect: () => {
+          deletePdfAnnotation(paper.id, child.id);
+          if (selectedChildId === child.id) setSelectedChildId(null);
+        },
+      },
+    ];
   };
 
   const rowMenuActions = (ids: string[], paper: LiteraturePaper | undefined): LibraryMenuAction[] => {
@@ -3514,13 +3588,13 @@ export default function Literature({
     }
   };
 
-  const confirmPermanentDeletePapers = (ids: string[]) => {
+  const confirmPermanentDeletePapers = async (ids: string[]) => {
     const cleaned = [...new Set(ids.filter(Boolean))];
     if (cleaned.length === 0) return;
     const label = cleaned.length === 1
       ? copy.dialogs.deletePapersLabelSingle
       : copy.dialogs.deletePapersLabelMany(cleaned.length);
-    if (!window.confirm(copy.dialogs.permanentlyDeletePapersConfirm(label))) return;
+    if (!(await confirmDialog({ message: copy.dialogs.permanentlyDeletePapersConfirm(label), tone: "danger" }))) return;
     void permanentlyDeletePapers(cleaned);
     setChecked((current) => {
       const next = new Set(current);
@@ -3534,10 +3608,10 @@ export default function Literature({
     }
   };
 
-  const emptyTrash = () => {
+  const emptyTrash = async () => {
     const ids = (library.trash ?? []).map((paper) => paper.id);
     if (ids.length === 0) return;
-    if (!window.confirm(copy.dialogs.emptyTrashConfirm(ids.length))) return;
+    if (!(await confirmDialog({ message: copy.dialogs.emptyTrashConfirm(ids.length), tone: "danger" }))) return;
     void permanentlyDeletePapers(ids);
     setChecked(new Set());
     setSelectedId(null);
@@ -3568,7 +3642,7 @@ export default function Literature({
     const [primaryId, duplicateId] = batchIds;
     const primary = papers.find((paper) => paper.id === primaryId);
     const duplicate = papers.find((paper) => paper.id === duplicateId);
-    if (!window.confirm(copy.dialogs.mergeDuplicatesConfirm(duplicate?.title ?? duplicateId, primary?.title ?? primaryId))) return;
+    if (!(await confirmDialog({ message: copy.dialogs.mergeDuplicatesConfirm(duplicate?.title ?? duplicateId, primary?.title ?? primaryId), tone: "danger" }))) return;
     try {
       await literatureMergeDuplicates(primaryId, duplicateId);
       setChecked(new Set());
@@ -3637,8 +3711,8 @@ export default function Literature({
     setColRenameDraft("");
   };
 
-  const confirmDeleteCollection = (collection: LiteratureCollection) => {
-    if (!window.confirm(copy.sidebar.deleteCollectionConfirm(collection.label))) return;
+  const confirmDeleteCollection = async (collection: LiteratureCollection) => {
+    if (!(await confirmDialog({ message: copy.sidebar.deleteCollectionConfirm(collection.label), tone: "danger" }))) return;
     const removed = descendantCollectionIds(library.collections, collection.id);
     removeCollection(collection.id);
     if (view.startsWith("col:") && removed.has(view.slice(4))) setView("all");
@@ -3860,6 +3934,10 @@ export default function Literature({
             setChecked(new Set());
             setSelectedId(null);
             setSelectionCleared(false);
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            openTrashMenu(event.clientX, event.clientY);
           }}
         />
       </div>
@@ -4168,6 +4246,7 @@ export default function Literature({
         onTrashPapers={trashPapers}
         onListEscape={handleListEscape}
         onRowContextMenu={openRowMenu}
+        onChildContextMenu={openChildMenu}
         onToggleRead={toggleRead}
         onToggleStar={toggleStar}
         batchIds={batchIds}
@@ -4193,13 +4272,28 @@ export default function Literature({
           setLiteratureLibraryScope(null);
         }}
       />
-      {rowMenu && (
+      {rowMenu && (() => {
+        const paperPool = isTrashView ? (library.trash ?? []) : library.papers;
+        const targetPaper = paperPool.find((paper) => paper.id === rowMenu.paperId);
+        return (
+          <LibraryMenuPopup
+            label={copy.libraryUi.rowActions(rowMenu.ids.length, targetPaper?.title ?? "")}
+            actions={rowMenuActions(rowMenu.ids, targetPaper)}
+            anchor={rowMenu.anchor}
+            onClose={(restoreFocus) => {
+              setRowMenu(null);
+              if (restoreFocus && rowMenuReturnRef.current?.isConnected) rowMenuReturnRef.current.focus();
+            }}
+          />
+        );
+      })()}
+      {childMenu && (
         <LibraryMenuPopup
-          label={copy.libraryUi.rowActions(rowMenu.ids.length, library.papers.find((paper) => paper.id === rowMenu.paperId)?.title ?? "")}
-          actions={rowMenuActions(rowMenu.ids, library.papers.find((paper) => paper.id === rowMenu.paperId))}
-          anchor={rowMenu.anchor}
+          label={childMenu.child.label}
+          actions={childMenuActions(childMenu.paper, childMenu.child)}
+          anchor={childMenu.anchor}
           onClose={(restoreFocus) => {
-            setRowMenu(null);
+            setChildMenu(null);
             if (restoreFocus && rowMenuReturnRef.current?.isConnected) rowMenuReturnRef.current.focus();
           }}
         />
@@ -4477,102 +4571,80 @@ export default function Literature({
           }}
         />
       )}
-      {savedSearchMenu &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className="lit-context-menu"
-            role="menu"
-            data-saved-search-menu="true"
-            style={{
-              position: "fixed",
-              top: savedSearchMenu.y,
-              left: savedSearchMenu.x,
-              zIndex: 1000,
-            }}
-            // The window-level pointerdown listener closes the menu. Stop the
-            // opening click from also reaching that listener on the same tick.
-            onPointerDown={(event) => event.stopPropagation()}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              className="lit-context-menu-item lit-context-menu-item-danger"
-              onClick={() => {
+      {savedSearchMenu && (
+        <LibraryMenuPopup
+          label={copy.libraryUi.searchActions(savedSearchMenu.query)}
+          anchor={savedSearchMenu.anchor}
+          actions={[
+            {
+              id: "delete",
+              label: copy.sidebar.deleteSavedSearchMenuItem,
+              icon: "trash",
+              danger: true,
+              onSelect: () => {
                 const id = savedSearchMenu.searchId;
-                closeSavedSearchMenu();
-                confirmAndDeleteSavedSearch(id);
-              }}
-            >
-              {copy.sidebar.deleteSavedSearchMenuItem}
-            </button>
-          </div>,
-          document.body,
-        )}
-      {collectionMenu &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className="lit-context-menu"
-            role="menu"
-            data-collection-menu="true"
-            style={{
-              position: "fixed",
-              top: collectionMenu.y,
-              left: collectionMenu.x,
-              zIndex: 1000,
-            }}
-            onPointerDown={(event) => event.stopPropagation()}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              className="lit-context-menu-item"
-              onClick={() => {
-                const parentId = collectionMenu.collectionId;
-                setCollectionMenu(null);
-                startAddCollection(parentId ?? "");
-              }}
-            >
-              {collectionMenu.collectionId
-                ? copy.sidebar.addSubcollection
-                : copy.sidebar.addTopCategory}
-            </button>
-            {collectionMenu.collectionId && (() => {
-              const target = library.collections.find(
-                (entry) => entry.id === collectionMenu.collectionId,
-              );
-              if (!target) return null;
-              return (
-                <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="lit-context-menu-item"
-                    onClick={() => {
-                      setCollectionMenu(null);
-                      startRenameCollection(target);
-                    }}
-                  >
-                    {copy.sidebar.renameCollectionMenuItem}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="lit-context-menu-item lit-context-menu-item-danger"
-                    onClick={() => {
-                      setCollectionMenu(null);
-                      confirmDeleteCollection(target);
-                    }}
-                  >
-                    {copy.sidebar.deleteCollectionMenuItem}
-                  </button>
-                </>
-              );
-            })()}
-          </div>,
-          document.body,
-        )}
+                void confirmAndDeleteSavedSearch(id);
+              },
+            },
+          ]}
+          onClose={() => setSavedSearchMenu(null)}
+        />
+      )}
+      {collectionMenu && (() => {
+        const target = collectionMenu.collectionId
+          ? library.collections.find((entry) => entry.id === collectionMenu.collectionId)
+          : undefined;
+        const actions: LibraryMenuAction[] = [
+          {
+            id: "add",
+            label: collectionMenu.collectionId
+              ? copy.sidebar.addSubcollection
+              : copy.sidebar.addTopCategory,
+            icon: "plus",
+            onSelect: () => startAddCollection(collectionMenu.collectionId ?? ""),
+          },
+          ...(target ? [
+            {
+              id: "rename",
+              label: copy.sidebar.renameCollectionMenuItem,
+              icon: "edit" as const,
+              onSelect: () => startRenameCollection(target),
+            },
+            {
+              id: "delete",
+              label: copy.sidebar.deleteCollectionMenuItem,
+              icon: "trash" as const,
+              danger: true,
+              onSelect: () => confirmDeleteCollection(target),
+            },
+          ] : []),
+        ];
+        return (
+          <LibraryMenuPopup
+            label={copy.libraryUi.collectionActions(collectionMenu.label)}
+            anchor={collectionMenu.anchor}
+            actions={actions}
+            onClose={() => setCollectionMenu(null)}
+          />
+        );
+      })()}
+      {trashMenu && (
+        <LibraryMenuPopup
+          label={copy.sidebar.trash}
+          anchor={trashMenu.anchor}
+          actions={[
+            {
+              id: "empty-trash",
+              label: copy.table.emptyTrash,
+              icon: "trash",
+              danger: true,
+              disabled: (library.trash?.length ?? 0) === 0,
+              onSelect: () => { void emptyTrash(); },
+            },
+          ]}
+          onClose={() => setTrashMenu(null)}
+        />
+      )}
       {showLocalViewTabs && (pageView !== "library" || readingOpen) && (
         <header className="lit-header">
           <LiteratureViewTabs pageView={pageView} onPageViewChange={setPageView} />
@@ -5003,6 +5075,7 @@ function PaperTable({
   onTrashPapers,
   onListEscape,
   onRowContextMenu,
+  onChildContextMenu,
   onToggleRead,
   onToggleStar,
   batchIds,
@@ -5063,6 +5136,7 @@ function PaperTable({
   /** Returns whether Escape closed something, so an unhandled key can bubble. */
   onListEscape: () => boolean;
   onRowContextMenu: (paper: LiteraturePaper, anchor: LibraryMenuAnchor, origin: HTMLElement) => void;
+  onChildContextMenu?: (paper: LiteraturePaper, child: LiteratureTreeChild, anchor: LibraryMenuAnchor, origin: HTMLElement) => void;
   onToggleRead: (id: string) => void;
   onToggleStar: (id: string) => void;
   batchIds: string[];
@@ -5485,6 +5559,17 @@ function PaperTable({
                   onFocusRow={() => setFocusKey(rowKeys[index])}
                   onSelect={() => onSelectChild(row.paper, row.child)}
                     onToggleExpand={() => onToggleItem(row.child.id)}
+                    onContextMenu={onChildContextMenu ? (event) => {
+                      event.preventDefault();
+                      const rowElement = event.currentTarget;
+                      const rect = rowElement.getBoundingClientRect();
+                      const fromKeyboard = event.clientX === 0 && event.clientY === 0;
+                      const anchor = fromKeyboard
+                        ? { left: rect.left + 48, top: rect.top, bottom: rect.bottom }
+                        : { left: event.clientX, top: event.clientY, bottom: event.clientY };
+                      setFocusKey(rowKeys[index]);
+                      onChildContextMenu(row.paper, row.child, anchor, rowElement);
+                    } : undefined}
                   />
                 );
               })}
@@ -5675,6 +5760,7 @@ function LiteratureChildRow({
   onFocusRow,
   onSelect,
   onToggleExpand,
+  onContextMenu,
   rowIndex,
   rowRef,
   rowStyle,
@@ -5688,6 +5774,7 @@ function LiteratureChildRow({
   onFocusRow: () => void;
   onSelect: () => void;
   onToggleExpand: () => void;
+  onContextMenu?: (event: ReactMouseEvent<HTMLTableRowElement>) => void;
   rowIndex?: number;
   rowRef?: (node: HTMLTableRowElement | null) => void;
   rowStyle?: CSSProperties;
@@ -5711,6 +5798,7 @@ function LiteratureChildRow({
       style={rowStyle}
       data-row-key={`${paper.id}:${child.id}`}
       onClick={onSelect}
+      onContextMenu={onContextMenu}
       onFocus={(event) => { if (event.target === event.currentTarget) onFocusRow(); }}
       tabIndex={tabStop ? 0 : -1}
       role="row"
@@ -6835,6 +6923,7 @@ function NavItem({
   count,
   active,
   onClick,
+  onContextMenu,
   dot,
 }: {
   label: string;
@@ -6842,10 +6931,11 @@ function NavItem({
   count: number;
   active: boolean;
   onClick: () => void;
+  onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   dot?: PaperStage;
 }) {
   return (
-    <button type="button" className={`lit-nav-item${active ? " active" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick} title={label}>
+    <button type="button" className={`lit-nav-item${active ? " active" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick} onContextMenu={onContextMenu} title={label}>
       <span className="lit-nav-icon" aria-hidden="true">
         {dot ? <span className={`lit-stage-dot ${dot}`} /> : <SvgIcon name={icon} size={14} />}
       </span>

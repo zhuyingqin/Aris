@@ -53,6 +53,9 @@ const COMMANDS: &[&str] = &[
     "plugins_ui_state_get",
     "plugins_ui_state_update",
     "plugins_ui_page",
+    "plugins_events_pending",
+    "plugins_events_post",
+    "plugins_events_take",
     "profile_stats",
     "review_workflows_list",
     "review_workflow_load",
@@ -297,6 +300,7 @@ async fn dispatch(ctx: &ServerCtx, command: &str, args: Value) -> Result<Value, 
         }
         "plugins_list" | "plugins_preview" | "plugins_install" | "plugins_upgrade" | "plugins_set_enabled" | "plugins_set_global" | "plugins_remove"
         | "plugins_ui_list" | "plugins_ui_state_get" | "plugins_ui_state_update" | "plugins_ui_page"
+        | "plugins_events_pending" | "plugins_events_post" | "plugins_events_take"
         | "plugins_rollback" | "plugins_draft_changes" | "plugins_draft_page" => {
             let store = crate::plugins::bound_store(&ctx.workspace, &parse::<String>(&args, "projectPath")?)?;
             let command = command.to_string();
@@ -319,6 +323,9 @@ async fn dispatch(ctx: &ServerCtx, command: &str, args: Value) -> Result<Value, 
                 "plugins_ui_list" => encode(store.active_ui_panels()?),
                 "plugins_ui_state_get" => encode(store.ui_state_get(&parse::<String>(&args, "name")?, &parse::<String>(&args, "panelId")?, &parse::<String>(&args, "sessionId")?)?),
                 "plugins_ui_page" => encode(store.ui_page(&parse::<String>(&args, "name")?, &parse::<String>(&args, "panelId")?)?),
+                "plugins_events_pending" => encode(store.pending_plugin_events()?),
+                "plugins_events_post" => encode(store.post_plugin_event(&parse::<String>(&args, "name")?, &parse::<String>(&args, "panelId")?, args.get("title").and_then(Value::as_str).map(ToString::to_string), &parse::<String>(&args, "text")?, args.get("data").cloned())?),
+                "plugins_events_take" => encode(store.take_plugin_events(&parse::<Vec<String>>(&args, "ids")?)?),
                 "plugins_ui_state_update" => encode(store.ui_state_update(&parse::<String>(&args, "name")?, &parse::<String>(&args, "panelId")?, &parse::<String>(&args, "sessionId")?, parse(&args, "expectedRevision")?, parse(&args, "action")?)?),
                 _ => encode(match args.get("expectedDigest").and_then(Value::as_str) {
                     Some(digest) => store.remove_confirmed(&parse::<String>(&args, "name")?, digest)?,

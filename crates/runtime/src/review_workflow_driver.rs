@@ -122,12 +122,6 @@ impl WorkflowNext {
             Self::Done => None,
         }
     }
-
-    /// True when the controller should dispatch a model turn for this outcome.
-    #[must_use]
-    pub const fn is_runnable(&self) -> bool {
-        matches!(self, Self::ExecutorStep(_) | Self::ReviewerStep(_))
-    }
 }
 
 fn executor(stage_id: &str, action: WorkflowAction, reason: &str) -> WorkflowNext {

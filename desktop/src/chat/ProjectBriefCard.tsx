@@ -17,6 +17,7 @@ import { tr } from "../language";
 import { SvgIcon } from "../SvgIcon";
 import { subscribeGitWorkspaceStatus } from "../git/workspaceStatusEvents";
 import ChatImagePreview from "./ChatImagePreview";
+import { ContextRing } from "./ChatSessionControls";
 import type { ImageAssistActivity } from "../remote/imageAssistActivity";
 
 const PROJECT_BRIEF_UPDATED_EVENT = "somniq:project-brief-updated";
@@ -385,6 +386,10 @@ function transferSize(bytes: number, language: Language) {
   return `${value.toFixed(value >= 10 || Number.isInteger(value) ? 0 : 1)} ${units[unit]}`;
 }
 
+function formatTokens(value: number): string {
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(Math.round(value));
+}
+
 export default function ProjectBriefCard({
   brief,
   repository,
@@ -394,6 +399,8 @@ export default function ProjectBriefCard({
   reviewSaving,
   reviewError,
   onReviewEnabledChange,
+  contextUsed,
+  contextMax,
   agentTasks,
   glances,
   backgroundProcesses = [],
@@ -413,6 +420,9 @@ export default function ProjectBriefCard({
   reviewSaving?: boolean;
   reviewError?: string | null;
   onReviewEnabledChange: (enabled: boolean) => void;
+  /** This chat's context window use; `null`/absent hides the row. */
+  contextUsed?: number;
+  contextMax?: number | null;
   agentTasks?: ReactNode;
   /** Plugin glances (the `chat.brief` slot). */
   glances?: ReactNode;
@@ -501,6 +511,15 @@ export default function ProjectBriefCard({
           <span>{reviewSaving ? "…" : reviewEnabled ? copy.reviewOn : copy.reviewOff}</span>
         </button>
       </div>
+      {contextMax != null && contextMax > 0 && (
+        <div className="project-brief-review-control project-brief-context">
+          <div className="project-brief-review-copy">
+            <strong>{tr(language, "本对话上下文", "This chat's context", "Contexto de este chat")}</strong>
+            <small>{`${formatTokens(contextUsed ?? 0)} / ${formatTokens(contextMax)} tokens`}</small>
+          </div>
+          <ContextRing used={contextUsed ?? 0} max={contextMax} />
+        </div>
+      )}
       {glances}
       <div className="project-brief-body">
         {agentTasks}
