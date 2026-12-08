@@ -62,6 +62,7 @@ import { TASKS_COPY } from "../tasks/i18n";
 
 const Tasks = lazy(() => import("../tasks/Tasks"));
 const TeamPage = lazy(() => import("../team/TeamPage"));
+const ClusterPage = lazy(() => import("../cluster/ClusterPage"));
 import ChatComposer from "./ChatComposer";
 import { ChatHeaderControls } from "./ChatSessionControls";
 import CommandSelection from "./CommandSelection";
@@ -958,6 +959,30 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     }
     setTab("chat");
   }, [allSessions, currentProject, language, restoreSession, setCurrentId, setTab]);
+
+  /**
+   * Open the conversation that started a multi-machine batch. It is normally
+   * an ordinary chat already in the sidebar; restore a stub if it is not.
+   */
+  const openClusterSession = useCallback((sessionId: string, title: string) => {
+    if (!currentProject) return;
+    setCurrentId(sessionId);
+    if (!allSessions.some((session) => session.id === sessionId)) {
+      const now = Date.now();
+      restoreSession({
+        id: sessionId,
+        projectId: currentProject.id,
+        title,
+        turns: [],
+        draft: "",
+        draftAttachments: [],
+        pinned: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    setTab("chat");
+  }, [allSessions, currentProject, restoreSession, setCurrentId, setTab]);
 
   /**
    * Bring the session the user just picked into view.
@@ -2034,6 +2059,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
         sessions={allSessions}
         projects={projects}
         currentId={currentId}
+        currentProjectId={currentProject?.id ?? null}
         open={sessionCtl.sidebarOpen}
         busy={projectBusy}
         runningSessionIds={run.runningSessionIds}
@@ -2269,6 +2295,10 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
         ) : tab === "team" ? (
           <Suspense fallback={<div className="tasks-empty"><span className="app-loading-spinner" /></div>}>
             <TeamPage language={language} onOpenSession={openTeamSession} />
+          </Suspense>
+        ) : tab === "cluster" ? (
+          <Suspense fallback={<div className="tasks-empty"><span className="app-loading-spinner" /></div>}>
+            <ClusterPage language={language} onOpenSession={openClusterSession} />
           </Suspense>
         ) : (
           <>

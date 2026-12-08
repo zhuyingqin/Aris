@@ -1,5 +1,45 @@
 # ARIS-Code Changelog
 
+## v0.4.97 (2026-12-07)
+
+- **Multi-machine compute (official `cluster` plugin, off by default)** — one
+  verification job (seeds, parameter sweeps, test shards, cross-machine
+  replication) is split into shards and run on this computer plus online
+  paired computers.
+  - `cluster_status` / `cluster_run` / `cluster_wait` / `cluster_cancel`
+    tools, an approval card in Chat and a "Multi-machine compute" page with
+    each shard's machine, status and duration.
+  - A scheduler queues shards by free slots instead of refusing; a machine
+    that drops out has its shards marked Lost and reassigned, and late results
+    from it are discarded. Batches resume from their ledger after a restart.
+  - Replicate mode compares artifact digests and metrics across machines and
+    records each machine's environment fingerprint (Python, packages).
+  - Paired computers get a separate "accept batch jobs" switch.
+  - Local compute jobs run in a Job Object, so processes a script detaches no
+    longer keep a job running forever; `ComputeJobSubmit` reports anything but
+    `succeeded` as a failed tool call.
+- **Zotero import** — import the personal Zotero library from the running
+  app (local API) or from a read-only copy of `zotero.sqlite` when Zotero is
+  closed. Collections, notes (kept as HTML, shown as plain text), annotations
+  and attachments arrive through the same identity resolver as file imports;
+  stored files are copied and linked files stay linked. Import shows
+  progress, can be cancelled, and re-importing refreshes the mapping instead
+  of duplicating items. No Zotero code is used.
+- **Literature fixes** — library writes are pinned to the project the
+  Literature page was opened in; full-text index deletes use a rowid map
+  instead of scanning the whole index.
+- **Research team roles** — the team starts with two core members (engineer,
+  research & writing) and six specialists can be added on demand from a new
+  Add role panel; no member holds an acceptance gate, which stays with the
+  independent Reviewer.
+- **Chat and navigation** — "New task" opens in the header's project even
+  when it has no conversation yet; the navigation rail shows up to eight
+  plugins and the More menu lists the rest.
+- **AtomGit installer mirror (CI)** — a new `Sync installers to AtomGit`
+  workflow copies the Windows and macOS installers of each published release
+  to an AtomGit release and verifies every upload by downloading it back.
+  The in-app updater is unchanged.
+
 ## v0.4.96 (2026-12-06)
 
 - **Tools no longer hang, and Stop stops them** — a grep in a large non-git

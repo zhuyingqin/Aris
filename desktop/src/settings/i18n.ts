@@ -393,6 +393,8 @@ export interface SettingsLocalCapabilitiesCopy {
   acceptRemoteJobsDesc: string;
   acceptRemoteAgentChatsTitle: string;
   acceptRemoteAgentChatsDesc: string;
+  acceptBatchJobsTitle: string;
+  acceptBatchJobsDesc: string;
   acceptImageHelpTitle: string;
   acceptImageHelpDesc: string;
   imageAssistRosterTitle: string;
@@ -899,6 +901,8 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       detectingCapabilities: "正在检测本机能力",
       acceptRemoteJobsTitle: "接受可信设备的远程代码任务",
       acceptRemoteJobsDesc: "仅限可信设备；关闭后只运行本机任务。",
+      acceptBatchJobsTitle: "加入多机算力池",
+      acceptBatchJobsDesc: "配对电脑开启“多机算力”插件后，可把批次里的分片派到本机运行。需先开启上一项；关闭后只接单个远程任务。",
       acceptRemoteAgentChatsTitle: "允许可信设备与本机 Agent 对话",
       acceptRemoteAgentChatsDesc: "可信设备可使用本机项目、模型和工具，遵守本机权限。",
       acceptImageHelpTitle: "为其他用户生成图片",
@@ -1398,6 +1402,8 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       detectingCapabilities: "Detecting local capabilities",
       acceptRemoteJobsTitle: "Accept remote code jobs from trusted devices",
       acceptRemoteJobsDesc: "Trusted devices only; when off, only local jobs can run.",
+      acceptBatchJobsTitle: "Join the multi-machine pool",
+      acceptBatchJobsDesc: "Paired computers using the Multi-machine plugin can send shards of their batches here. Needs the switch above; when off, only single remote jobs are accepted.",
       acceptRemoteAgentChatsTitle: "Allow trusted devices to chat with this device's agent",
       acceptRemoteAgentChatsDesc: "Trusted devices use local projects, models, and tools under this device's permissions.",
       acceptImageHelpTitle: "Generate images for other users",
@@ -1897,6 +1903,8 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       detectingCapabilities: "Detectando capacidades locales",
       acceptRemoteJobsTitle: "Aceptar trabajos de código remotos de dispositivos de confianza",
       acceptRemoteJobsDesc: "Solo dispositivos de confianza; si está desactivado, solo se ejecutan trabajos locales.",
+      acceptBatchJobsTitle: "Unirse al grupo multimáquina",
+      acceptBatchJobsDesc: "Los equipos emparejados con el complemento Multimáquina pueden enviar aquí fragmentos de sus lotes. Requiere el interruptor anterior; si está desactivado, solo se aceptan trabajos remotos sueltos.",
       acceptRemoteAgentChatsTitle: "Permitir que dispositivos de confianza conversen con el agente de este dispositivo",
       acceptRemoteAgentChatsDesc: "Los dispositivos de confianza usan proyectos, modelos y herramientas locales con los permisos de este dispositivo.",
       acceptImageHelpTitle: "Generar imágenes para otros usuarios",

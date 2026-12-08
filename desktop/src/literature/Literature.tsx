@@ -41,13 +41,14 @@ import {
   type ProjectRagSearchResult,
 } from "../api/tauri";
 import { useStore, type Language } from "../store";
-import { tr } from "../language";
 import { imageMimeType, isImagePath } from "../imageFiles";
 import ImageLightbox from "../ImageLightbox";
 import { SvgIcon, type SvgIconName } from "../SvgIcon";
 import LiteratureViewTabs, { type LiteraturePageView } from "./LiteratureViewTabs";
 import LiteratureToolbar, { type LiteratureSortKey, type LibraryQuickFilter } from "./LiteratureToolbar";
 import LibraryTopbar from "./LibraryTopbar";
+import ZoteroImportDialog from "./ZoteroImportDialog";
+import { noteText } from "./noteText";
 import { SETTINGS_TAB_REQUEST_EVENT, SETTINGS_TAB_REQUEST_KEY } from "../settingsTabRequest";
 import DetailTabRail from "./LiteratureDetailTabs";
 import LibraryActionMenu, { LibraryMenuPopup, type LibraryMenuAction, type LibraryMenuAnchor } from "./LibraryActionMenu";
@@ -69,6 +70,7 @@ import {
 } from "./quickCopy";
 import { buildLiteratureReport } from "./report";
 import {
+  boundProjectId,
   citationKeyValidationError,
   savedSearchRemovalImpact,
   useLiteratureStore,
@@ -167,7 +169,7 @@ function ReproducibleSearchPanel({
   onCompleted: () => Promise<void>;
   onActivity: (level: ActivityLevel, message: string) => void;
 }) {
-  const t = (cn: string, en: string, es: string) => tr(language, cn, en, es);
+  const searchCopy = LITERATURE_COPY[language].protocolSearch;
   const [question, setQuestion] = useState("");
   const [sources, setSources] = useState<string[]>([...SEARCH_SOURCES]);
   const [maxResults, setMaxResults] = useState(50);
@@ -229,11 +231,7 @@ function ReproducibleSearchPanel({
     try {
       const draft: LiteratureSearchProtocolDraft = {
         question: normalized,
-        scope: t(
-          "由桌面端创建的可复现发现检索。",
-          "Reproducible discovery search created in Desktop.",
-          "Búsqueda de descubrimiento reproducible creada en el escritorio.",
-        ),
+        scope: searchCopy.protocolScope,
         timeWindow: timeWindow.trim(),
         databases: sources,
         queries: {},
@@ -252,11 +250,7 @@ function ReproducibleSearchPanel({
       setPreview(next);
       onActivity(
         "info",
-        t(
-          `已创建并预览检索协议 ${created.protocol.id}`,
-          `Created and previewed search protocol ${created.protocol.id}`,
-          `Protocolo de búsqueda ${created.protocol.id} creado y previsualizado`,
-        ),
+        searchCopy.protocolCreated(created.protocol.id),
       );
     } catch (cause) {
       setError(String(cause));
@@ -286,25 +280,17 @@ function ReproducibleSearchPanel({
       setExecution(result);
       await onCompleted();
       const label = continueRunId
-        ? t("续搜运行", "Continuation run", "Ejecución de continuación")
-        : t("检索运行", "Search run", "Ejecución de búsqueda");
+        ? searchCopy.continuationRun
+        : searchCopy.searchRun;
       if (result.cancelled) {
         onActivity(
           "warn",
-          t(
-            `${label} ${result.searchRun.id}：已停止，保留 ${result.searchRun.recordIds.length} 条记录，可继续检索`,
-            `${label} ${result.searchRun.id}: stopped; ${result.searchRun.recordIds.length} records kept and the run can be continued`,
-            `${label} ${result.searchRun.id}: detenida; se conservan ${result.searchRun.recordIds.length} registros y puedes continuarla`,
-          ),
+          searchCopy.runStopped(label, result.searchRun.id, result.searchRun.recordIds.length),
         );
       } else {
         onActivity(
           result.searchRun.status === "completed" ? "ok" : "warn",
-          t(
-            `${label} ${result.searchRun.id}：${result.searchRun.status}，保留 ${result.searchRun.recordIds.length} 条记录`,
-            `${label} ${result.searchRun.id}: ${result.searchRun.status}; ${result.searchRun.recordIds.length} records kept`,
-            `${label} ${result.searchRun.id}: ${result.searchRun.status}; se conservan ${result.searchRun.recordIds.length} registros`,
-          ),
+          searchCopy.runFinished(label, result.searchRun.id, result.searchRun.status, result.searchRun.recordIds.length),
         );
       }
     } catch (cause) {
@@ -337,11 +323,7 @@ function ReproducibleSearchPanel({
       await literatureSearchCancel(requestId);
       onActivity(
         "info",
-        t(
-          "已请求停止检索，将在当前请求结束后停下。",
-          "Stop requested; the run stops once the current request finishes.",
-          "Detención solicitada; la ejecución terminará cuando acabe la solicitud en curso.",
-        ),
+        searchCopy.stopRequested,
       );
     } catch (cause) {
       setStopping(false);
@@ -358,16 +340,12 @@ function ReproducibleSearchPanel({
     ) ?? false);
 
   return (
-    <section className="lit-protocol-search" aria-label={t("可复现外部文献检索", "Reproducible external literature search", "Búsqueda externa reproducible de literatura")}>
+    <section className="lit-protocol-search" aria-label={searchCopy.ariaLabel}>
       <div className="lit-protocol-search-head">
         <div>
-          <span>{t("外部发现", "External discovery", "Descubrimiento externo")}</span>
-          <h2>{t("可复现检索协议", "Reproducible search protocol", "Protocolo de búsqueda reproducible")}</h2>
-          <p>{t(
-            "先检查数据源、查询变体与上限，再明确确认网络检索。",
-            "Review sources, query variants, and bounds before explicitly confirming network retrieval.",
-            "Revisa las fuentes, las variantes de consulta y los límites antes de confirmar la búsqueda en red.",
-          )}</p>
+          <span>{searchCopy.eyebrow}</span>
+          <h2>{searchCopy.title}</h2>
+          <p>{searchCopy.reviewBeforeConfirm}</p>
         </div>
       </div>
       <div className="lit-protocol-search-form">
@@ -378,7 +356,7 @@ function ReproducibleSearchPanel({
             setPreview(null);
             setExecution(null);
           }}
-          placeholder={t("研究问题、主题或关键词", "Research question, topic, or keywords", "Pregunta de investigación, tema o palabras clave")}
+          placeholder={searchCopy.queryPlaceholder}
           rows={3}
         />
         <div className="lit-protocol-source-row">
@@ -393,7 +371,7 @@ function ReproducibleSearchPanel({
             </label>
           ))}
           <label className="lit-protocol-limit">
-            {t("每源上限", "Per-source limit", "Límite por fuente")}
+            {searchCopy.perSourceLimit}
             <input
               type="number"
               min={1}
@@ -407,11 +385,11 @@ function ReproducibleSearchPanel({
             />
           </label>
           <label className="lit-protocol-limit">
-            {t("时间窗", "Time window", "Periodo")}
+            {searchCopy.timeWindow}
             <input
               type="text"
               value={timeWindow}
-              placeholder={t("如 2020-2025", "e.g. 2020-2025", "p. ej., 2020-2025")}
+              placeholder={searchCopy.timeWindowPlaceholder}
               onChange={(event) => {
                 setTimeWindow(event.target.value);
                 setPreview(null);
@@ -426,8 +404,8 @@ function ReproducibleSearchPanel({
             onClick={() => void createPreview()}
           >
             {busy === "preview"
-              ? t("正在预览…", "Previewing…", "Previsualizando…")
-              : t("创建并预览", "Create & preview", "Crear y previsualizar")}
+              ? searchCopy.previewing
+              : searchCopy.createAndPreview}
           </button>
         </div>
       </div>
@@ -435,12 +413,8 @@ function ReproducibleSearchPanel({
       {preview && (
         <div className="lit-protocol-preview">
           <div className="lit-protocol-preview-title">
-            <strong>{t("执行预览", "Execution preview", "Vista previa de la ejecución")}</strong>
-            <span>{t(
-              `每个数据源最多保留 ${preview.maxResults} 条唯一记录`,
-              `Up to ${preview.maxResults} unique records retained per source`,
-              `Se conservan hasta ${preview.maxResults} registros únicos por fuente`,
-            )}</span>
+            <strong>{searchCopy.executionPreview}</strong>
+            <span>{searchCopy.perSourceRetained(preview.maxResults)}</span>
           </div>
           <div className="lit-protocol-plan-grid">
             {preview.plan.map((item) => (
@@ -459,8 +433,8 @@ function ReproducibleSearchPanel({
                   <div key={`${item.source}-${variant.kind}`} className="lit-protocol-query">
                     <span>
                       {variant.kind} · {variant.willExecute
-                        ? t(`最多 ${variant.maxResults}`, `max ${variant.maxResults}`, `máx. ${variant.maxResults}`)
-                        : t("未安排", "not scheduled", "no programada")}
+                        ? searchCopy.variantMax(variant.maxResults)
+                        : searchCopy.notScheduled}
                     </span>
                     <code>{variant.query}</code>
                   </div>
@@ -475,11 +449,7 @@ function ReproducibleSearchPanel({
                 checked={confirmed}
                 onChange={(event) => setConfirmed(event.target.checked)}
               />
-              {t(
-                "我已检查查询与范围，确认执行外部网络检索。",
-                "I reviewed the queries and scope and confirm external network retrieval.",
-                "He revisado las consultas y el alcance, y confirmo la búsqueda externa en red.",
-              )}
+              {searchCopy.confirmCheckbox}
             </label>
             <button
               type="button"
@@ -488,23 +458,19 @@ function ReproducibleSearchPanel({
               onClick={() => void execute()}
             >
               {busy === "execute"
-                ? t("正在检索…", "Searching…", "Buscando…")
-                : t("确认并执行", "Confirm & execute", "Confirmar y ejecutar")}
+                ? searchCopy.searching
+                : searchCopy.confirmAndExecute}
             </button>
             {busy === "execute" && (
               <button
                 type="button"
                 disabled={stopping}
                 onClick={() => void stopSearch()}
-                title={t(
-                  "在当前数据源请求结束后停止；已检索到的记录会保留，可继续检索。",
-                  "Stops after the request already in flight; retrieved records are kept and the run can be continued.",
-                  "Se detiene cuando acabe la solicitud en curso; los registros obtenidos se conservan y puedes continuar la ejecución.",
-                )}
+                title={searchCopy.stopTitle}
               >
                 {stopping
-                  ? t("正在停止…", "Stopping…", "Deteniendo…")
-                  : t("停止检索", "Stop", "Detener")}
+                  ? searchCopy.stopping
+                  : searchCopy.stop}
               </button>
             )}
           </div>
@@ -514,30 +480,30 @@ function ReproducibleSearchPanel({
       {execution && (
         <div className="lit-protocol-coverage">
           <div>
-            <strong>{t("覆盖状态", "Coverage", "Cobertura")}</strong>
-            <span>{execution.searchRun.status} · {execution.searchRun.recordIds.length} {t("条唯一记录", "unique records", "registros únicos")}</span>
+            <strong>{searchCopy.coverage}</strong>
+            <span>{execution.searchRun.status} · {execution.searchRun.recordIds.length} {searchCopy.uniqueRecords}</span>
           </div>
           <div className="lit-protocol-coverage-grid">
             {execution.searchRun.sourceAttempts.map((attempt, index) => (
               <article key={`${attempt.source}-${attempt.status}-${index}`}>
                 <header><strong>{attempt.source}</strong><span>{attempt.status}</span></header>
                 <dl>
-                  <div><dt>{t("总数", "total", "total")}</dt><dd>{attempt.coverage.totalHits ?? "?"}</dd></div>
-                  <div><dt>{t("已获取", "fetched", "obtenidos")}</dt><dd>{attempt.coverage.fetched}</dd></div>
-                  <div><dt>{t("唯一", "unique", "únicos")}</dt><dd>{attempt.coverage.unique}</dd></div>
+                  <div><dt>{searchCopy.total}</dt><dd>{attempt.coverage.totalHits ?? "?"}</dd></div>
+                  <div><dt>{searchCopy.fetched}</dt><dd>{attempt.coverage.fetched}</dd></div>
+                  <div><dt>{searchCopy.unique}</dt><dd>{attempt.coverage.unique}</dd></div>
                   <div>
-                    <dt>{t("覆盖率", "coverage", "cobertura")}</dt>
+                    <dt>{searchCopy.coverageRate}</dt>
                     <dd>
                       {attempt.coverage.totalHits && attempt.coverage.totalHits > 0
                         ? `${Math.min(100, Math.round((attempt.coverage.fetched / attempt.coverage.totalHits) * 100))}%`
-                        : t("不适用", "n/a", "n/d")}
+                        : searchCopy.notApplicable}
                     </dd>
                   </div>
                 </dl>
                 <p className={attempt.coverage.exhausted ? "complete" : "truncated"}>
                   {attempt.coverage.exhausted
-                    ? t("已遍历完", "exhausted", "agotada")
-                    : `${t("未遍历完", "not exhausted", "no agotada")} · ${attempt.coverage.truncatedReason ?? t("未知", "unknown", "desconocido")}`}
+                    ? searchCopy.exhausted
+                    : `${searchCopy.notExhausted} · ${attempt.coverage.truncatedReason ?? searchCopy.unknown}`}
                 </p>
                 {attempt.failureMessage && <small>{attempt.failureMessage}</small>}
               </article>
@@ -551,8 +517,8 @@ function ReproducibleSearchPanel({
               onClick={() => void continueSearch()}
             >
               {busy === "execute"
-                ? t("正在继续…", "Continuing…", "Continuando…")
-                : t("继续未完成的数据源", "Continue incomplete sources", "Continuar con las fuentes incompletas")}
+                ? searchCopy.continuing
+                : searchCopy.continueIncomplete}
             </button>
           )}
         </div>
@@ -743,7 +709,7 @@ function matchesQuery(paper: LiteraturePaper, needle: string) {
   ]);
   const notes = (paper.notes ?? []).flatMap((note) => [
     note.title ?? "",
-    note.content,
+    noteText(note.content, note.format),
     note.source ?? "",
   ]);
   const extra = Object.entries(paper.metadataFields ?? {}).flatMap(([key, value]) => [key, value]);
@@ -884,7 +850,7 @@ const childDisplayForSnapshot = (snapshot: LiteratureLibraryItemSnapshot): Pick<
   if (kind === "note") {
     return {
       label: fields.title || "Note",
-      detail: fields.note || "",
+      detail: noteText(fields.note || ""),
       attachmentId: snapshot.item.parentItemId,
     };
   }
@@ -943,7 +909,7 @@ function literatureTreeChildren(
       kind: "note",
       depth: parentId === paper.id ? 1 : 2,
       label: note.title || "Note",
-      detail: note.content,
+      detail: noteText(note.content, note.format),
       attachmentId: note.attachmentId,
       order: attachments.length + order,
     });
@@ -1963,6 +1929,7 @@ export default function Literature({
   const detailsUserHiddenRef = useRef(layoutPrefs.detailsHidden === true);
   const drawerRevealTimerRef = useRef<number | null>(null);
   const [newItemOpen, setNewItemOpen] = useState(false);
+  const [zoteroOpen, setZoteroOpen] = useState(false);
   const [newItemSaving, setNewItemSaving] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
   const [tagFilter, setTagFilter] = useState("");
@@ -2402,7 +2369,7 @@ export default function Literature({
           format: report.format,
           imported: report.imported,
           merged: report.merged,
-          migratedChildren: migratedChildren.join(tr(language, "、", ", ", ", ")),
+          migratedChildren: migratedChildren.join(copy.listSeparator),
           skipped: report.skipped,
           warningSummary,
         }),
@@ -2556,12 +2523,7 @@ export default function Literature({
         if (!cancelled) {
           setFullTextMatchIds(null);
           setFullTextPage({ total: 0, exhausted: true, loading: false });
-          const message = tr(
-            language,
-            `本地全文检索失败，已回退到基础匹配：${String(error)}`,
-            `Local full-text search failed; using basic matching: ${String(error)}`,
-            `Falló la búsqueda local de texto completo; se usa la coincidencia básica: ${String(error)}`,
-          );
+          const message = copy.fullTextSearchFailed(String(error));
           setError(message);
           logActivity("warn", message);
         }
@@ -2594,12 +2556,7 @@ export default function Literature({
       });
     } catch (error) {
       setFullTextPage((current) => ({ ...current, loading: false }));
-      const message = tr(
-        language,
-        `加载更多本地检索结果失败：${String(error)}`,
-        `Failed to load more local search results: ${String(error)}`,
-        `No se pudieron cargar más resultados de la búsqueda local: ${String(error)}`,
-      );
+      const message = copy.fullTextLoadMoreFailed(String(error));
       setError(message);
       logActivity("warn", message);
     }
@@ -3478,7 +3435,7 @@ export default function Literature({
       if (attachment?.externalPath || attachment?.path) {
         actions.push({
           id: "open-external",
-          label: tr(language, "用系统程序打开", "Open with system app", "Abrir con la app del sistema"),
+          label: copy.childMenu.openWithSystemApp,
           icon: "externalLink",
           onSelect: () => {
             const call = attachment.externalPath
@@ -3491,7 +3448,7 @@ export default function Literature({
       if (attachment) {
         actions.push({
           id: "remove",
-          label: tr(language, "移除附件", "Remove attachment", "Quitar adjunto"),
+          label: copy.childMenu.removeAttachment,
           icon: "trash",
           danger: true,
           onSelect: () => {
@@ -3506,13 +3463,13 @@ export default function Literature({
       return [
         {
           id: "open-note",
-          label: tr(language, "查看笔记", "View note", "Ver nota"),
+          label: copy.childMenu.viewNote,
           icon: "notebook",
           onSelect: () => selectLibraryChild(paper, child),
         },
         {
           id: "delete-note",
-          label: tr(language, "删除笔记", "Delete note", "Eliminar nota"),
+          label: copy.childMenu.deleteNote,
           icon: "trash",
           danger: true,
           onSelect: () => {
@@ -3525,13 +3482,13 @@ export default function Literature({
     return [
       {
         id: "open-annotation",
-        label: tr(language, "跳转到批注", "Jump to annotation", "Ir a la anotación"),
+        label: copy.childMenu.jumpToAnnotation,
         icon: "bookOpen",
         onSelect: () => selectLibraryChild(paper, child),
       },
       {
         id: "delete-annotation",
-        label: tr(language, "删除批注", "Delete annotation", "Eliminar anotación"),
+        label: copy.childMenu.deleteAnnotation,
         icon: "trash",
         danger: true,
         onSelect: () => {
@@ -3644,7 +3601,7 @@ export default function Literature({
     const duplicate = papers.find((paper) => paper.id === duplicateId);
     if (!(await confirmDialog({ message: copy.dialogs.mergeDuplicatesConfirm(duplicate?.title ?? duplicateId, primary?.title ?? primaryId), tone: "danger" }))) return;
     try {
-      await literatureMergeDuplicates(primaryId, duplicateId);
+      await literatureMergeDuplicates(primaryId, duplicateId, boundProjectId(projectId));
       setChecked(new Set());
       setSelectedId(primaryId);
       await load(projectId, { quiet: true });
@@ -4233,6 +4190,7 @@ export default function Literature({
         }}
         onCloseAdvancedSearch={() => setAdvancedSearchOpen(false)}
         onImportBibliography={() => void importBibliography()}
+        onImportZotero={() => setZoteroOpen(true)}
         onImportPdf={() => void importPdfAsRecord()}
         onAddIdentifier={() => void addIdentifier()}
         onToggleAll={toggleAllVisible}
@@ -4539,7 +4497,7 @@ export default function Literature({
       ) : (
         <div className="lit-workspace-empty">
           <span className="lit-workspace-empty-icon" aria-hidden="true"><SvgIcon name="bookOpen" size={28} /></span>
-          <p>{copy.selectPaperToOpen}<span hidden>{tr(language, "Select a paper to open it here.", "Select a paper to open it here.", "Selecciona un artículo para abrirlo aquí.")}</span></p>
+          <p>{copy.selectPaperToOpen}</p>
         </div>
       )}
     </section>
@@ -4549,6 +4507,15 @@ export default function Literature({
 
   return (
     <div className="lit-page" ref={pageRef}>
+      {zoteroOpen && (
+        <ZoteroImportDialog
+          onClose={() => setZoteroOpen(false)}
+          onImported={(report) => {
+            const zotero = copy.zotero;
+            logActivity(report.cancelled ? "warn" : "ok", zotero.activityDone(zotero.report(report)));
+          }}
+        />
+      )}
       {newItemOpen && (
         <NewItemDialog
           busy={newItemSaving}
@@ -4660,6 +4627,7 @@ export default function Literature({
         onSettings={openLibrarySettings} onDiscover={() => setPageView("discover")}
         onCreateItem={() => setNewItemOpen(true)}
         onImportBibliography={() => void importBibliography()}
+        onImportZotero={() => setZoteroOpen(true)}
         onImportPdf={() => void importPdfAsRecord()} onAddIdentifier={() => void addIdentifier()}
       />}
 
@@ -4689,22 +4657,17 @@ export default function Literature({
       {activeLibraryScope && (
         <div className="lit-library-scope-banner" role="status">
           <div className="lit-library-scope-copy">
-            <span>{tr(language, "工作流原始文献库", "Workflow source library", "Biblioteca de origen del flujo de trabajo")}</span>
+            <span>{copy.scopeBanner.label}</span>
             <strong>{activeLibraryScope.title}</strong>
             <small>
-              {tr(
-                language,
-                `已显示 ${scopedLoadedCount}/${activeLibraryScope.recordIds.length} 篇收纳记录；这里只限制当前视图，不会复制或删除文献。`,
-                `Showing ${scopedLoadedCount}/${activeLibraryScope.recordIds.length} collected records; this only filters the current view and does not copy or delete papers.`,
-                `Se muestran ${scopedLoadedCount}/${activeLibraryScope.recordIds.length} registros recopilados; esto solo filtra la vista actual y no copia ni elimina artículos.`,
-              )}
+              {copy.scopeBanner.summary(scopedLoadedCount, activeLibraryScope.recordIds.length)}
             </small>
           </div>
           <div className="lit-library-scope-actions">
             {activeLibraryScope.workflowRunId && (
-              <button type="button" onClick={() => setTab("workflows")}>{tr(language, "返回工作流", "Back to workflow", "Volver al flujo de trabajo")}</button>
+              <button type="button" onClick={() => setTab("workflows")}>{copy.scopeBanner.backToWorkflow}</button>
             )}
-            <button type="button" onClick={() => setLiteratureLibraryScope(null)}>{tr(language, "退出筛选", "Clear filter", "Quitar filtro")}</button>
+            <button type="button" onClick={() => setLiteratureLibraryScope(null)}>{copy.scopeBanner.clearFilter}</button>
           </div>
         </div>
       )}
@@ -4877,7 +4840,6 @@ export default function Literature({
       <div className="lit-footer">
         <span>
           {copy.footer.papersSummary(papers.length, downloadedCount)}
-          <span hidden>{papers.length} {papers.length === 1 ? "paper" : "papers"} · {downloadedCount} {downloadedCount === 1 ? "PDF" : "PDFs"}</span>
         </span>
         <span className="lit-footer-path" title={storageStatus
             ? copy.footer.storageReady({
@@ -5062,6 +5024,7 @@ function PaperTable({
   onBatchQuickCopy,
   onBatchReport,
   onImportBibliography,
+  onImportZotero,
   onImportPdf,
   onAddIdentifier,
   onToggleAll,
@@ -5120,6 +5083,7 @@ function PaperTable({
   onBatchQuickCopy: () => void;
   onBatchReport: () => void;
   onImportBibliography: () => void;
+  onImportZotero: () => void;
   onImportPdf: () => void;
   onAddIdentifier: () => void;
   onToggleAll: () => void;
@@ -5436,6 +5400,7 @@ function PaperTable({
             <div className="lit-empty-actions">
               <button type="button" className="primary" onClick={onImportPdf}>{copy.table.importPdf}</button>
               <button type="button" onClick={onImportBibliography}>{copy.table.importBibliography}</button>
+              <button type="button" onClick={onImportZotero}>{copy.zotero.menuLabel}</button>
               <button type="button" onClick={onAddIdentifier}>{copy.table.addIdentifier}</button>
             </div>
           </div>
@@ -6452,7 +6417,7 @@ function InfoTab({
                     aria-label={copy.infoTab.tagColorAria(tag)}
                     onChange={(event) => onSetTagColor(tag, event.target.value)}
                   >
-                    <option value="" disabled>{tr(language, "自动", "Auto", "Automático")}</option>
+                    <option value="" disabled>{copy.tagColorAuto}</option>
                     {TAG_COLOR_OPTIONS.map((option) => (
                       <option key={option.value} value={option.value}>{option.label[language]}</option>
                     ))}
@@ -6517,7 +6482,7 @@ function InfoTab({
             </>
           )}
           {paper.isbn && <><dt>ISBN</dt><dd>{paper.isbn}</dd></>}
-          {paper.citationKey && <><dt>{tr(language, "Citation key", "Citation key", "Clave de cita")}</dt><dd>{paper.citationKey}</dd></>}
+          {paper.citationKey && <><dt>{copy.citationKeyLabel}</dt><dd>{paper.citationKey}</dd></>}
           {Object.entries(displayFields).map(([key, value]) => (
             <Fragment key={key}>
               <dt>{key}</dt><dd>{value}</dd>

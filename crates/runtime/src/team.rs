@@ -63,6 +63,96 @@ pub fn valid_role(role: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_' || *byte == b'-')
 }
 
+/// A preset research role: which stage of the research lifecycle it owns,
+/// what it is responsible for, and the bundled skills it works through.
+///
+/// Follows SuperARIS: a team starts as two core members, `engineer` and
+/// `writer` (Research & Writing — problem framing, methods, derivations,
+/// proposed experiments, then the paper, so one resident conversation keeps the
+/// argument's context from method to draft). The rest are specialists the user
+/// adds only when the work needs one; no role exists per skill.
+///
+/// The independent Reviewer is deliberately not a role, and no member holds an
+/// acceptance gate: `result-to-claim`, `experiment-audit` and fresh review stay
+/// with main and the controller-owned review (`LlmReview`, the task's review).
+///
+/// The desktop's team page (`desktop/src/team/roleLabel.ts`) lists the same
+/// ids in the same order with translated names, writing areas and model hints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeamRoleProfile {
+    pub role: &'static str,
+    /// Part of the recommended starting team.
+    pub core: bool,
+    pub stage: &'static str,
+    pub duty: &'static str,
+    pub skills: &'static [&'static str],
+}
+
+pub const TEAM_ROLE_PROFILES: [TeamRoleProfile; 8] = [
+    TeamRoleProfile {
+        role: "engineer",
+        core: true,
+        stage: "experiments",
+        duty: "Implement the experiment plan, run and monitor it, and return a compact evidence package: changed artifacts, the exact commands and exit status, a result summary with statistics and pointers to the raw logs. Main decides which claims the evidence supports.",
+        skills: &["experiment-bridge", "run-experiment", "monitor-experiment", "training-check", "analyze-results"],
+    },
+    TeamRoleProfile {
+        role: "writer",
+        core: true,
+        stage: "research-writing",
+        duty: "Research & Writing: frame the problem, develop candidate methods and derivations, and propose experiments that tell the hypotheses apart (untested assumptions stay hypotheses). Once main has accepted the evidence, structure the argument and draft the paper from the results, formulas and verified citations.",
+        skills: &["research-refine", "formula-derivation", "experiment-plan", "paper-plan", "paper-write", "citation-audit", "paper-compile"],
+    },
+    TeamRoleProfile {
+        role: "literature",
+        core: false,
+        stage: "literature",
+        duty: "Run traceable searches, screen the results with explicit criteria and turn confirmed papers into page-grounded evidence notes and related-work summaries.",
+        skills: &["literature-search", "literature-screen", "literature-evidence", "research-lit"],
+    },
+    TeamRoleProfile {
+        role: "ideation",
+        core: false,
+        stage: "idea",
+        duty: "Turn a broad direction into candidate ideas, check their novelty against recent work and pilot the most promising ones.",
+        skills: &["idea-discovery", "idea-creator", "novelty-check"],
+    },
+    TeamRoleProfile {
+        role: "theorist",
+        core: false,
+        stage: "theory",
+        duty: "Take on proof-heavy work: write the proofs the method needs, check them and state exactly what is proved and under which conditions.",
+        skills: &["formula-derivation", "proof-writer", "proof-checker"],
+    },
+    TeamRoleProfile {
+        role: "analyst",
+        core: false,
+        stage: "evidence",
+        duty: "Analyse finished runs with statistics and comparison tables and plan the ablations still missing. Report what the numbers show; main decides which claims they support.",
+        skills: &["analyze-results", "ablation-planner"],
+    },
+    TeamRoleProfile {
+        role: "figure",
+        core: false,
+        stage: "writing",
+        duty: "Produce data plots and comparison tables from the real results and editable architecture or workflow diagrams, in your own artifact directory.",
+        skills: &["paper-figure", "figure-spec", "latex-diagrams"],
+    },
+    TeamRoleProfile {
+        role: "presenter",
+        core: false,
+        stage: "submission",
+        duty: "Prepare what the paper needs after drafting: rebuttals, talk slides, posters and resubmissions to a new venue.",
+        skills: &["rebuttal", "paper-slides", "paper-poster-html", "resubmit-pipeline"],
+    },
+];
+
+/// The preset profile for a role id, if it is one of the roster.
+#[must_use]
+pub fn team_role_profile(role: &str) -> Option<&'static TeamRoleProfile> {
+    TEAM_ROLE_PROFILES.iter().find(|profile| profile.role == role)
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -804,6 +894,27 @@ impl TeamLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_preset_role_is_valid_and_its_skills_ship_with_the_app() {
+        let skills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("skills");
+        let mut seen = BTreeSet::new();
+        for profile in TEAM_ROLE_PROFILES {
+            assert!(valid_role(profile.role) && profile.role != TEAM_MAIN_ROLE, "{}", profile.role);
+            assert!(seen.insert(profile.role), "duplicate role {}", profile.role);
+            assert!(!profile.skills.is_empty(), "{}", profile.role);
+            for skill in profile.skills {
+                assert!(skills_dir.join(skill).join("SKILL.md").is_file(), "{} lists missing skill {skill}", profile.role);
+            }
+        }
+        let core: Vec<_> = TEAM_ROLE_PROFILES.iter().filter(|profile| profile.core).map(|profile| profile.role).collect();
+        assert_eq!(core, ["engineer", "writer"], "the SuperARIS starting team");
+        assert!(team_role_profile("reviewer").is_none(), "review stays outside the team");
+        // Acceptance gates stay with main and the independent review.
+        for gate in ["result-to-claim", "experiment-audit", "auto-review-loop", "research-review", "paper-writing"] {
+            assert!(TEAM_ROLE_PROFILES.iter().all(|profile| !profile.skills.contains(&gate)), "{gate} is not a member's skill");
+        }
+    }
 
     fn ledger() -> (tempfile::TempDir, TeamLedger) {
         let dir = tempfile::tempdir().unwrap();

@@ -5519,7 +5519,94 @@ pub fn library_import_bibliography_at(
         requested
     };
     let (format, items) = standard_bibliography_items(&format, &bytes)?;
-    let zotero_collections = zotero_collection_catalog(&format, &bytes);
+    let collections = zotero_collection_catalog(&format, &bytes);
+    import_standard_items_at(
+        base,
+        StandardItemImport {
+            format,
+            items,
+            collections,
+            source_path,
+            attachments: AttachmentImportPolicy::CopyFiles,
+            cancel: None,
+            all_collections: false,
+        },
+        &mut |_| {},
+    )
+    .map(|outcome| outcome.report)
+}
+
+/// How an import treats attachment files it can find on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentImportPolicy {
+    /// Copy every resolvable file into the project (bibliography exports).
+    CopyFiles,
+    /// Copy files the source library stores itself; leave files that it only
+    /// links to where they are, as linked attachments (Zotero libraries).
+    CopyStoredKeepLinked,
+    /// Copy nothing; every file is recorded as a linked attachment.
+    LinkFiles,
+}
+
+/// Standard (Zotero/CSL-shaped) items ready to be written to the library.
+pub struct StandardItemImport<'a> {
+    pub format: String,
+    pub items: Vec<Value>,
+    /// Zotero collections by key, as produced by `zotero_collection_value`.
+    pub collections: BTreeMap<String, Value>,
+    /// The export file, or a path inside the source library's data directory;
+    /// relative attachment paths resolve against its parent.
+    pub source_path: PathBuf,
+    pub attachments: AttachmentImportPolicy,
+    pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
+    /// Import every collection in `collections`, including empty ones. A file
+    /// export lists collections only for its items; a whole library's tree
+    /// should arrive intact.
+    pub all_collections: bool,
+}
+
+/// Progress of a running import: phase, items done, items in the phase.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StandardImportProgress {
+    pub phase: &'static str,
+    pub done: usize,
+    pub total: usize,
+}
+
+/// What an import wrote, including which local object each source key became.
+pub struct StandardImportOutcome {
+    pub report: LiteratureBibliographyImportReport,
+    /// Source key of a parent item -> canonical record id.
+    pub records_by_key: BTreeMap<String, String>,
+    /// Source key of a child item -> (kind, local child id, record id).
+    pub children_by_key: BTreeMap<String, (String, String, String)>,
+    pub cancelled: bool,
+}
+
+fn import_cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Write standard items into the canonical store. Shared by file imports and
+/// Zotero imports so a library can only ever enter through one identity
+/// resolver. Cancelling stops between items and keeps what was written.
+pub fn import_standard_items_at(
+    base: &Path,
+    input: StandardItemImport<'_>,
+    progress: &mut dyn FnMut(StandardImportProgress),
+) -> Result<StandardImportOutcome, String> {
+    let StandardItemImport {
+        format,
+        items,
+        collections: zotero_collections,
+        source_path,
+        attachments: attachment_policy,
+        cancel,
+        all_collections,
+    } = input;
+    let mut cancelled = false;
+    let mut children_by_key = BTreeMap::<String, (String, String, String)>::new();
     let mut store = runtime::open_literature_store_at(base)?;
     if !store.has_legacy_library_bootstrap()? {
         drop(store);
@@ -5537,8 +5624,23 @@ pub fn library_import_bibliography_at(
     let mut record_by_zotero_key = BTreeMap::<String, String>::new();
     let mut child_record_by_zotero_key = BTreeMap::<String, String>::new();
     let mut imported_collections = BTreeMap::<String, Value>::new();
+    if all_collections {
+        for collection in zotero_collections.values() {
+            add_zotero_collection_and_parents(collection, &zotero_collections, &mut imported_collections);
+        }
+    }
     let mut child_items = Vec::new();
 
+    let parent_total = items
+        .iter()
+        .filter(|item| {
+            !matches!(
+                item["itemType"].as_str(),
+                Some("attachment" | "note" | "annotation")
+            )
+        })
+        .count();
+    let mut parents_done = 0;
     for item in items {
         if matches!(
             item["itemType"].as_str(),
@@ -5546,6 +5648,18 @@ pub fn library_import_bibliography_at(
         ) {
             child_items.push(item);
             continue;
+        }
+        if import_cancelled(cancel) {
+            cancelled = true;
+            break;
+        }
+        parents_done += 1;
+        if parents_done % 25 == 0 || parents_done == parent_total {
+            progress(StandardImportProgress {
+                phase: "items",
+                done: parents_done,
+                total: parent_total,
+            });
         }
         let Some((record, paper)) = canonical_record_from_standard_json(&item) else {
             skipped += 1;
@@ -5599,7 +5713,19 @@ pub fn library_import_bibliography_at(
         Some("annotation") => 2_u8,
         _ => 3_u8,
     });
-    for item in child_items {
+    let child_total = child_items.len();
+    for (child_index, item) in child_items.into_iter().enumerate() {
+        if cancelled || import_cancelled(cancel) {
+            cancelled = true;
+            break;
+        }
+        if (child_index + 1) % 25 == 0 || child_index + 1 == child_total {
+            progress(StandardImportProgress {
+                phase: "attachments",
+                done: child_index + 1,
+                total: child_total,
+            });
+        }
         let Some(parent_key) = zotero_parent_key(&item) else {
             skipped += 1;
             warnings.push("Skipped a Zotero child item without a parent record.".to_string());
@@ -5623,8 +5749,9 @@ pub fn library_import_bibliography_at(
             Some("attachment") => {
                 let attachment = zotero_attachment_value(
                     base,
-                    Path::new(&input.source_path),
+                    &source_path,
                     &item,
+                    attachment_policy,
                     &mut warnings,
                 );
                 if let Some(attachment) = attachment {
@@ -5635,9 +5762,14 @@ pub fn library_import_bibliography_at(
                             paper["pdf"] = json!({ "status": "downloaded", "path": path, "bytes": attachment["bytes"] });
                         }
                     }
+                    let local_id = attachment["id"].as_str().unwrap_or_default().to_string();
                     append_paper_array_item(paper, "attachments", attachment, "id");
                     if let Some(key) = zotero_item_key(&item) {
-                        child_record_by_zotero_key.insert(key, record_id.clone());
+                        child_record_by_zotero_key.insert(key.clone(), record_id.clone());
+                        children_by_key.insert(
+                            key,
+                            ("attachment".to_string(), local_id, record_id.clone()),
+                        );
                     }
                     attachments += 1;
                 } else {
@@ -5650,9 +5782,12 @@ pub fn library_import_bibliography_at(
                         note["attachmentId"] =
                             Value::String(format!("zotero-attachment:{parent_key}"));
                     }
+                    let local_id = note["id"].as_str().unwrap_or_default().to_string();
                     append_paper_array_item(paper, "notes", note, "id");
                     if let Some(key) = zotero_item_key(&item) {
-                        child_record_by_zotero_key.insert(key, record_id.clone());
+                        child_record_by_zotero_key.insert(key.clone(), record_id.clone());
+                        children_by_key
+                            .insert(key, ("note".to_string(), local_id, record_id.clone()));
                     }
                     notes += 1;
                 } else {
@@ -5666,9 +5801,14 @@ pub fn library_import_bibliography_at(
                         annotation["attachmentId"] =
                             Value::String(format!("zotero-attachment:{parent_key}"));
                     }
+                    let local_id = annotation["id"].as_str().unwrap_or_default().to_string();
                     append_paper_array_item(paper, "pdfAnnotations", annotation, "id");
                     if let Some(key) = zotero_item_key(&item) {
-                        child_record_by_zotero_key.insert(key, record_id.clone());
+                        child_record_by_zotero_key.insert(key.clone(), record_id.clone());
+                        children_by_key.insert(
+                            key,
+                            ("annotation".to_string(), local_id, record_id.clone()),
+                        );
                     }
                     annotations += 1;
                 } else {
@@ -5684,7 +5824,15 @@ pub fn library_import_bibliography_at(
     for paper in papers_by_record.values_mut() {
         resolve_imported_relation_targets(paper, &record_by_zotero_key);
     }
-    for (record_id, paper) in papers_by_record {
+    let save_total = papers_by_record.len();
+    for (save_index, (record_id, paper)) in papers_by_record.into_iter().enumerate() {
+        if (save_index + 1) % 25 == 0 || save_index + 1 == save_total {
+            progress(StandardImportProgress {
+                phase: "saving",
+                done: save_index + 1,
+                total: save_total,
+            });
+        }
         store.update_legacy_library_paper(&record_id, &paper)?;
     }
     let mut metadata = store.legacy_library_projection_meta()?;
@@ -5717,17 +5865,22 @@ pub fn library_import_bibliography_at(
         &store.list_search_runs(None)?,
     )?;
     write_library_file(&library_path_at(base), &projection)?;
-    Ok(LiteratureBibliographyImportReport {
-        format,
-        imported,
-        merged,
-        skipped,
-        attachments,
-        notes,
-        annotations,
-        collections,
-        warnings,
-        total: projection["papers"].as_array().map_or(0, Vec::len),
+    Ok(StandardImportOutcome {
+        report: LiteratureBibliographyImportReport {
+            format,
+            imported,
+            merged,
+            skipped,
+            attachments,
+            notes,
+            annotations,
+            collections,
+            warnings,
+            total: projection["papers"].as_array().map_or(0, Vec::len),
+        },
+        records_by_key: record_by_zotero_key,
+        children_by_key,
+        cancelled,
     })
 }
 
@@ -7075,7 +7228,7 @@ fn zotero_collection_catalog(format: &str, bytes: &[u8]) -> BTreeMap<String, Val
     entries.filter_map(zotero_collection_value).collect()
 }
 
-fn zotero_collection_value(collection: &Value) -> Option<(String, Value)> {
+pub(crate) fn zotero_collection_value(collection: &Value) -> Option<(String, Value)> {
     let id = collection["key"]
         .as_str()
         .or_else(|| collection["id"].as_str())
@@ -7180,6 +7333,7 @@ fn zotero_attachment_value(
     base: &Path,
     source_json: &Path,
     item: &Value,
+    policy: AttachmentImportPolicy,
     warnings: &mut Vec<String>,
 ) -> Option<Value> {
     let source_key =
@@ -7234,16 +7388,36 @@ fn zotero_attachment_value(
         "addedAt": added_at,
         "sourcePayload": item,
     });
-    if let Some(url) = item["url"]
+    let web_url = item["url"]
         .as_str()
         .map(str::trim)
-        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
-    {
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"));
+    if let Some(url) = web_url {
         attachment["url"] = Value::String(url.to_string());
+    }
+    let source = zotero_attachment_source(source_json, item);
+    // `imported_url` is a file Zotero downloaded and stores itself; its URL
+    // records where it came from. Only an attachment with no file behind it
+    // is a plain web link.
+    if source.is_none() && web_url.is_some() {
         attachment["kind"] = Value::String("externalLink".to_string());
         return Some(attachment);
     }
-    if let Some(source) = zotero_attachment_source(source_json, item) {
+    let linked = matches!(item["linkMode"].as_str(), Some("linked_file"));
+    let keep_in_place = match policy {
+        AttachmentImportPolicy::CopyFiles => false,
+        AttachmentImportPolicy::CopyStoredKeepLinked => linked,
+        AttachmentImportPolicy::LinkFiles => true,
+    };
+    if let (true, Some(source)) = (keep_in_place, source.as_ref()) {
+        attachment["externalPath"] = Value::String(source.to_string_lossy().to_string());
+        attachment["linkMode"] = Value::String("linked_file".to_string());
+        if let Ok(metadata) = std::fs::metadata(source) {
+            attachment["bytes"] = Value::from(metadata.len());
+        }
+        return Some(attachment);
+    }
+    if let Some(source) = source {
         let file_name = source
             .file_name()
             .and_then(|name| name.to_str())
@@ -7322,6 +7496,8 @@ fn zotero_note_value(item: &Value) -> Option<Value> {
         "updatedAt": updated_at,
         "source": "imported",
         "sourcePayload": item,
+        // Zotero notes are HTML; kept verbatim so they can go back unchanged.
+        "format": "html",
     }))
 }
 
@@ -7336,10 +7512,15 @@ fn zotero_annotation_value(item: &Value) -> Option<Value> {
         .and_then(|position| serde_json::from_str::<Value>(position).ok())
         .and_then(|position| position["pageIndex"].as_u64())
         .map(|page| page.saturating_add(1));
-    let page = item["annotationPageLabel"]
-        .as_str()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .or(position_page)
+    // The position's page index is the physical page. A page label is what
+    // the page prints ("1203" in a journal volume) and only stands in when
+    // there is no position.
+    let page = position_page
+        .or_else(|| {
+            item["annotationPageLabel"]
+                .as_str()
+                .and_then(|value| value.trim().parse::<u64>().ok())
+        })
         .unwrap_or(1);
     let id =
         zotero_item_key(item).unwrap_or_else(|| format!("annotation-{}", runtime::now_iso8601()));
@@ -7807,6 +7988,32 @@ fn standard_creator_values(item: &Value) -> Vec<Value> {
     creators
 }
 
+/// First plausible four-digit year in a free-form date ("May 2020",
+/// "2020/05/01", "15 Mar. 1999"). Zotero keeps dates as typed.
+fn year_in_date_text(value: &str) -> Option<u32> {
+    let bytes = value.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        if !bytes[start].is_ascii_digit() {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end - start == 4 {
+            if let Ok(year) = value[start..end].parse::<u32>() {
+                if (1000..=2999).contains(&year) {
+                    return Some(year);
+                }
+            }
+        }
+        start = end;
+    }
+    None
+}
+
 fn canonical_record_from_standard_json(item: &Value) -> Option<(runtime::CanonicalRecord, Value)> {
     let title = item["title"]
         .as_str()
@@ -7871,8 +8078,7 @@ fn canonical_record_from_standard_json(item: &Value) -> Option<(runtime::Canonic
     );
     let year = item["date"]
         .as_str()
-        .and_then(|value| value.get(0..4))
-        .and_then(|value| value.parse().ok())
+        .and_then(year_in_date_text)
         .or_else(|| {
             item["issued"]["date-parts"]
                 .get(0)
@@ -7884,6 +8090,9 @@ fn canonical_record_from_standard_json(item: &Value) -> Option<(runtime::Canonic
         .as_str()
         .or_else(|| item["container-title"].as_str())
         .or_else(|| item["bookTitle"].as_str())
+        .or_else(|| item["proceedingsTitle"].as_str())
+        .or_else(|| item["conferenceName"].as_str())
+        .or_else(|| item["repository"].as_str())
         .unwrap_or("")
         .trim()
         .to_string();
@@ -8541,6 +8750,7 @@ fn project_library_note(note: &runtime::LibraryNote) -> Value {
         "evidenceId": note.evidence_id,
         "source": note.source,
         "sourcePayload": note.source_payload,
+        "format": note.format,
     })
 }
 

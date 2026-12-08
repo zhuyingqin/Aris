@@ -34,7 +34,7 @@ interface Props {
   onPreload: (tab: Tab) => void;
 }
 
-export default function AppNavigationRail({ label, moreLabel, items, moreItems, footerItems = [], activeTab: currentTab, pluginItems = [], pluginRailCount = 3, activePlugin = null, onSelectPlugin, update, account, onSelect, onPreload }: Props) {
+export default function AppNavigationRail({ label, moreLabel, items, moreItems, footerItems = [], activeTab: currentTab, pluginItems = [], pluginRailCount = 8, activePlugin = null, onSelectPlugin, update, account, onSelect, onPreload }: Props) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
   const moreRef = useRef<HTMLDivElement>(null);
@@ -84,7 +84,7 @@ export default function AppNavigationRail({ label, moreLabel, items, moreItems, 
     (menuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')
       ?? menuRef.current?.querySelector<HTMLButtonElement>("button"))?.focus();
     return () => window.removeEventListener("resize", positionMenu);
-  }, [moreOpen, moreItems.length]);
+  }, [moreOpen, moreItems.length, morePlugins.length]);
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
@@ -139,7 +139,7 @@ export default function AppNavigationRail({ label, moreLabel, items, moreItems, 
             <span className="app-rail-tooltip" aria-hidden="true">{item.label}</span>
           </button>
         ))}
-        {moreItems.length > 0 && (
+        {(moreItems.length > 0 || morePlugins.length > 0) && (
           <div className="app-rail-more" ref={moreRef}>
             <button
               ref={triggerRef}
@@ -175,7 +175,7 @@ export default function AppNavigationRail({ label, moreLabel, items, moreItems, 
                     {activeTab === item.id && <SvgIcon name="check" size={14} />}
                   </button>
                 ))}
-                {morePlugins.length > 0 && <div className="app-rail-menu-divider" role="separator" />}
+                {moreItems.length > 0 && morePlugins.length > 0 && <div className="app-rail-menu-divider" role="separator" />}
                 {morePlugins.map((item) => (
                   <button
                     key={item.id}

@@ -785,6 +785,10 @@ export interface ComputeNodeConfig {
    * ChatGPT account of its own. Off by default; the local account wins unless
    * the user explicitly chooses otherwise. */
   preferImageHelp: boolean;
+  /** Take shards of multi-machine batches (the `cluster` plugin) from paired
+   * computers. Only matters while `acceptRemoteJobs` is on; on by default so
+   * turning on remote jobs is enough to join the pool. */
+  acceptBatchJobs: boolean;
 }
 
 export interface ComputePeer {
@@ -1697,6 +1701,8 @@ export type ChatBlock =
       scheduleApproval?: ScheduleApprovalCard;
       /** JobStart only: the job it asks to start. */
       jobApproval?: JobApprovalCard;
+      /** cluster_run only: the multi-machine batch it asks to start. */
+      clusterApproval?: import("./api/cluster").ClusterApprovalCard;
       /** The backend began executing this call (`chat-tool-start`). */
       started?: boolean;
       /** Requested but waiting behind a sibling call that is executing. */

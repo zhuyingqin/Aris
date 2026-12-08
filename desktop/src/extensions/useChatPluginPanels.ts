@@ -34,7 +34,7 @@ export function requestPluginPage(pluginName: string, panelId: string) {
   window.dispatchEvent(new CustomEvent<string>(PLUGIN_OPEN_PAGE_EVENT, { detail: uiPanelKey({ pluginName, id: panelId }) }));
 }
 /** How many plugin pages get a rail button of their own; the rest go under More. */
-export const RAIL_PLUGIN_PAGES = 3;
+export const RAIL_PLUGIN_PAGES = 8;
 
 export const uiPanelKey = (panel: Pick<ActiveUiPanel, "pluginName" | "id">) =>
   `plugin:${encodeURIComponent(panel.pluginName)}:${encodeURIComponent(panel.id)}`;

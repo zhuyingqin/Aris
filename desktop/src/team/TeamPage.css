@@ -126,8 +126,7 @@
 }
 
 .team-field select,
-.team-field input,
-.team-add input {
+.team-field input {
   min-width: 0;
   padding: 6px 8px;
   border: 1px solid var(--border);
@@ -138,14 +137,12 @@
   font-size: 13px;
 }
 
-.team-role-actions,
-.team-add {
+.team-role-actions {
   display: flex;
   gap: 6px;
 }
 
 .team-role-actions button,
-.team-add button,
 .team-primary {
   padding: 6px 10px;
   border: 1px solid var(--border);
@@ -157,13 +154,14 @@
   cursor: pointer;
 }
 
-.team-primary {
+.team-primary,
+.team-role-actions .team-primary {
   border-color: var(--accent);
   color: var(--accent);
 }
 
 .team-role-actions button:disabled,
-.team-add button:disabled,
+.team-template:disabled,
 .team-primary:disabled {
   opacity: 0.5;
   cursor: default;
@@ -173,8 +171,108 @@
   color: var(--red) !important;
 }
 
-.team-add input {
-  flex: 0 1 320px;
+/* Adding a role: one-click templates, then an optional custom form. */
+.team-add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+
+.team-add-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.team-add-head small {
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.team-add-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.team-template {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 132px;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.team-template:not(:disabled):hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.team-template strong {
+  font-size: 13px;
+}
+
+.team-add-group {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.team-add-flow {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.team-template span {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.team-template-custom {
+  border-style: dashed;
+}
+
+.team-add-custom {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(160px, 1.2fr) minmax(180px, 2fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.team-add-custom input[aria-invalid="true"] {
+  border-color: var(--red);
+}
+
+.team-add-problem,
+.team-add-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+}
+
+.team-add-problem {
+  color: var(--red);
+}
+
+.team-add-note {
+  color: var(--text-dim);
 }
 
 .team-badge {
@@ -243,7 +341,8 @@
 }
 
 @media (max-width: 760px) {
-  .team-role {
+  .team-role,
+  .team-add-custom {
     grid-template-columns: 1fr;
   }
 }

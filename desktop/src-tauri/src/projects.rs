@@ -44,6 +44,19 @@ pub struct ProjectState {
     registry: Mutex<ProjectRegistry>,
 }
 
+#[cfg(test)]
+impl ProjectState {
+    /// An in-memory registry for tests in other modules. Nothing is persisted.
+    pub(crate) fn for_test(projects: Vec<DesktopProject>, current_project_id: &str) -> Self {
+        Self {
+            registry: Mutex::new(ProjectRegistry {
+                projects,
+                current_project_id: current_project_id.to_string(),
+            }),
+        }
+    }
+}
+
 impl Default for ProjectState {
     fn default() -> Self {
         Self {

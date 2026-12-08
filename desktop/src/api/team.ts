@@ -15,6 +15,11 @@ export interface TeamRoleView {
   /** The work task currently working for this role, if any. */
   busyTask?: string;
   busyWait?: string;
+  /** Preset research roles only: lifecycle stage, duty and the skills the
+   * assignment brief points the member at. */
+  stage?: string;
+  duty?: string;
+  skills?: string[];
 }
 
 export type TeamWaitState = "waiting" | "new-evidence" | "blocked" | "closed";

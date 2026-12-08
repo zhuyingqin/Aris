@@ -29,6 +29,9 @@ interface Props {
   sessions: ChatSession[];
   projects: DesktopProject[];
   currentId: string;
+  /** The project the app has switched to (the header's project). "New task"
+   * opens there, even before that project has any conversation. */
+  currentProjectId?: string | null;
   open: boolean;
   busy: boolean;
   /** Conversations with a turn in flight right now, including background ones. */
@@ -169,6 +172,7 @@ export default function ChatSidebar({
   sessions,
   projects,
   currentId,
+  currentProjectId,
   open,
   busy,
   runningSessionIds = EMPTY_RUNNING_SESSION_IDS,
@@ -298,9 +302,15 @@ export default function ChatSidebar({
         && history.projectId === selectedRemoteProjectId
       )) ?? null
     : null;
-  const defaultNewTaskProjectId = sessions.find((session) => (
-    session.id === currentId && !session.remoteAgent
-  ))?.projectId ?? projects[0]?.id ?? "default";
+  // The header's project first: a project with no conversation yet has no
+  // session to infer it from, and falling through to projects[0] used to send
+  // the new task (and its tools and files) to an unrelated project.
+  const defaultNewTaskProjectId = (currentProjectId && projects.some((project) => project.id === currentProjectId)
+    ? currentProjectId
+    : undefined)
+    ?? sessions.find((session) => session.id === currentId && !session.remoteAgent)?.projectId
+    ?? projects[0]?.id
+    ?? "default";
   const workspaceName = remoteMode
     ? (selectedRemotePeer?.displayName ?? selectedRemoteWorkspace?.nodeName
       ?? (tr(language, "远程电脑", "Remote computer", "Equipo remoto")))
@@ -907,7 +917,7 @@ export default function ChatSidebar({
         <div className="chat-sidebar-top-group">
           <ChatWorkspaceSwitcher
             language={language}
-            visible={tab === "chat" || tab === "scheduled" || tab === "tasks" || tab === "team"}
+            visible={tab === "chat" || tab === "scheduled" || tab === "tasks" || tab === "team" || tab === "cluster"}
             workspaceName={workspaceName}
             workspaceDescription={workspaceDescription}
             selectedNodeId={selectedWorkspaceNodeId}

@@ -1420,6 +1420,7 @@ fn should_emit_generic_tool_progress(tool_name: &str) -> bool {
             | LATEX_COMPILE_TOOL
     ) && !crate::scheduled::may_wait_on_card(tool_name)
         && !bulk_jobs::may_wait_on_card(tool_name)
+        && !crate::cluster::may_wait_on_card(tool_name)
 }
 
 fn start_tool_heartbeat(
@@ -2287,6 +2288,47 @@ impl<T> DesktopToolExecutor<T> {
         bulk_jobs::run_job_tool(&call, tool_name, input)
     }
 
+    /// The `cluster` plugin's tools; `cluster_run` may wait on its card.
+    fn run_cluster_tool(
+        &self,
+        tool_use_id: &str,
+        tool_name: &str,
+        input: &str,
+    ) -> Result<String, ToolError> {
+        let project_path = crate::state::plugin_project_root(&self.workspace, &self.project_id);
+        let (delivery, app, session_id) = (self.event_delivery, &self.app, self.session_id.as_str());
+        let show_card = |card: Value| {
+            publish_chat_event(
+                delivery,
+                app,
+                "chat-tool",
+                session_id,
+                "tool_call",
+                json!({
+                    "sessionId": session_id,
+                    "id": tool_use_id,
+                    "name": tool_name,
+                    "input": tool_input_for_ui(tool_name, input),
+                    // Emitted after the card is registered: the UI may answer.
+                    "ready": true,
+                    "clusterApproval": card,
+                }),
+            );
+        };
+        let call = crate::cluster::ClusterToolCall {
+            app,
+            project_id: &self.project_id,
+            project_path: &project_path,
+            session_id,
+            tool_use_id,
+            interactive: self.schedule_turn == crate::scheduled::ScheduleTurn::Interactive,
+            auto_approve: self.permission_mode == PermissionMode::DangerFullAccess,
+            cancelled: &self.cancelled,
+            show_card: &show_card,
+        };
+        crate::cluster::run_cluster_tool(&call, tool_name, input)
+    }
+
     /// `PluginPanel`: the agent reads and fills the panels plugins declare.
     fn run_plugin_panel(&self, input: &str) -> Result<String, ToolError> {
         let plugin_root = crate::state::plugin_project_root(&self.workspace, &self.project_id);
@@ -2665,6 +2707,7 @@ fn is_desktop_tool(tool_name: &str) -> bool {
         || crate::scheduled::is_schedule_tool(tool_name)
         || bulk_jobs::is_job_tool(tool_name)
         || crate::team::is_team_tool(tool_name)
+        || crate::cluster::is_cluster_tool(tool_name)
         || matches!(
         tool_name,
         ASK_USER_QUESTION_TOOL
@@ -2783,6 +2826,8 @@ where
                 input,
             )
             .map_err(ToolError::new)
+        } else if crate::cluster::is_cluster_tool(tool_name) {
+            self.run_cluster_tool(tool_use_id, tool_name, input)
         } else if tool_name == COMPUTE_NODES_TOOL {
             crate::compute::tool_nodes(&self.app)
                 .and_then(|value| {
@@ -3485,6 +3530,13 @@ fn all_tool_specs_with(
     // turn without it offers exactly the registry it offered before.
     specs.extend(
         crate::team::team_tool_specs()
+            .into_iter()
+            .filter(|spec| !is_blocked_tool(spec.name, extra_blocked_tools))
+            .filter(|spec| crate::official_plugins::tool_allowed(spec.name, &enabled)),
+    );
+    // Multi-machine batches: off by default, after the team in registry order.
+    specs.extend(
+        crate::cluster::cluster_tool_specs()
             .into_iter()
             .filter(|spec| !is_blocked_tool(spec.name, extra_blocked_tools))
             .filter(|spec| crate::official_plugins::tool_allowed(spec.name, &enabled)),

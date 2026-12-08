@@ -1111,7 +1111,7 @@ describe("Literature library", () => {
     expect(mocks.literatureLoad).toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "状态" }));
     expect(screen.getByRole("button", { name: "收件箱 1" })).toBeTruthy();
-    expect(screen.getByText("1 paper · 0 PDFs")).toBeTruthy();
+    expect(screen.getByText("1 篇论文 · 0 份 PDF")).toBeTruthy();
   });
 
   it("shows a PDF import while it runs and cancels it as canceled, not failed", async () => {
@@ -1145,9 +1145,10 @@ describe("Literature library", () => {
 
     await user.click(screen.getByRole("button", { name: "添加文献" }));
     const addMenu = screen.getByRole("menu", { name: "添加文献" });
-    expect(within(addMenu).getAllByRole("menuitem")).toHaveLength(4);
+    expect(within(addMenu).getAllByRole("menuitem")).toHaveLength(5);
     expect(within(addMenu).getByRole("menuitem", { name: /导入 PDF/ })).toBeTruthy();
     expect(within(addMenu).getByRole("menuitem", { name: /导入文献库/ })).toBeTruthy();
+    expect(within(addMenu).getByRole("menuitem", { name: /从 Zotero 导入/ })).toBeTruthy();
     expect(within(addMenu).getByRole("menuitem", { name: /添加 DOI/ })).toBeTruthy();
     await user.click(within(addMenu).getByRole("menuitem", { name: /新建条目/ }));
     const dialog = screen.getByRole("dialog", { name: "新建文献条目" });
@@ -1161,7 +1162,7 @@ describe("Literature library", () => {
       title: "Manual local reference",
       creators: [{ name: "Ada Lovelace" }],
       tags: [],
-    }));
+    }, null));
   });
 
   it("clears the paper filter immediately from the list toolbar", async () => {
@@ -1257,6 +1258,7 @@ describe("Literature library", () => {
       expect.objectContaining({
         fields: expect.objectContaining({ rating: "4" }),
       }),
+      null,
     ));
     await user.click(screen.getByRole("button", { name: "清除评分" }));
     await user.selectOptions(
@@ -1270,6 +1272,7 @@ describe("Literature library", () => {
           expect.objectContaining({ tag: "reading", color: "#ef4444" }),
         ]),
       }),
+      null,
     ));
 
     await user.click(screen.getByRole("tab", { name: "相关" }));
@@ -1340,7 +1343,7 @@ describe("Literature library", () => {
     await user.click(within(screen.getByRole("region", { name: "文献详情" })).getByRole("button", { name: "更多操作" }));
     await user.click(screen.getByRole("menuitem", { name: "清除选择" }));
 
-    expect(screen.getByText("Select a paper to open it here.")).toBeTruthy();
+    expect(screen.getByText("选择一篇论文以在此处打开。")).toBeTruthy();
   });
 
   it("assigns and removes a paper from a collection in the Files tab", async () => {
@@ -1468,8 +1471,9 @@ describe("Literature library", () => {
     expect(mocks.literatureDownloadPdf).toHaveBeenCalledWith(
       "https://arxiv.org/pdf/1111.00001.pdf",
       "1111.00001.pdf",
+      null,
     );
-    expect(screen.getByText("1 paper · 1 PDF")).toBeTruthy();
+    expect(screen.getByText("1 篇论文 · 1 份 PDF")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "状态" }));
     expect(screen.getByRole("button", { name: "已下载 1" })).toBeTruthy();
   });
@@ -1487,6 +1491,7 @@ describe("Literature library", () => {
     expect(mocks.literatureImportPdf).toHaveBeenCalledWith(
       "C:/Users/researcher/selected.pdf",
       "1111.00001.pdf",
+      null,
     );
     expect(useLiteratureStore.getState().library.papers[0].pdf).toMatchObject({
       status: "downloaded",
@@ -1753,7 +1758,7 @@ describe("Literature library", () => {
         "supplement",
       );
     });
-    expect(mocks.literatureImportAttachment).toHaveBeenCalledWith("C:/Users/researcher/supplement.csv");
+    expect(mocks.literatureImportAttachment).toHaveBeenCalledWith("C:/Users/researcher/supplement.csv", null);
     expect(useLiteratureStore.getState().library.papers[0].attachments).toEqual([
       expect.objectContaining({ kind: "supplement", path: "papers/attachments/123-supplement.csv" }),
     ]);
@@ -1818,6 +1823,7 @@ describe("Literature library", () => {
     expect(mocks.literatureUpdateRelations).toHaveBeenCalledWith(
       library.papers[0].id,
       expect.objectContaining({ pdf: expect.objectContaining({ path: "papers/relinked.pdf" }) }),
+      null,
     );
   });
 
@@ -2168,7 +2174,7 @@ describe("Literature library", () => {
     await user.click(screen.getByRole("checkbox", { name: "选择 Persisted Paper on Grounded Reading" }));
     await user.click(within(screen.getByRole("toolbar", { name: "批量操作" })).getByRole("button", { name: "恢复" }));
     await waitFor(() =>
-      expect(mocks.literatureRestoreItems).toHaveBeenCalledWith(["arxiv:1111.00001"]),
+      expect(mocks.literatureRestoreItems).toHaveBeenCalledWith(["arxiv:1111.00001"], null),
     );
     expect(confirm).not.toHaveBeenCalled();
   });
@@ -3293,7 +3299,7 @@ describe("Literature library", () => {
       expect(notice.textContent).toContain("已将 1 篇移入回收站");
 
       await user.click(within(notice).getByRole("button", { name: "撤销" }));
-      await waitFor(() => expect(mocks.literatureRestoreItems).toHaveBeenCalledWith([expect.any(String)]));
+      await waitFor(() => expect(mocks.literatureRestoreItems).toHaveBeenCalledWith([expect.any(String)], null));
       expect(screen.queryByText("已将 1 篇移入回收站")).toBeNull();
     });
 

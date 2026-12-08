@@ -27,6 +27,7 @@ const COPY = {
       figures: "科研绘图页面：论文插图的生成、审阅与编辑。关闭后不能在本项目发起新的绘图请求。",
       mail: "连接 Gmail、Outlook 或 IMAP 邮箱。包括邮件工具、新邮件监听和定时任务的“新邮件”触发；关闭后这些会一起停用，邮箱账号保留。新邮件监听只看全局开关。",
       team: "研究团队（SuperARIS）：本对话做主 Agent，给工程、研究与写作等角色各选一个模型，用 team_assign 派工到角色的常驻会话（后台任务、独立 worktree），完成后自动回报到插件更新栏。默认关闭；角色模型只能在“研究团队”页由你设置。",
+      cluster: "多机算力：把一项验证工作（参数扫描、多种子、跨机复现）切成分片，分到本机和“远程控制”里配对的电脑上并行跑，掉线自动改派，结束后汇总比对产物与指标。会在其他电脑上执行项目代码，每个批次都要你在卡片上批准。默认关闭。",
     },
     computerUse: {
       name: "电脑操作",
@@ -55,6 +56,7 @@ const COPY = {
       figures: "The Figures page: generating, reviewing and editing paper figures. When it is off, this project cannot start new figure requests.",
       mail: "Connect Gmail, Outlook or IMAP mailboxes: the mail tools, new-mail watching and the scheduled tasks' new-mail trigger. Turning it off stops all of them; your accounts are kept. New-mail watching follows the global switch only.",
       team: "Research team (SuperARIS): this conversation leads; engineer, writer and other roles each run on a model you pick, receive work through team_assign in their own resident conversation (background task, isolated worktree) and report back in the plugin updates bar. Off by default; only you set role models, on the Research team page.",
+      cluster: "Multi-machine: split a verification task (parameter sweeps, multiple seeds, cross-machine reproduction) into shards across this computer and the computers paired under Remote control, move shards when a machine drops out, and compare artifacts and metrics at the end. Runs the project's code on other computers; you approve each batch on a card. Off by default.",
     },
     computerUse: {
       name: "Computer use",
@@ -83,6 +85,7 @@ const COPY = {
       figures: "La página Figures: generar, revisar y editar figuras para artículos. Si está desactivado, este proyecto no puede iniciar nuevas solicitudes de figuras.",
       mail: "Conecta buzones de Gmail, Outlook o IMAP: las herramientas de correo, la vigilancia de correo nuevo y el disparador de correo nuevo de las tareas programadas. Al desactivarlo se detiene todo eso; tus cuentas se conservan. La vigilancia de correo nuevo solo sigue el interruptor global.",
       team: "Equipo de investigación (SuperARIS): esta conversación dirige; ingeniería, redacción y otros roles usan el modelo que elijas, reciben trabajo con team_assign en su propia conversación residente (tarea en segundo plano, worktree aislado) e informan en la barra de actualizaciones. Desactivado por defecto; solo tú eliges los modelos, en la página Equipo de investigación.",
+      cluster: "Multimáquina: divide una tarea de verificación (barridos de parámetros, varias semillas, reproducción entre máquinas) en fragmentos entre este equipo y los emparejados en Control remoto, mueve fragmentos si una máquina se desconecta y compara archivos y métricas al final. Ejecuta el código del proyecto en otros equipos; apruebas cada lote en una tarjeta. Desactivado por defecto.",
     },
     computerUse: {
       name: "Uso del ordenador",
@@ -94,7 +97,7 @@ const COPY = {
 } as const;
 
 const ICONS: Record<OfficialPluginId, SvgIconName> = {
-  literature: "library", latex: "document", figures: "image", mail: "inbox", team: "users",
+  literature: "library", latex: "document", figures: "image", mail: "inbox", team: "users", cluster: "cpu",
 };
 
 type ProjectChoice = "follow" | "on" | "off";

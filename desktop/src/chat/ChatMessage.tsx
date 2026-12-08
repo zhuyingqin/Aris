@@ -14,6 +14,7 @@ import ChatImagePreview, { isDirectImageSource } from "./ChatImagePreview";
 import ChatImageReference from "./ChatImageReference";
 import ScheduleApprovalCall, { hasScheduleApproval } from "./ScheduleApprovalCard";
 import JobApprovalCall, { hasJobApproval } from "./JobApprovalCard";
+import ClusterApprovalCall, { hasClusterApproval } from "./ClusterApprovalCard";
 import { imagePreviewKey, normalizeImagePreviewSource, type ImagePreviewScope, type ToolImagePreviews } from "./imagePreviewIdentity";
 import MarkdownContent, { markdownImageSources, ThinkBlock, type MarkdownEvidenceSource } from "./MarkdownContent";
 import IndependentReviewBadge from "./IndependentReviewBadge";
@@ -1448,6 +1449,9 @@ function renderSingleBlock(
   if (hasScheduleApproval(block)) {
     return <ScheduleApprovalCall key={block.id ?? index} block={block} active={Boolean(turn.streaming)} />;
   }
+  if (hasClusterApproval(block)) {
+    return <ClusterApprovalCall key={block.id ?? index} block={block} active={Boolean(turn.streaming)} />;
+  }
   if (hasJobApproval(block)) {
     return <JobApprovalCall key={block.id ?? index} block={block} active={Boolean(turn.streaming)} />;
   }
@@ -1556,7 +1560,7 @@ function renderBlocks(
       return blocks.slice(start, end).every((item) => item.kind !== "text" || !item.text.trim());
     }
     if (block.kind !== "tool") return false;
-    if (hasPluginApproval(block) || hasScheduleApproval(block) || hasJobApproval(block)) return false;
+    if (hasPluginApproval(block) || hasScheduleApproval(block) || hasJobApproval(block) || hasClusterApproval(block)) return false;
     if (block.name === "AskUserQuestion" || isAgentSpawn(block)) return false;
     // A call still running (e.g. one of several parallel calls) is live progress.
     if (turn.streaming && block.output === undefined) return false;
@@ -1674,6 +1678,7 @@ function renderBlocks(
       && !hasPluginApproval(block)
       && !hasScheduleApproval(block)
       && !hasJobApproval(block)
+      && !hasClusterApproval(block)
       && block.name !== "TodoWrite"
       && block.name !== "AskUserQuestion"
       && block.name !== "ProjectEvidenceSearch"
@@ -1682,7 +1687,7 @@ function renderBlocks(
       let j = i + 1;
       while (j < to) {
         const next = blocks[j];
-        if (next.kind !== "tool" || next.name !== block.name || hasPluginApproval(next) || hasScheduleApproval(next) || hasJobApproval(next)) break;
+        if (next.kind !== "tool" || next.name !== block.name || hasPluginApproval(next) || hasScheduleApproval(next) || hasJobApproval(next) || hasClusterApproval(next)) break;
         j += 1;
       }
       if (j - i > 1) {

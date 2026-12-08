@@ -79,28 +79,80 @@ describe("TeamPage", () => {
     expect(onOpenSession).toHaveBeenCalledWith(expect.objectContaining({ role: "engineer", session: "team-engineer-1" }));
   });
 
-  it("offers the preset on an empty team with different models per role", async () => {
+  it("offers the SuperARIS starting pair as the preset on an empty team, on different models", async () => {
     const user = userEvent.setup();
     mocks.teamSnapshot.mockResolvedValue(snapshot([]));
     render(<TeamPage language="en" onOpenSession={vi.fn()} />);
     await user.click(await screen.findByRole("button", { name: /recommended preset/ }));
-    expect(mocks.teamRoleSet).toHaveBeenCalledWith("engineer", expect.objectContaining({ model: "gpt-5.5-codex" }));
-    expect(mocks.teamRoleSet).toHaveBeenCalledWith("writer", expect.objectContaining({ model: "gemini-3-pro" }));
+    expect(mocks.teamRoleSet.mock.calls.map(([role]) => role)).toEqual(["engineer", "writer"]);
+    expect(mocks.teamRoleSet).toHaveBeenCalledWith("engineer", { model: "gpt-5.5-codex", scope: "code/, experiments/, outputs/" });
+    expect(mocks.teamRoleSet).toHaveBeenCalledWith("writer", { model: "gemini-3-pro", scope: "notes/, paper/" });
   });
 
-  it("refuses role names that are not short lowercase names, and main", async () => {
+  it("splits the templates into core members and on-demand specialists, with no reviewer", async () => {
+    mocks.teamSnapshot.mockResolvedValue(snapshot([]));
+    render(<TeamPage language="cn" onOpenSession={vi.fn()} />);
+    const core = await screen.findByText("核心成员");
+    const specialists = screen.getByText(/专员 · 工作确实需要时再加/);
+    const coreRow = core.nextElementSibling as HTMLElement;
+    const specialistRow = specialists.nextElementSibling as HTMLElement;
+    expect([...coreRow.querySelectorAll("strong")].map((node) => node.textContent)).toEqual(["+ 实验工程", "+ 研究与写作"]);
+    for (const label of ["文献调研", "选题构思", "理论推导", "结果分析", "科研绘图", "投稿与汇报", "自定义角色"]) {
+      expect(specialistRow.textContent).toContain(label);
+    }
+    expect(screen.getByText(/评审不是团队角色/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /reviewer/i })).toBeNull();
+  });
+
+  it("never offers an image-generation model for a role, in the list or the preset", async () => {
     const user = userEvent.setup();
+    mocks.chatModelOptions.mockResolvedValue({
+      provider: "gateway",
+      current: "claude-opus-5-5",
+      options: [{ value: "gpt-image-2", label: "gpt-image-2", description: null }, ...OPTIONS],
+    });
     mocks.teamSnapshot.mockResolvedValue(snapshot([]));
     render(<TeamPage language="en" onOpenSession={vi.fn()} />);
-    const input = await screen.findByLabelText("New role name");
-    const add = screen.getByRole("button", { name: "Add role" });
+    await user.click(await screen.findByRole("button", { name: /recommended preset/ }));
+    expect(mocks.teamRoleSet).toHaveBeenCalledWith("engineer", expect.objectContaining({ model: "gpt-5.5-codex" }));
+    expect(screen.queryByRole("option", { name: "gpt-image-2" })).toBeNull();
+  });
+
+  it("adds a common role in one click with its writing area and an unused model", async () => {
+    const user = userEvent.setup();
+    mocks.teamSnapshot.mockResolvedValue(snapshot([{ role: "engineer", model: "gpt-5.5-codex", scope: "code/" }]));
+    render(<TeamPage language="en" onOpenSession={vi.fn()} />);
+    await waitFor(() => expect(screen.getAllByRole("option").length).toBe(3));
+    // Roles already on the team are not offered again.
+    expect(screen.queryByRole("button", { name: /^\+ Engineer/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^\+ Literature/ }));
+    expect(mocks.teamRoleSet).toHaveBeenCalledWith("literature", { model: "gemini-3-pro", scope: "notes/literature/" });
+  });
+
+  it("explains why a custom role name cannot be used, and normalizes the one it saves", async () => {
+    const user = userEvent.setup();
+    mocks.teamSnapshot.mockResolvedValue(snapshot([{ role: "engineer", model: "gpt-5.5-codex", scope: "code/" }]));
+    render(<TeamPage language="en" onOpenSession={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: /^\+ Custom role/ }));
+    const input = screen.getByLabelText("New role name");
+    const add = screen.getByRole("button", { name: "Add" });
+
     await user.type(input, "main");
+    expect(screen.getByRole("alert").textContent).toMatch(/this conversation/);
     expect((add as HTMLButtonElement).disabled).toBe(true);
     await user.clear(input);
-    await user.type(input, "figure");
-    await waitFor(() => expect((add as HTMLButtonElement).disabled).toBe(false));
+    await user.type(input, "engineer");
+    expect(screen.getByRole("alert").textContent).toMatch(/already exists/);
+    await user.clear(input);
+    await user.type(input, "统计");
+    expect(screen.getByRole("alert").textContent).toMatch(/lowercase letter/);
+
+    await user.clear(input);
+    await user.type(input, "Figure 2");
+    expect(screen.getByText("Will be saved as figure-2")).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText("New role's model"), "gemini-3-pro");
     await user.click(add);
-    expect(mocks.teamRoleSet).toHaveBeenCalledWith("figure", { model: "claude-opus-5-5", scope: null });
+    expect(mocks.teamRoleSet).toHaveBeenCalledWith("figure-2", { model: "gemini-3-pro", scope: null });
   });
 
   it("presetModel skips taken models and falls back", () => {

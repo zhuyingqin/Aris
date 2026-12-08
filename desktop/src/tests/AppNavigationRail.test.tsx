@@ -128,6 +128,21 @@ describe("AppNavigationRail", () => {
     expect(document.querySelector(".app-rail-divider")).toBeNull();
   });
 
+  it("shows eight plugin pages in the rail by default and keeps More for the rest even with no optional modules", async () => {
+    const user = userEvent.setup();
+    const pluginItems = Array.from({ length: 9 }, (_, index) => ({ id: `plugin:P${index + 1}`, label: `P${index + 1}`, icon: <span /> }));
+    const view = render(rail({ moreItems: [], pluginItems }));
+    for (let index = 1; index <= 8; index += 1) expect(screen.getByRole("button", { name: `P${index}` })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "P9" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "更多功能" }));
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["P9"]);
+    expect(menu.querySelector(".app-rail-menu-divider")).toBeNull();
+    // Exactly eight: nothing overflows, so with no optional modules there is no More.
+    view.rerender(rail({ moreItems: [], pluginItems: pluginItems.slice(0, 8) }));
+    expect(screen.queryByRole("button", { name: "更多功能" })).toBeNull();
+  });
+
   it("pins footer utility items like Settings in the rail footer", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();

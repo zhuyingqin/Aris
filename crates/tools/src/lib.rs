@@ -104,6 +104,7 @@ pub mod research_account;
 pub mod runs;
 pub mod sweep;
 pub mod web;
+pub mod zotero;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolSpec {

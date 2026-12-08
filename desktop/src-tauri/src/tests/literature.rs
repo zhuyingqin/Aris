@@ -415,3 +415,41 @@ fn a_failing_document_is_recorded_without_aborting_the_library_run() {
     );
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn project_bound_calls_resolve_the_project_they_were_made_in() {
+    use crate::projects::{DesktopProject, ProjectState};
+    let project = |id: &str, path: &str| DesktopProject {
+        id: id.to_string(),
+        name: id.to_string(),
+        path: path.to_string(),
+        added_at: 1,
+        last_opened_at: 1,
+    };
+    let state = ProjectState::for_test(
+        vec![project("project-a", "C:/Alpha"), project("project-b", "C:/Beta")],
+        "project-b",
+    );
+
+    // A save or download started in project A still lands in A after the user
+    // switched to B.
+    assert_eq!(
+        super::project_base_for(&state, Some("project-a")).expect("bound project"),
+        std::path::PathBuf::from("C:/Alpha"),
+    );
+    // Callers that pass no id keep the old "current project" behaviour.
+    assert_eq!(
+        super::project_base_for(&state, None).expect("current project"),
+        std::path::PathBuf::from("C:/Beta"),
+    );
+    assert_eq!(
+        super::project_base_for(&state, Some("  ")).expect("blank id means current"),
+        std::path::PathBuf::from("C:/Beta"),
+    );
+    // A project that was removed meanwhile is an error, never a fallback to
+    // whichever project happens to be current.
+    assert_eq!(
+        super::project_base_for(&state, Some("project-gone")),
+        Err("project not found".to_string()),
+    );
+}

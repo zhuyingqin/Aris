@@ -284,6 +284,9 @@ export interface LiteratureNote {
   evidenceId?: string;
   source?: "manual" | "annotation" | "imported";
   sourcePayload?: unknown;
+  /** `html` for notes imported from Zotero, kept verbatim; never rendered as
+   * markup, only shown as text (see `noteText`). */
+  format?: "text" | "html";
 }
 
 export interface AnswerChainSupport {

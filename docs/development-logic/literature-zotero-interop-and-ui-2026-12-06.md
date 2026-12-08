@@ -74,7 +74,7 @@
    - 分类操作有行内“⋯”菜单和右键弹层两套代码（`Literature.tsx:3841`、`:4593`）。
    - 标签输入和分类勾选在 InfoTab 和 WorkspaceFiles 里各有一份。
 3. **右键菜单缺常用项。** 现在是：打开 PDF、显示详情、问 Agent、复制引文、标记已读/未读、收藏、加入候选、排除、移入回收站。缺少：加入分类、查找全文、新建子笔记、导出所选、从 PDF 重新获取元数据、合并。
-4. **图标按钮没有无障碍名称。** 侧栏折叠箭头、分类区和标签区的折叠按钮、列表行首的阅读状态图标都没有 `aria-label`（预览中 read_page 显示为无名 button）。
+4. ~~图标按钮没有无障碍名称。~~ **U0 复核为误报**：预览中 read_page 显示的“无名按钮”，其实都带有可见文字（导航项、筛选条、分区标题），只是那个工具没有算出名称。在 DOM 里逐个检查后，文献页里既没有可见文字、又没有 `aria-label` 的按钮只有窄宽度下隐藏的“添加日期”列头，而它带有 `title`。
 5. **代码体量。**
    - `Literature.tsx` 有 6984 行，主组件约 3080 行，含 53 个 useState、21 个 useEffect。
    - `PaperTable`、`InfoTab`、`LiteratureRagPanel` 也内联在同一文件里。
@@ -266,19 +266,21 @@ literature/
 
 **7. 地基先修**：§2.3 第 6 条的四个遗留问题放在 U 线的第一步。
 
-## 5. 数据模型变更（schema v8 → v9）
+## 5. 数据模型变更（schema 版本号不动，仍为 8）
 
-- 新增 `library_external_links`（§4.1）。
-- `library_notes` 增加 `format TEXT NOT NULL DEFAULT 'text'`（取值 `text` 或 `html`）和 `parent_note_id`（预留）。
+- 新增 `library_external_links`（§4.1）。**Z1 已落地**：主键 `(provider, library_ref, remote_key)`，`local_id` 另建索引；条目、附件、笔记、批注、分类各占一行；重复导入时更新同一行。
+- `library_notes` 增加 `format TEXT NOT NULL DEFAULT 'text'`（取值 `text` 或 `html`）。**Z1 已落地**。`parent_note_id` 推迟到需要时再加。
+- 这两项都只做加法，所以**没有升 schema 版本号**：旧版客户端照常打开新库，只是看不到新列和新表。
 - 新增 `library_undo_log(id, batch_id, op, payload, created_at)`，用于统一撤销栈，保留最近 200 个批次。
 - CSL 样式不进项目库，放在用户目录（§4.2）。
 - 迁移继续用 `ensure_column` 和新建表的写法，**只加不删**，旧客户端打开新库不会崩。`papers/library.json` 投影仍然保留（kernel-migration M7 未完成前不动）。
 
 ## 6. 安全、隐私与权限
 
-- 本地 API 只连 `127.0.0.1:23119`，`Host` 头写 `localhost`。不探测、不扫描其他端口。
+- 本地 API 只连 `127.0.0.1:23119`，不探测、不扫描其他端口，绕过系统代理（`no_proxy`）。Zotero 会拒绝以 `Mozilla/` 开头的 User-Agent，所以我们用自己的 UA。
+- sqlite 兜底只读**副本**：连同 `-wal`/`-journal` 一起复制到临时目录，用完即删。Zotero 的原文件只读不写；单测断言了导入前后原文件字节不变。
 - 写入密钥和 Web API key 只存系统钥匙串：不进环境变量，不进 `config.json`，不进日志，与“托管 key 防转用”的做法一致。
-- 导入的 Zotero 笔记 HTML 按白名单清洗：去掉 script、事件属性、外链 iframe，图片只保留 `data:` 和本地附件引用。
+- 导入的 Zotero 笔记 HTML **原样存储**（为了日后原样写回 Zotero），**显示时才处理**。Z1 阶段一律按纯文本显示：`noteText` 用 DOMParser 建一个惰性文档取文字，先删 script/style/template，从不当作标记渲染。等 F-P0 做富文本笔记编辑器时，再加白名单清洗：去掉 script、事件属性、外链 iframe，图片只保留 `data:` 和本地附件引用。
 - 导入的 Zotero 内容视为**不可信数据**：注入给模型时和网页内容同级，不能作为指令。
 - **外部元数据查询仍受会员门禁** `external_literature_denial`（`desktop/src-tauri/src/membership.rs:103`）。从本机 Zotero 读写**不算外部检索，不受门禁限制**。
 - Agent 侧：新增只读工具 `ZoteroLibraryRead`（可选，可在官方插件里开关），**没有写 Zotero 的工具**；推送只能由用户在审核卡片上确认。

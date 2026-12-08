@@ -7,6 +7,7 @@ mod clipboard;
 mod codebridge;
 mod codeserver;
 mod commands;
+mod cluster;
 mod compute;
 mod computer_control;
 mod computer_tools;
@@ -813,6 +814,8 @@ pub fn run() {
                 app.state::<projects::ProjectState>().inner(),
             )
             .map_err(std::io::Error::other)?;
+            // Batches a previous session left running continue in the background.
+            cluster::resume(app.handle(), &browser_project);
             remote::init(
                 app.handle().clone(),
                 app.state::<remote::RemoteAgentState>().inner(),
@@ -1047,6 +1050,9 @@ pub fn run() {
             official_plugins::official_plugins_set,
             team::team_snapshot,
             team::team_role_set,
+            cluster::cluster_snapshot,
+            cluster::cluster_batch_cancel,
+            cluster::cluster_approval_respond,
             plugins::plugins_list,
             plugins::plugins_preview,
             plugins::plugins_install,
@@ -1121,6 +1127,9 @@ pub fn run() {
             literature::literature_merge_duplicates,
             literature::literature_apply_delta,
             literature::literature_import_bibliography,
+            literature::literature_zotero_probe,
+            literature::literature_zotero_import,
+            literature::literature_zotero_cancel,
             literature::literature_export_bibliography,
             literature::literature_write_bibliography_export,
             literature::literature_import_pdf_as_record,

@@ -168,7 +168,7 @@ pub use literature::{
     canonical_record_id, literature_root_for, normalized_record_title, open_literature_store_at,
     render_attachment_stem, search_run_id_for_saved_search, CanonicalRecord, CanonicalRecordUpsert,
     CitationLocator, DecisionActor, EvidenceCard, EvidenceStrength, LegacyImportReport,
-    LibraryAnnotation, LibraryAttachment, LibraryCollection, LibraryCreator, LibraryFullTextStatus,
+    LibraryAnnotation, LibraryAttachment, LibraryCollection, LibraryCreator, LibraryExternalLink, LibraryFullTextStatus,
     LibraryItem, LibraryItemRelation, LibraryItemRelations, LibraryItemSnapshot,
     LibraryModelSnapshot, LibraryNote, LibraryPreferences, LibraryRelationSnapshot,
     LibrarySavedSearch, LibrarySearchCondition, LibrarySpecialCollection, LibraryTag,
@@ -214,7 +214,8 @@ pub use permissions::{
 };
 pub use process::{hidden_command, hidden_tokio_command, hide_window};
 pub use process_registry::{
-    background_service_key, configure_managed_tokio_command, managed_processes_snapshot,
+    background_service_key, configure_managed_tokio_command, configure_owned_command,
+    managed_processes_snapshot, register_owned_process,
     register_managed_process, register_owned_tokio_process, reusable_background_service,
     run_managed_command, run_managed_command_with_cancel,
     run_managed_command_with_cancel_and_progress, spawn_managed_background,

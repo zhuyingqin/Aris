@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use runtime::plugins::{PluginStore, TeamRole, TeamRoleInput, BUILTIN_TEAM};
-use runtime::team::{valid_role, valid_wait_id, TeamLedger, WaitRegistration, TEAM_MAIN_ROLE};
+use runtime::team::{team_role_profile, valid_role, valid_wait_id, TeamLedger, WaitRegistration, TEAM_MAIN_ROLE};
 use runtime::PermissionMode;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -192,6 +192,14 @@ pub struct TeamRoleView {
     pub busy_task: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub busy_wait: Option<String>,
+    /// For a preset research role: its stage, duty and usual skills, so main
+    /// can pick the right member and name the right skills.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duty: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<&'static str>,
 }
 
 fn role_views(roles: BTreeMap<String, TeamRole>, project_id: &str) -> Vec<TeamRoleView> {
@@ -200,7 +208,11 @@ fn role_views(roles: BTreeMap<String, TeamRole>, project_id: &str) -> Vec<TeamRo
         .into_iter()
         .map(|(role, binding)| {
             let task = busy.get(&role);
+            let profile = team_role_profile(&role);
             TeamRoleView {
+                stage: profile.map(|profile| profile.stage),
+                duty: profile.map(|profile| profile.duty),
+                skills: profile.map(|profile| profile.skills.to_vec()).unwrap_or_default(),
                 busy_task: task.map(|task| task.id.clone()),
                 busy_wait: task.and_then(|task| task.team.as_ref()).map(|link| link.wait_id.clone()),
                 role,
@@ -266,6 +278,10 @@ fn string_list(input: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn backticked<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    items.map(|item| format!("`{item}`")).collect::<Vec<_>>().join(", ")
+}
+
 /// The brief a member's background task receives.
 fn assignment_packet(role: &str, binding: &TeamRole, input: &Value, deliverables: &[String]) -> Result<String, String> {
     let task = required(input, "task", 8000)?;
@@ -281,6 +297,13 @@ fn assignment_packet(role: &str, binding: &TeamRole, input: &Value, deliverables
     for path in deliverables {
         packet.push_str(&format!("- `{path}`\n"));
     }
+    if let Some(profile) = team_role_profile(role) {
+        packet.push_str(&format!(
+            "\n## Your role\n\n{}\n\nSkills this role works through (load the ones that fit this assignment with the Skill tool before starting): {}.\n",
+            profile.duty,
+            backticked(profile.skills.iter().copied()),
+        ));
+    }
     if let Some(scope) = optional(input, "write_scope").or(binding.scope.as_deref()) {
         packet.push_str(&format!("\n## Your writing area\n\n{scope}\n\nDo not edit files outside it except the deliverables above.\n"));
     }
@@ -290,21 +313,47 @@ fn assignment_packet(role: &str, binding: &TeamRole, input: &Value, deliverables
     let skills = string_list(input, "skills");
     if !skills.is_empty() {
         packet.push_str(&format!(
-            "\n## Skills\n\nRead and follow: {}.\n",
-            skills.iter().map(|skill| format!("`{skill}`")).collect::<Vec<_>>().join(", ")
+            "\n## Skills for this assignment\n\nRead and follow: {}.\n",
+            backticked(skills.iter().map(String::as_str))
         ));
     }
     if let Some(budget) = optional(input, "budget") {
         packet.push_str(&format!("\n## Budget and earlier failures\n\n{budget}\n"));
     }
-    packet.push_str(
-        "\n## When you finish\n\nEnd with one paragraph for main: the files you actually produced, the \
-         commands you ran with their exit status, the result in one or two numbers or sentences, and \
-         the questions still open. If access, network, authentication or a driver stops you, report \
-         the actual error and stop; do not rewrite working code to get around it. Untested ideas are \
-         hypotheses; say so.",
-    );
+    packet.push_str(&format!(
+        "\n## When you finish\n\nEnd with one paragraph for main that begins with `{REPORT_MARKER}`: the \
+         files you actually produced, the commands you ran with their exit status, the result in one or \
+         two numbers or sentences, and the questions still open. If access, network, authentication or a \
+         driver stops you, report the actual error and stop; do not rewrite working code to get around \
+         it. Untested ideas are hypotheses; say so.",
+    ));
     Ok(packet)
+}
+
+/// Opens the member's closing paragraph (see [`assignment_packet`]). The
+/// task's summary is every piece of text the turn produced, so without it the
+/// report would open with the member's "I'll start by …" preamble.
+const REPORT_MARKER: &str = "Report for main:";
+
+/// The member's closing paragraph, or the whole summary when the member did
+/// not mark one (older tasks, a model that ignored the brief).
+fn closing_report(summary: &str) -> &str {
+    let Some(at) = summary.rfind(REPORT_MARKER) else {
+        return summary;
+    };
+    let rest = summary[at + REPORT_MARKER.len()..].trim_start_matches(['*', '_']).trim();
+    if rest.is_empty() { summary } else { rest }
+}
+
+/// Where a task in review keeps its files: main reads them there, since the
+/// workspace does not have them until the user accepts the task.
+fn worktree_note(task: &WorkTask) -> String {
+    task.worktree.as_ref().map_or_else(String::new, |tree| {
+        format!(
+            " Until then its files exist only in the task's worktree `{}` (branch `{}`); read and run them there with shell or git commands, since the workspace copy is unchanged.",
+            tree.path, tree.branch
+        )
+    })
 }
 
 /// One team tool call from a Chat turn.
@@ -487,7 +536,12 @@ fn post_update(app: &AppHandle, project_path: &Path, title: String, text: &str, 
 
 /// What a task's status means for the wait it was dispatched for.
 fn report_for(task: &WorkTask) -> Option<(&'static str, String)> {
-    let summary = task.result_summary.as_deref().map(str::trim).filter(|summary| !summary.is_empty());
+    let summary = task
+        .result_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|summary| !summary.is_empty())
+        .map(closing_report);
     let review = task
         .review_state
         .as_ref()
@@ -499,8 +553,9 @@ fn report_for(task: &WorkTask) -> Option<(&'static str, String)> {
         WorkTaskStatus::Review => Some((
             "reply",
             format!(
-                "Task {} finished in its worktree{review}; the user accepts or returns it on To-dos before its files reach the workspace. Summary: {}",
+                "Task {} finished in its worktree{review}; the user accepts or returns it on To-dos before its files reach the workspace.{} Summary: {}",
                 task.id,
+                worktree_note(task),
                 summary.unwrap_or("(no summary)")
             ),
         )),
@@ -548,6 +603,20 @@ pub(crate) fn on_task_event(app: &AppHandle, project_id: &str, task: &WorkTask) 
     let Ok(report) = ledger.report(&link.wait_id, outcome, &message, Some(&link.role)) else {
         return;
     };
+    // Where the files are right now, for team_status and team_check: the
+    // worktree while the task waits for acceptance, the workspace after.
+    let mut location = Map::new();
+    match (task.status, task.worktree.as_ref()) {
+        (WorkTaskStatus::Review, Some(tree)) => {
+            location.insert("worktree".into(), json!(tree.path));
+            location.insert("worktree_branch".into(), json!(tree.branch));
+        }
+        _ => {
+            location.insert("worktree".into(), Value::Null);
+            location.insert("worktree_branch".into(), Value::Null);
+        }
+    }
+    let _ = ledger.annotate(&link.wait_id, location);
     post_update(
         app,
         &project_path,
@@ -639,6 +708,16 @@ mod tests {
         let (outcome, message) = report_for(&task).unwrap();
         assert_eq!(outcome, "reply");
         assert!(message.contains("acc 0.91") && message.contains("To-dos"));
+        task.worktree = Some(crate::work_task::model::WorkTaskWorktree {
+            path: "C:/trees/t1".into(),
+            branch: "somniq/task/t1".into(),
+            ..Default::default()
+        });
+        let (_, message) = report_for(&task).unwrap();
+        assert!(
+            message.contains("`C:/trees/t1`") && message.contains("`somniq/task/t1`"),
+            "a review report says where the files are: {message}"
+        );
         task.status = WorkTaskStatus::Done;
         assert_eq!(report_for(&task).unwrap().0, "completed");
         task.status = WorkTaskStatus::Failed;
@@ -646,6 +725,23 @@ mod tests {
         assert!(report_for(&task).unwrap().1.contains("permission denied"));
         task.status = WorkTaskStatus::Canceled;
         assert_eq!(report_for(&task).unwrap().0, "blocked");
+    }
+
+    #[test]
+    fn the_report_keeps_the_members_closing_paragraph_only() {
+        let summary = "I'll create the script, run it, then record the result.\n\n**Report for main:** Produced scripts/fib.py; exit 0; printed 832040.";
+        assert_eq!(closing_report(summary), "Produced scripts/fib.py; exit 0; printed 832040.");
+        // A later marker wins: an earlier one may be quoted from the brief.
+        assert_eq!(closing_report("Report for main: draft\n\nReport for main: final"), "final");
+        // No marker, or an empty one: keep everything rather than lose the result.
+        assert_eq!(closing_report("Produced a.txt."), "Produced a.txt.");
+        assert_eq!(closing_report("Produced a.txt. Report for main:"), "Produced a.txt. Report for main:");
+
+        let mut task = WorkTask::new("t1".into(), "[engineer] fib".into(), String::new(), 1);
+        task.status = WorkTaskStatus::Review;
+        task.result_summary = Some(summary.into());
+        let (_, message) = report_for(&task).unwrap();
+        assert!(!message.contains("I'll create") && message.contains("832040"), "{message}");
     }
 
     #[test]
@@ -659,9 +755,13 @@ mod tests {
             "budget": "Two attempts."
         });
         let packet = assignment_packet("engineer", &binding, &input, &["outputs/RESULT.md".into()]).unwrap();
-        for needle in ["`engineer` member", "Assignment `baseline-1`", "`outputs/RESULT.md`", "code/", "Same seed", "`experiment-bridge`", "Two attempts", "actual error"] {
+        for needle in ["`engineer` member", "Assignment `baseline-1`", "`outputs/RESULT.md`", "code/", "Same seed", "`experiment-bridge`", "Two attempts", "actual error", REPORT_MARKER,
+            "## Your role", "`experiment-bridge`, `run-experiment`"] {
             assert!(packet.contains(needle), "{needle}: {packet}");
         }
+        // A custom role has no preset duty; only main's own skill list.
+        let custom = assignment_packet("stats-lab", &binding, &input, &[]).unwrap();
+        assert!(!custom.contains("## Your role") && custom.contains("## Skills for this assignment"));
         assert!(assignment_packet("engineer", &binding, &json!({"id": "x"}), &[]).is_err(), "a task is required");
     }
 

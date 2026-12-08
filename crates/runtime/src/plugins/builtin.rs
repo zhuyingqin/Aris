@@ -26,6 +26,9 @@ pub const BUILTIN_LATEX: &str = "latex";
 /// The research team: role-bound models, delegation to resident member
 /// sessions and host-side receipts (`docs/development-logic/research-team.md`).
 pub const BUILTIN_TEAM: &str = "team";
+/// Multi-machine compute: one verification task split into shards over this
+/// computer and paired computers (`docs/development-logic/distributed-compute.md`).
+pub const BUILTIN_CLUSTER: &str = "cluster";
 
 /// Whose choice a switch is by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +156,15 @@ pub const TEAM_TOOLS: &[BuiltinTool] = &[
     tool("team_remember"),
 ];
 
+/// Multi-machine batches. The desktop executes them; which computers exist is
+/// the user's pairing, never a tool input.
+pub const CLUSTER_TOOLS: &[BuiltinTool] = &[
+    tool("cluster_status"),
+    tool("cluster_run"),
+    tool("cluster_wait"),
+    tool("cluster_cancel"),
+];
+
 /// The official plugin that contributes `tool_name`, and its declaration.
 #[must_use]
 pub fn builtin_tool(tool_name: &str) -> Option<(&'static BuiltinManifest, &'static BuiltinTool)> {
@@ -208,6 +220,15 @@ pub const BUILTIN_PLUGINS: &[BuiltinManifest] = &[
         default_enabled: false,
         tools: TEAM_TOOLS,
     },
+    BuiltinManifest {
+        id: BUILTIN_CLUSTER,
+        scope: BuiltinScope::Project,
+        toggleable: true,
+        // A batch runs the project's code on other computers; off until the
+        // user turns it on, and with it off nothing about a turn changes.
+        default_enabled: false,
+        tools: CLUSTER_TOOLS,
+    },
 ];
 
 #[must_use]
@@ -226,6 +247,7 @@ pub fn bundled_skill_plugin(name: &str) -> Option<&'static str> {
         }
         "latex-diagrams" | "paper-compile" => Some(BUILTIN_LATEX),
         "research-team" => Some(BUILTIN_TEAM),
+        "distributed-verification" => Some(BUILTIN_CLUSTER),
         _ => None,
     }
 }
@@ -542,8 +564,13 @@ mod tests {
         let (_dir, store) = store();
         assert_eq!(
             store.builtin_disabled_now(),
-            vec![BUILTIN_MAIL.to_string(), BUILTIN_TEAM.to_string()]
+            vec![
+                BUILTIN_MAIL.to_string(),
+                BUILTIN_TEAM.to_string(),
+                BUILTIN_CLUSTER.to_string()
+            ]
         );
+        assert!(!store.builtin_enabled(BUILTIN_CLUSTER));
         assert!(!store.builtin_enabled(BUILTIN_TEAM));
         assert!(store.builtin_enabled(BUILTIN_LITERATURE));
         assert!(!store.builtin_enabled(BUILTIN_MAIL));
@@ -665,7 +692,11 @@ mod tests {
         fs::create_dir_all(dir.path().join("user")).unwrap();
         fs::write(dir.path().join("user").join("builtin.json"), b"{not json").unwrap();
         assert_eq!(store.builtin_disabled_now(), 
-            vec![BUILTIN_MAIL.to_string(), BUILTIN_TEAM.to_string()]
+            vec![
+                BUILTIN_MAIL.to_string(),
+                BUILTIN_TEAM.to_string(),
+                BUILTIN_CLUSTER.to_string()
+            ]
         );
         assert!(store.builtin_enabled(BUILTIN_LITERATURE));
         assert!(store
@@ -710,6 +741,9 @@ mod tests {
         store.seed_builtin_global(BUILTIN_MAIL, true).unwrap();
         store
             .set_builtin(BUILTIN_TEAM, BuiltinTarget::Global, Some(true))
+            .unwrap();
+        store
+            .set_builtin(BUILTIN_CLUSTER, BuiltinTarget::Global, Some(true))
             .unwrap();
         let set = store.freeze().unwrap();
         // SHA-256 of nothing: the fingerprint an empty set always had.

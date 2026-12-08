@@ -5,7 +5,7 @@
 import { invoke } from "../api/transport";
 import type { Language, Tab } from "../store";
 
-export type OfficialPluginId = "literature" | "latex" | "figures" | "mail" | "team";
+export type OfficialPluginId = "literature" | "latex" | "figures" | "mail" | "team" | "cluster";
 
 export interface OfficialPluginState {
   id: OfficialPluginId;
@@ -34,9 +34,9 @@ export const switchTarget = (state: OfficialPluginState): "global" | "project" =
 
 /** Display names, shared by the official section and user packages that require one. */
 export const OFFICIAL_PLUGIN_NAMES: Record<Language, Record<OfficialPluginId, string>> = {
-  cn: { literature: "文献库", latex: "LaTeX", figures: "Figures", mail: "邮箱", team: "研究团队" },
-  en: { literature: "Literature", latex: "LaTeX", figures: "Figures", mail: "Mail", team: "Research team" },
-  es: { literature: "Bibliografía", latex: "LaTeX", figures: "Figures", mail: "Correo", team: "Equipo de investigación" },
+  cn: { literature: "文献库", latex: "LaTeX", figures: "Figures", mail: "邮箱", team: "研究团队", cluster: "多机算力" },
+  en: { literature: "Literature", latex: "LaTeX", figures: "Figures", mail: "Mail", team: "Research team", cluster: "Multi-machine" },
+  es: { literature: "Bibliografía", latex: "LaTeX", figures: "Figures", mail: "Correo", team: "Equipo de investigación", cluster: "Multimáquina" },
 };
 
 export const officialPluginName = (id: string, language: Language): string =>
@@ -63,7 +63,7 @@ export const latexWorkspaceOn = (states: OfficialPluginState[] | null): boolean 
 
 /** The page each official plugin contributes to the navigation. */
 export const OFFICIAL_PLUGIN_TABS: Record<OfficialPluginId, Tab> = {
-  literature: "literature", latex: "typeset", figures: "figures", mail: "mail", team: "team",
+  literature: "literature", latex: "typeset", figures: "figures", mail: "mail", team: "team", cluster: "cluster",
 };
 
 export const officialTabPlugin = (tab: Tab): OfficialPluginId | null =>

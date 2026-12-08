@@ -497,6 +497,7 @@ export const computeNodeConfigSet = (
   acceptImageHelp?: boolean,
   imageHelpDailyLimit?: number,
   preferImageHelp?: boolean,
+  acceptBatchJobs?: boolean,
 ) => invoke<ComputeNodeConfig>("compute_node_config_set", {
   acceptRemoteJobs,
   acceptRemoteAgentChats,
@@ -504,6 +505,7 @@ export const computeNodeConfigSet = (
   acceptImageHelp,
   imageHelpDailyLimit,
   preferImageHelp,
+  acceptBatchJobs,
 });
 export const imageAssistPublish = (
   displayName?: string,
@@ -1195,27 +1197,32 @@ export const reviewWorkflowDelete = (id: string) =>
 // ── Literature library ────────────────────────────────────────────────────────
 
 export const literatureLoad = <T>() => invoke<T>("literature_load");
-export const literatureLibraryModel = <T>() =>
-  invoke<T>("literature_library_model");
-export const literatureUpdateCollections = <T>(collections: unknown) =>
-  invoke<T>("literature_update_collections", { collections });
-export const literaturePreferences = <T>() => invoke<T>("literature_preferences");
-export const literatureSetPreferences = <T>(preferences: unknown) =>
-  invoke<T>("literature_set_preferences", { preferences });
-export const literatureRenameAttachments = <T>(recordIds: string[], dryRun: boolean) =>
-  invoke<T>("literature_rename_attachments", { recordIds, dryRun });
+export const literatureLibraryModel = <T>(projectId?: string | null) =>
+  invoke<T>("literature_library_model", { projectId: projectId ?? null });
+export const literatureUpdateCollections = <T>(collections: unknown, projectId?: string | null) =>
+  invoke<T>("literature_update_collections", { collections, projectId: projectId ?? null });
+export const literaturePreferences = <T>(projectId?: string | null) =>
+  invoke<T>("literature_preferences", { projectId: projectId ?? null });
+export const literatureSetPreferences = <T>(preferences: unknown, projectId?: string | null) =>
+  invoke<T>("literature_set_preferences", { preferences, projectId: projectId ?? null });
+export const literatureRenameAttachments = <T>(
+  recordIds: string[],
+  dryRun: boolean,
+  projectId?: string | null,
+) => invoke<T>("literature_rename_attachments", { recordIds, dryRun, projectId: projectId ?? null });
 export const literatureUpdateRelations = <T>(
   recordId: string,
   relations: unknown,
-) => invoke<T>("literature_update_relations", { recordId, relations });
-export const literatureUpdateItem = <T>(itemId: string, patch: unknown) =>
-  invoke<T>("literature_update_item", { itemId, patch });
-export const literatureCreateItem = <T>(item: unknown) =>
-  invoke<T>("literature_create_item", { item });
-export const literatureRestoreItems = <T>(itemIds: string[]) =>
-  invoke<T>("literature_restore_items", { itemIds });
-export const literaturePermanentlyDeleteItems = <T>(itemIds: string[]) =>
-  invoke<T>("literature_permanently_delete_items", { itemIds });
+  projectId?: string | null,
+) => invoke<T>("literature_update_relations", { recordId, relations, projectId: projectId ?? null });
+export const literatureUpdateItem = <T>(itemId: string, patch: unknown, projectId?: string | null) =>
+  invoke<T>("literature_update_item", { itemId, patch, projectId: projectId ?? null });
+export const literatureCreateItem = <T>(item: unknown, projectId?: string | null) =>
+  invoke<T>("literature_create_item", { item, projectId: projectId ?? null });
+export const literatureRestoreItems = <T>(itemIds: string[], projectId?: string | null) =>
+  invoke<T>("literature_restore_items", { itemIds, projectId: projectId ?? null });
+export const literaturePermanentlyDeleteItems = <T>(itemIds: string[], projectId?: string | null) =>
+  invoke<T>("literature_permanently_delete_items", { itemIds, projectId: projectId ?? null });
 /** `includeHealth` runs a SQLite integrity check that reads the whole database
  *  — seconds on a large library — so it stays opt-in. */
 export const literatureStorageStatus = <T>(includeHealth = false) =>
@@ -1272,14 +1279,89 @@ export const listenLiteratureSearchProgress = (
   (event) => handler(event.payload),
 );
 export const literatureDuplicateCandidates = <T>() => invoke<T>("literature_duplicate_candidates");
-export const literatureMergeDuplicates = <T>(primaryRecordId: string, duplicateRecordId: string) =>
-  invoke<T>("literature_merge_duplicates", { primaryRecordId, duplicateRecordId });
-export const literatureApplyDelta = <T>(delta: unknown) =>
-  invoke<T>("literature_apply_delta", { delta });
+export const literatureMergeDuplicates = <T>(
+  primaryRecordId: string,
+  duplicateRecordId: string,
+  projectId?: string | null,
+) => invoke<T>("literature_merge_duplicates", { primaryRecordId, duplicateRecordId, projectId: projectId ?? null });
+/** Library writes take the project id captured when the edit was made, so a
+ * save that lands after a project switch still reaches the right project. */
+export const literatureApplyDelta = <T>(delta: unknown, projectId?: string | null) =>
+  invoke<T>("literature_apply_delta", { delta, projectId: projectId ?? null });
 export const literatureImportBibliography = <T>(input: {
   sourcePath: string;
   format?: string;
 }) => invoke<T>("literature_import_bibliography", { input });
+export type ZoteroLocalApiState = "enabled" | "disabled" | "notRunning";
+export type ZoteroSource = "localApi" | "database";
+export interface ZoteroCounts {
+  items: number;
+  notes: number;
+  standaloneNotes: number;
+  standaloneAttachments: number;
+  attachments: number;
+  annotations: number;
+  collections: number;
+}
+export interface ZoteroProbe {
+  dataDir: string | null;
+  databaseFound: boolean;
+  localApi: ZoteroLocalApiState;
+  /** The source an import would use now; `null` when none is usable. */
+  source: ZoteroSource | null;
+  counts: ZoteroCounts | null;
+  blockedReason: string | null;
+}
+export interface ZoteroImportOptions {
+  /** `copy` copies files Zotero stores into the project and keeps linked
+   * files linked; `link` leaves every file where Zotero keeps it. */
+  attachments?: "copy" | "link";
+  dataDir?: string | null;
+}
+export interface ZoteroImportReport {
+  source: ZoteroSource;
+  imported: number;
+  merged: number;
+  skipped: number;
+  attachments: number;
+  notes: number;
+  annotations: number;
+  collections: number;
+  standaloneNotes: number;
+  standaloneAttachments: number;
+  drawingAnnotations: number;
+  warnings: string[];
+  warningCount: number;
+  total: number;
+  cancelled: boolean;
+}
+export interface ZoteroImportProgressEvent {
+  requestId: string | null;
+  projectId: string | null;
+  phase: "reading" | "items" | "attachments" | "saving";
+  done: number;
+  total: number;
+}
+/** Look for a local Zotero. Reads only this machine: the data directory and
+ * Zotero's local API on 127.0.0.1. `withCounts` reads the library once. */
+export const literatureZoteroProbe = (withCounts = false, dataDir?: string | null) =>
+  invoke<ZoteroProbe>("literature_zotero_probe", { withCounts, dataDir: dataDir ?? null });
+/** Import the personal Zotero library into the project it was started in.
+ * Zotero's own files are never written. */
+export const literatureZoteroImport = (
+  projectId: string | null,
+  requestId: string,
+  options: ZoteroImportOptions,
+) => invoke<ZoteroImportReport>("literature_zotero_import", { projectId, requestId, options });
+/** Stops a Zotero import between items; what was written stays. */
+export const literatureZoteroCancel = (requestId: string) =>
+  invoke<boolean>("literature_zotero_cancel", { requestId });
+export const listenLiteratureZoteroProgress = (
+  handler: (event: ZoteroImportProgressEvent) => void,
+) => listen<ZoteroImportProgressEvent>(
+  "literature-zotero-progress",
+  (event) => handler(event.payload),
+);
 export const literatureExportBibliography = <T>(input: {
   format: "bibtex" | "biblatex" | "ris" | "csl-json" | "zotero-json";
   recordIds?: string[];
@@ -1291,12 +1373,12 @@ export const literatureImportPdfAsRecord = <T>(sourcePath: string, title?: strin
   invoke<T>("literature_import_pdf_as_record", { sourcePath, title: title ?? null, requestId: requestId ?? null });
 export const literatureAddIdentifier = <T>(identifier: string) =>
   invoke<T>("literature_add_identifier", { identifier });
-export const literatureDownloadPdf = <T>(url: string, fileName: string) =>
-  invoke<T>("literature_download_pdf", { url, fileName });
-export const literatureImportPdf = <T>(sourcePath: string, fileName: string) =>
-  invoke<T>("literature_import_pdf", { sourcePath, fileName });
-export const literatureImportAttachment = <T>(sourcePath: string) =>
-  invoke<T>("literature_import_attachment", { sourcePath });
+export const literatureDownloadPdf = <T>(url: string, fileName: string, projectId?: string | null) =>
+  invoke<T>("literature_download_pdf", { url, fileName, projectId: projectId ?? null });
+export const literatureImportPdf = <T>(sourcePath: string, fileName: string, projectId?: string | null) =>
+  invoke<T>("literature_import_pdf", { sourcePath, fileName, projectId: projectId ?? null });
+export const literatureImportAttachment = <T>(sourcePath: string, projectId?: string | null) =>
+  invoke<T>("literature_import_attachment", { sourcePath, projectId: projectId ?? null });
 export const literatureLlm = (
   system: string,
   prompt: string,
@@ -2768,6 +2850,7 @@ export interface ChatToolCallEvent {
   pluginApproval?: PluginApprovalCard;
   scheduleApproval?: ScheduleApprovalCard;
   jobApproval?: JobApprovalCard;
+  clusterApproval?: import("./cluster").ClusterApprovalCard;
 }
 /** The backend began executing a call. `chat-tool` only means requested. */
 export const onChatToolStart = (

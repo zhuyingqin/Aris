@@ -1548,6 +1548,41 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
             });
         }
     }
+    // Multi-machine batches (official `cluster` plugin). Off by default: when
+    // it is off the tools are not in the catalog and no group forms.
+    if contains_any(
+        lowered,
+        &[
+            "cluster_",
+            "multi-machine",
+            "other computer",
+            "paired computer",
+            "replicate on",
+            "cross-machine",
+            "多机",
+            "多台电脑",
+            "多台机器",
+            "其他电脑",
+            "配对电脑",
+            "分布式",
+            "跨机",
+            "复现验证",
+            "算力",
+        ],
+    ) {
+        let cluster = resolve_named(
+            catalog,
+            &["cluster_status", "cluster_run", "cluster_wait", "cluster_cancel"],
+        );
+        if !cluster.is_empty() {
+            groups.push(ToolGroup {
+                profile: "cluster",
+                reason: "multi-machine compute intent",
+                required: cluster,
+                optional: Vec::new(),
+            });
+        }
+    }
     // LaTeX work: the compile and render tools of the official LaTeX plugin.
     // When the plugin is off they are not in the catalog and no group forms.
     if contains_any(

@@ -1,13 +1,11 @@
-use crate::{ComputeJobStore, ComputeStoreError};
+use crate::{metrics::MetricScanner, ComputeJobStore, ComputeStoreError};
 use glob::Pattern;
 use remote_protocol::{
     ComputeArtifact, ComputeJobEvent, ComputeJobEventPayload, ComputeJobRequest, ComputeJobStatus,
     ComputeLogStream, ComputeResultManifest, ComputeWorkload,
 };
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
@@ -105,13 +103,18 @@ impl ComputeRunner {
         for (name, value) in &request.environment {
             command.env(name, value);
         }
+        runtime::configure_owned_command(&mut command);
         let mut child = command.spawn()?;
         let pid = child.id();
-        let _process_guard = runtime::register_managed_process(
-            pid,
+        // Owning the whole tree (a Job Object on Windows, a process group on
+        // Unix) means a detached grandchild can neither keep the job's pipes
+        // open forever nor outlive the job.
+        let _process_guard = runtime::register_owned_process(
+            &child,
             format!("compute job {job_id}"),
             runtime::ManagedProcessKind::Foreground,
         );
+        let mut metrics = MetricScanner::default();
         let stdout = child
             .stdout
             .take()
@@ -150,6 +153,7 @@ impl ComputeRunner {
                     ComputeLogStream::Stdout => {
                         stdout_bytes = stdout_bytes
                             .saturating_add(chunk.bytes.len().try_into().unwrap_or(u64::MAX));
+                        metrics.feed(&chunk.bytes);
                     }
                     ComputeLogStream::Stderr => {
                         stderr_bytes = stderr_bytes
@@ -207,9 +211,32 @@ impl ComputeRunner {
             thread::sleep(Duration::from_millis(40));
         }
 
-        let _ = stdout_reader.join();
-        let _ = stderr_reader.join();
-        while let Ok(chunk) = receiver.try_recv() {
+        // The pipes close when the last process holding them exits. A
+        // grandchild the job detached (`start /b`, `&`) would keep them open
+        // forever, so drain for a bounded grace period, then end the tree.
+        let mut drain_deadline = Instant::now() + POST_EXIT_DRAIN;
+        let mut survivors_terminated = false;
+        let mut pipes_closed = false;
+        loop {
+            let wait = drain_deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1));
+            let chunk = match receiver.recv_timeout(wait) {
+                Ok(chunk) => chunk,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    pipes_closed = true;
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if survivors_terminated {
+                        break;
+                    }
+                    runtime::terminate_managed_process_tree(pid);
+                    survivors_terminated = true;
+                    drain_deadline = Instant::now() + POST_EXIT_DRAIN;
+                    continue;
+                }
+            };
             let total = stdout_bytes
                 .saturating_add(stderr_bytes)
                 .saturating_add(chunk.bytes.len().try_into().unwrap_or(u64::MAX));
@@ -219,6 +246,7 @@ impl ComputeRunner {
                     ComputeLogStream::Stdout => {
                         stdout_bytes = stdout_bytes
                             .saturating_add(chunk.bytes.len().try_into().unwrap_or(u64::MAX));
+                        metrics.feed(&chunk.bytes);
                     }
                     ComputeLogStream::Stderr => {
                         stderr_bytes = stderr_bytes
@@ -238,9 +266,34 @@ impl ComputeRunner {
                 )?;
             }
         }
+        if pipes_closed {
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+        }
+        // Otherwise the readers are blocked on a handle some unkillable process
+        // still holds; they finish on their own once it goes away.
+        if survivors_terminated {
+            let note = b"[somniq] background processes left running by the job were terminated\n";
+            // Not `System`: that stream shares `events.jsonl` with the event log.
+            let offset = self
+                .store
+                .append_log(job_id, ComputeLogStream::Stderr, note)?;
+            stderr_bytes = stderr_bytes.saturating_add(note.len() as u64);
+            emit(
+                &self.store,
+                job_id,
+                ComputeJobEventPayload::Log {
+                    stream: ComputeLogStream::Stderr,
+                    text: String::from_utf8_lossy(note).into_owned(),
+                    offset,
+                },
+                &mut on_event,
+            )?;
+        }
 
         let status = terminal_status.unwrap_or(ComputeJobStatus::Failed);
         let artifacts = self.collect_artifacts(request, &working_directory, &mut on_event)?;
+        let metrics = metrics.finish(&working_directory);
         let finished_at = now_unix_ms();
         let result = ComputeResultManifest {
             job_id,
@@ -252,7 +305,7 @@ impl ComputeRunner {
             stdout_bytes,
             stderr_bytes,
             artifacts,
-            metrics: BTreeMap::<String, Value>::new(),
+            metrics,
             error: terminal_error,
             worker_device_id: self.identity.device_id,
             worker_name: self.identity.display_name.clone(),
@@ -439,6 +492,10 @@ impl ComputeRunner {
         Ok(artifacts)
     }
 }
+
+/// How long output may keep arriving after the job's own process exited
+/// before the rest of its tree is ended, and again after that.
+const POST_EXIT_DRAIN: Duration = Duration::from_secs(3);
 
 struct StreamChunk {
     stream: ComputeLogStream,
@@ -632,5 +689,44 @@ mod tests {
             .run(&request, &AtomicBool::new(false), |_| {})
             .expect("run");
         assert_eq!(result.status, ComputeJobStatus::TimedOut);
+    }
+
+    #[test]
+    fn detached_grandchild_cannot_hang_the_job() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = ComputeJobStore::new(temp.path().join("compute"));
+        let workload = if cfg!(windows) {
+            ComputeWorkload::Command {
+                executable: "cmd".to_string(),
+                args: vec![
+                    "/C".to_string(),
+                    "start /b ping 127.0.0.1 -n 60 & echo SOMNIQ_METRIC acc=0.75".to_string(),
+                ],
+            }
+        } else {
+            ComputeWorkload::Command {
+                executable: "sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    "sleep 60 & echo SOMNIQ_METRIC acc=0.75".to_string(),
+                ],
+            }
+        };
+        let request = ComputeJobRequest::new("project", "detached", workload);
+        store
+            .create(request.clone(), ComputeTarget::Local)
+            .expect("create");
+        let runner = ComputeRunner::new(store, temp.path(), WorkerIdentity::default());
+        let started = Instant::now();
+        let result = runner
+            .run(&request, &AtomicBool::new(false), |_| {})
+            .expect("run");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "job waited for its detached grandchild: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(result.status, ComputeJobStatus::Succeeded);
+        assert_eq!(result.metrics["acc"], serde_json::Value::from(0.75));
     }
 }

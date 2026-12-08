@@ -61,7 +61,9 @@ export function LibraryMenuPopup({
       if (!menu.current?.contains(target) && !ignore?.current?.contains(target)) close.current(false);
     };
     const dismiss = (event: Event) => {
-      if (!menu.current?.contains(event.target as Node)) close.current(false);
+      // A resize targets `window`, which is not a Node: it always dismisses.
+      const target = event.target;
+      if (!(target instanceof Node) || !menu.current?.contains(target)) close.current(false);
     };
     document.addEventListener("pointerdown", outside);
     window.addEventListener("resize", dismiss);

@@ -6,16 +6,20 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { chatModelOptions, onWorkTaskChanged } from "../api/tauri";
 import {
-  ROLE_NAME_PATTERN, TEAM_CHANGED_EVENT, teamRoleSet, teamSnapshot,
+  TEAM_CHANGED_EVENT, teamRoleSet, teamSnapshot,
   type TeamRoleView, type TeamSnapshot, type TeamWait,
 } from "../api/team";
 import { hasNativeBackend, listen } from "../api/transport";
+import { isImageGenerationModel } from "../imageModels";
 import { tr } from "../language";
 import type { Language } from "../store";
 import { SvgIcon } from "../SvgIcon";
 import type { ChatModelOption } from "../types";
-import { roleLabel } from "./roleLabel";
+import AddRole, { presetModel } from "./AddRole";
+import { PRESET_ROLES, ROLE_TEMPLATES, roleLabel } from "./roleLabel";
 import "./TeamPage.css";
+
+export { presetModel };
 
 const STATE_LABELS: Record<TeamWait["state"], [string, string, string]> = {
   waiting: ["等待中", "Waiting", "En espera"],
@@ -23,16 +27,6 @@ const STATE_LABELS: Record<TeamWait["state"], [string, string, string]> = {
   blocked: ["受阻", "Blocked", "Bloqueada"],
   closed: ["已关闭", "Closed", "Cerrada"],
 };
-
-/** Pick a model for a preset role: the first option whose id matches a hint
- * and is not already taken, else the conversation's current model. */
-export function presetModel(options: ChatModelOption[], hints: RegExp[], taken: Set<string>, fallback: string): string {
-  for (const hint of hints) {
-    const match = options.find((option) => hint.test(option.value) && !taken.has(option.value));
-    if (match) return match.value;
-  }
-  return options.find((option) => !taken.has(option.value))?.value ?? fallback;
-}
 
 export default function TeamPage({ language, onOpenSession }: {
   language: Language;
@@ -43,7 +37,6 @@ export default function TeamPage({ language, onOpenSession }: {
   const [currentModel, setCurrentModel] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [newRole, setNewRole] = useState("");
   const [scopes, setScopes] = useState<Record<string, string>>({});
 
   const refresh = useCallback(async () => {
@@ -62,7 +55,8 @@ export default function TeamPage({ language, onOpenSession }: {
     void refresh();
     if (!hasNativeBackend()) return;
     void chatModelOptions().then((options) => {
-      setModels(options.options);
+      // A role runs a conversation; an image-generation model cannot.
+      setModels(options.options.filter((option) => !isImageGenerationModel(option.value)));
       setCurrentModel(options.current);
     }).catch(() => undefined);
     const stops: Array<Promise<() => void>> = [
@@ -98,16 +92,15 @@ export default function TeamPage({ language, onOpenSession }: {
 
   const applyPreset = useCallback(async () => {
     const taken = new Set<string>([currentModel]);
-    const engineer = presetModel(models, [/codex/i, /gpt/i, /deepseek/i], taken, currentModel);
-    taken.add(engineer);
-    const writer = presetModel(models, [/gemini/i, /claude/i, /opus|sonnet/i], taken, currentModel);
-    await save("engineer", engineer, scopes.engineer || "code/, experiments/, outputs/");
-    await save("writer", writer, scopes.writer || "notes/, paper/");
+    for (const template of ROLE_TEMPLATES.filter((item) => PRESET_ROLES.includes(item.role))) {
+      const model = presetModel(models, template.modelHints, taken, currentModel);
+      taken.add(model);
+      await save(template.role, model, scopes[template.role] || template.scope);
+    }
   }, [currentModel, models, save, scopes]);
 
   const roles = snapshot?.roles ?? [];
   const waits = useMemo(() => [...(snapshot?.ledger.waits ?? [])].reverse(), [snapshot]);
-  const newRoleValid = ROLE_NAME_PATTERN.test(newRole) && newRole !== "main" && !roles.some((role) => role.role === newRole);
 
   if (!hasNativeBackend()) {
     return <div className="team-page"><p className="team-empty">{tr(language, "研究团队需要桌面应用。", "The research team needs the desktop app.", "El equipo de investigación necesita la aplicación de escritorio.")}</p></div>;
@@ -138,7 +131,12 @@ export default function TeamPage({ language, onOpenSession }: {
           <h2>{tr(language, "角色", "Roles", "Roles")}</h2>
           {roles.length === 0 && models.length > 0 && (
             <button type="button" className="team-primary" disabled={busy} onClick={() => void applyPreset()}>
-              {tr(language, "套用推荐预设（工程 + 研究与写作）", "Use the recommended preset (engineer + writer)", "Usar el preajuste recomendado (ingeniería + redacción)")}
+              {tr(
+                language,
+                "套用推荐预设（实验工程 + 研究与写作）",
+                "Use the recommended preset (engineer + Research & Writing)",
+                "Usar el preajuste recomendado (ingeniería + investigación y redacción)",
+              )}
             </button>
           )}
         </div>
@@ -149,7 +147,7 @@ export default function TeamPage({ language, onOpenSession }: {
         {roles.map((role) => (
           <div className="team-role" key={role.role}>
             <div className="team-role-name">
-              <strong>{roleLabel(role.role, language)}</strong>
+              <strong title={role.duty}>{roleLabel(role.role, language)}</strong>
               <code>{role.role}</code>
               {role.busyTask && (
                 <span className="team-badge team-badge-busy" title={role.busyTask}>
@@ -200,26 +198,15 @@ export default function TeamPage({ language, onOpenSession }: {
             </div>
           </div>
         ))}
-        <form
-          className="team-add"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!newRoleValid) return;
-            const role = newRole;
-            setNewRole("");
-            void save(role, currentModel || models[0]?.value || "", null);
-          }}
-        >
-          <input
-            value={newRole}
-            onChange={(event) => setNewRole(event.target.value.trim().toLowerCase())}
-            placeholder={tr(language, "新角色名，如 engineer、writer、figure", "New role, e.g. engineer, writer, figure", "Nuevo rol, p. ej. engineer, writer, figure")}
-            aria-label={tr(language, "新角色名", "New role name", "Nombre del nuevo rol")}
-          />
-          <button type="submit" disabled={busy || !newRoleValid || !(currentModel || models.length)}>
-            {tr(language, "添加角色", "Add role", "Añadir rol")}
-          </button>
-        </form>
+        <AddRole
+          language={language}
+          existing={roles.map((role) => role.role)}
+          takenModels={roles.map((role) => role.model)}
+          models={models}
+          currentModel={currentModel}
+          busy={busy}
+          onAdd={(role, model, scope) => save(role, model, scope)}
+        />
         {roles.some((role) => role.busyTask) && (
           <p className="team-hint">{tr(language, "角色执行任务期间，不要在它的会话里发消息；任务结束后可以直接在会话里和它讨论。", "While a role is working, do not send messages in its conversation; once the task ends you can talk to it there directly.", "Mientras un rol trabaja, no envíes mensajes en su conversación; cuando termine puedes hablar con él allí.")}</p>
         )}

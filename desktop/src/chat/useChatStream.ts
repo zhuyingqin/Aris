@@ -21,6 +21,7 @@ import {
 } from "../api/tauri";
 import type { ChatSendRequest, IndependentReviewEvent } from "../api/tauri";
 import type { PluginApprovalCard } from "../api/plugins";
+import type { ClusterApprovalCard } from "../api/cluster";
 import type { ChatBlock, ChatTurn, JobApprovalCard, ScheduleApprovalCard } from "../types";
 import { appendTextDelta, appendThinkingDelta } from "./model";
 import { isExpectedStopError } from "./chatRunHelpers";
@@ -625,6 +626,7 @@ export function upsertToolCall(
     pluginApproval?: PluginApprovalCard;
     scheduleApproval?: ScheduleApprovalCard;
     jobApproval?: JobApprovalCard;
+    clusterApproval?: ClusterApprovalCard;
   },
 ): ChatBlock[] {
   // Only the backend's waiting announcement carries these; a later streamed
@@ -634,6 +636,7 @@ export function upsertToolCall(
     ...(tool.pluginApproval === undefined ? {} : { pluginApproval: tool.pluginApproval }),
     ...(tool.scheduleApproval === undefined ? {} : { scheduleApproval: tool.scheduleApproval }),
     ...(tool.jobApproval === undefined ? {} : { jobApproval: tool.jobApproval }),
+    ...(tool.clusterApproval === undefined ? {} : { clusterApproval: tool.clusterApproval }),
   };
   if (!tool.id) {
     return [...blocks, {
