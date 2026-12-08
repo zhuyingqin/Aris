@@ -445,6 +445,9 @@ pub struct GlobSearchOutput {
     pub num_files: usize,
     pub filenames: Vec<String>,
     pub truncated: bool,
+    /// Why the result may be incomplete (stopped by the time budget).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -487,7 +490,38 @@ pub struct GrepSearchOutput {
     pub applied_limit: Option<usize>,
     #[serde(rename = "appliedOffset")]
     pub applied_offset: Option<usize>,
+    /// Why the result may be incomplete (time budget hit, files skipped as
+    /// too large), so the model narrows the search instead of trusting a
+    /// silent partial answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
+
+/// Files above this size are not grepped. Text a model wants to search is
+/// almost never this large; a 3 GB parquet or zip in a project folder is, and
+/// reading one whole just to find it is not UTF-8 stalled a turn for minutes.
+const GREP_MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// A NUL byte in the first block marks the file as binary (ripgrep's rule).
+const GREP_BINARY_SNIFF_BYTES: usize = 8 * 1024;
+/// Wall-clock cap for one glob or grep, listing included. Past it the partial
+/// result is returned with a note, instead of a huge tree keeping the turn
+/// waiting; Stop ends the search sooner (see [`SearchBudget`]).
+const SEARCH_TIME_BUDGET: Duration = Duration::from_secs(45);
+/// Dependency, cache and VCS folders skipped when the tree is walked by hand
+/// (no git checkout, no `rg`): there is no `.gitignore` to drop them then,
+/// and one `node_modules` holds more files than the rest of a project.
+/// Only folders *below* the search root are skipped, so an explicit `path`
+/// into one of them still works.
+const SEARCH_WALK_SKIPPED_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".tox",
+];
 
 pub fn read_file(
     path: &str,
@@ -2761,7 +2795,26 @@ fn preview_error_line(line: &str) -> String {
 }
 
 pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOutput> {
+    glob_search_with_cancel(pattern, path, &|| false)
+}
+
+/// `glob_search` that stops when `should_cancel` turns true (the turn's Stop)
+/// or the shared time budget runs out.
+///
+/// Files are listed from the pattern's literal leading directories only, and
+/// never above the readable roots: a pattern rooted at an ancestor of the
+/// workspace (allowed, so `C:/Users/me/**/skills/**` can reach a read-only
+/// root) used to walk the whole drive before the results were filtered.
+pub fn glob_search_with_cancel(
+    pattern: &str,
+    path: Option<&str>,
+    should_cancel: &dyn Fn() -> bool,
+) -> io::Result<GlobSearchOutput> {
     let started = Instant::now();
+    let budget = SearchBudget {
+        started,
+        should_cancel,
+    };
     let root = workspace_root()?;
     let readable_roots = readable_roots(root.as_deref())?;
     let base_dir = path
@@ -2779,43 +2832,69 @@ pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOu
     if root.is_some() {
         ensure_glob_search_allowed(&search_path, &readable_roots)?;
     }
-    let search_pattern = search_path.to_string_lossy().into_owned();
-    let relative_filter = Pattern::new(pattern)
+    let literal_prefix = static_glob_prefix(&lexically_normalize(&search_path));
+    let remainder = lexically_normalize(&search_path)
+        .strip_prefix(&literal_prefix)
+        .map(display_path)
+        .unwrap_or_default();
+    let remainder_filter = Pattern::new(&remainder)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-    let absolute_filter = Pattern::new(&display_path(&search_path))
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-
-    let mut matches = if let Some(fast_matches) = fast_glob_matches(
-        &base_dir,
-        &relative_filter,
-        &absolute_filter,
-        root.as_ref(),
-        &readable_roots,
-    )? {
-        fast_matches
+    let empty = |note: Option<String>| GlobSearchOutput {
+        duration_ms: started.elapsed().as_millis(),
+        num_files: 0,
+        filenames: Vec::new(),
+        truncated: false,
+        note,
+    };
+    let Ok(walk_base) = crate::canonicalize(&literal_prefix) else {
+        return Ok(empty(None));
+    };
+    let walk_roots = if root.is_some() && !is_under_any_root(&walk_base, &readable_roots) {
+        readable_roots
+            .iter()
+            .filter(|readable| readable.starts_with(&walk_base))
+            .cloned()
+            .collect::<Vec<_>>()
     } else {
-        let mut matches = Vec::new();
-        let entries = glob::glob(&search_pattern)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-        for entry in entries.flatten() {
-            if !entry.is_file() {
+        vec![walk_base.clone()]
+    };
+
+    let mut matches = Vec::new();
+    let mut stopped = None;
+    for walk_root in walk_roots {
+        let (files, stop) = collect_search_files(&walk_root, &budget)?;
+        for file in files {
+            let relative = file.strip_prefix(&walk_base).unwrap_or(file.as_path());
+            let matched = if remainder.is_empty() {
+                file == walk_base
+            } else {
+                remainder_filter.matches_with(&display_path(relative), glob_match_options())
+            };
+            if !matched {
                 continue;
             }
             if root.is_some() {
-                let Ok(canonical) = crate::canonicalize(entry) else {
+                let Ok(canonical) = crate::canonicalize(&file) else {
                     continue;
                 };
                 if is_under_any_root(&canonical, &readable_roots) {
                     matches.push(canonical);
                 }
             } else {
-                matches.push(entry);
+                matches.push(file);
             }
         }
-        matches
-    };
+        if stop.is_some() {
+            stopped = stop;
+            break;
+        }
+    }
+    if stopped == Some(SearchStop::Cancelled) {
+        return Err(search_interrupted());
+    }
 
-    matches.sort_by_key(|path| {
+    // One stat per file: `sort_by_key` recomputed the key on every comparison.
+    matches.sort_by_cached_key(|path| {
         fs::metadata(path)
             .and_then(|metadata| metadata.modified())
             .ok()
@@ -2828,16 +2907,47 @@ pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOu
         .take(MAX_GLOB_SEARCH_RESULTS)
         .map(|path| display_path(&path))
         .collect::<Vec<_>>();
+    let note = (stopped == Some(SearchStop::OutOfTime)).then(|| {
+        format!(
+            "Listing stopped after {}s; results are partial. Use a more specific pattern or `path`.",
+            SEARCH_TIME_BUDGET.as_secs()
+        )
+    });
 
     Ok(GlobSearchOutput {
         duration_ms: started.elapsed().as_millis(),
         num_files: filenames.len(),
         filenames,
-        truncated,
+        truncated: truncated || note.is_some(),
+        note,
     })
 }
 
+/// Windows paths are case-insensitive, so `*.pdf` must find `Paper.PDF`
+/// there. `*` may cross `/`, as the git/rg listing path always allowed.
+fn glob_match_options() -> glob::MatchOptions {
+    glob::MatchOptions {
+        case_sensitive: !cfg!(windows),
+        require_literal_separator: false,
+        require_literal_leading_dot: false,
+    }
+}
+
 pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
+    grep_search_with_cancel(input, &|| false)
+}
+
+/// `grep_search` that stops when `should_cancel` turns true (the turn's Stop)
+/// or the shared time budget, listing included, runs out.
+pub fn grep_search_with_cancel(
+    input: &GrepSearchInput,
+    should_cancel: &dyn Fn() -> bool,
+) -> io::Result<GrepSearchOutput> {
+    let started = Instant::now();
+    let budget = SearchBudget {
+        started,
+        should_cancel,
+    };
     let root = workspace_root()?;
     let base_path = input
         .path
@@ -2872,12 +2982,53 @@ pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
     let mut content_lines = Vec::new();
     let mut total_matches = 0usize;
 
-    for file_path in collect_search_files(&base_path)? {
+    // `apply_limit` only needs one item past `offset + limit` to know the
+    // result was truncated, so the scan can stop there instead of reading the
+    // whole tree for a `head_limit: 40` query. `count` needs every file.
+    let stop_after = match input.head_limit.unwrap_or(250) {
+        0 => None,
+        limit => Some(input.offset.unwrap_or(0) + limit + 1),
+    };
+    let mut skipped_large = 0usize;
+    let mut timed_out_after = None;
+
+    let (files, listing_stop) = collect_search_files(&base_path, &budget)?;
+    if listing_stop == Some(SearchStop::Cancelled) {
+        return Err(search_interrupted());
+    }
+    if listing_stop == Some(SearchStop::OutOfTime) {
+        timed_out_after = Some(0);
+    }
+    let total_files = files.len();
+    for (scanned, file_path) in files.into_iter().enumerate() {
+        if timed_out_after.is_some() {
+            break;
+        }
+        match budget.check() {
+            Some(SearchStop::Cancelled) => return Err(search_interrupted()),
+            Some(SearchStop::OutOfTime) => {
+                timed_out_after = Some(scanned);
+                break;
+            }
+            None => {}
+        }
+        if output_mode != "count"
+            && stop_after.is_some_and(|stop| {
+                let collected = if output_mode == "content" {
+                    content_lines.len()
+                } else {
+                    filenames.len()
+                };
+                collected >= stop
+            })
+        {
+            break;
+        }
         if !matches_optional_filters(&file_path, glob_filter.as_ref(), file_type) {
             continue;
         }
 
-        let Ok(file_contents) = fs::read_to_string(&file_path) else {
+        let Some(file_contents) = read_grep_candidate(&file_path, &mut skipped_large) else {
             continue;
         };
 
@@ -2920,6 +3071,7 @@ pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
         }
     }
 
+    let note = grep_search_note(timed_out_after, total_files, skipped_large);
     let (filenames, applied_limit, applied_offset) =
         apply_limit(filenames, input.head_limit, input.offset);
     let content_output = if output_mode == "content" {
@@ -2933,6 +3085,7 @@ pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
             num_matches: None,
             applied_limit: limit,
             applied_offset: offset,
+            note,
         });
     } else {
         None
@@ -2947,74 +3100,152 @@ pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
         num_matches: (output_mode == "count").then_some(total_matches),
         applied_limit,
         applied_offset,
+        note,
     })
 }
 
-fn collect_search_files(base_path: &Path) -> io::Result<Vec<PathBuf>> {
-    if base_path.is_file() {
-        return Ok(vec![base_path.to_path_buf()]);
+/// Read one file for grep, or `None` when it is not searchable text: too
+/// large (counted, so the result can say so), binary, or not UTF-8.
+///
+/// The size check comes first so a multi-gigabyte data file is never read.
+fn read_grep_candidate(path: &Path, skipped_large: &mut usize) -> Option<String> {
+    let metadata = fs::metadata(path).ok()?;
+    if metadata.len() > GREP_MAX_FILE_BYTES {
+        *skipped_large += 1;
+        return None;
     }
-
-    if let Some(files) = collect_search_files_fast(base_path)? {
-        return Ok(files);
+    let bytes = fs::read(path).ok()?;
+    if bytes[..bytes.len().min(GREP_BINARY_SNIFF_BYTES)].contains(&0) {
+        return None;
     }
-
-    collect_search_files_walk(base_path)
+    String::from_utf8(bytes).ok()
 }
 
-fn collect_search_files_walk(base_path: &Path) -> io::Result<Vec<PathBuf>> {
+fn grep_search_note(
+    timed_out_after: Option<usize>,
+    total_files: usize,
+    skipped_large: usize,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(scanned) = timed_out_after {
+        parts.push(format!(
+            "Search stopped after {}s having scanned {scanned} of {total_files} files listed; results are partial. Narrow `path`, or add `glob`/`type`.",
+            SEARCH_TIME_BUDGET.as_secs()
+        ));
+    }
+    if skipped_large > 0 {
+        parts.push(format!(
+            "Skipped {skipped_large} file(s) larger than {} MiB; use read_file with offset/limit to search one of them.",
+            GREP_MAX_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchStop {
+    Cancelled,
+    OutOfTime,
+}
+
+/// The stop conditions one glob/grep shares across listing and scanning.
+struct SearchBudget<'a> {
+    started: Instant,
+    should_cancel: &'a dyn Fn() -> bool,
+}
+
+impl SearchBudget<'_> {
+    fn check(&self) -> Option<SearchStop> {
+        if (self.should_cancel)() {
+            Some(SearchStop::Cancelled)
+        } else if self.started.elapsed() >= SEARCH_TIME_BUDGET {
+            Some(SearchStop::OutOfTime)
+        } else {
+            None
+        }
+    }
+}
+
+fn search_interrupted() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "interrupted by user")
+}
+
+/// Every file a search under `base_path` should look at, and why listing
+/// stopped early, if it did.
+fn collect_search_files(
+    base_path: &Path,
+    budget: &SearchBudget<'_>,
+) -> io::Result<(Vec<PathBuf>, Option<SearchStop>)> {
+    if base_path.is_file() {
+        return Ok((vec![base_path.to_path_buf()], None));
+    }
+
+    if let Some(listed) = collect_search_files_fast(base_path, budget)? {
+        return Ok(listed);
+    }
+
+    Ok(collect_search_files_walk(base_path, budget))
+}
+
+fn collect_search_files_walk(
+    base_path: &Path,
+    budget: &SearchBudget<'_>,
+) -> (Vec<PathBuf>, Option<SearchStop>) {
+    let walker = WalkDir::new(base_path).into_iter().filter_entry(|entry| {
+        entry.depth() == 0
+            || !entry.file_type().is_dir()
+            || !entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| SEARCH_WALK_SKIPPED_DIRS.contains(&name))
+    });
     let mut files = Vec::new();
-    for entry in WalkDir::new(base_path) {
-        let entry = entry.map_err(|error| io::Error::other(error.to_string()))?;
+    // An unreadable folder (permissions, a vanished temp dir) loses only its
+    // own files; it used to fail the whole search.
+    for (seen, entry) in walker.filter_map(Result::ok).enumerate() {
+        if seen % 256 == 0 {
+            if let Some(stop) = budget.check() {
+                return (files, Some(stop));
+            }
+        }
         if entry.file_type().is_file() {
             files.push(entry.path().to_path_buf());
         }
     }
-    Ok(files)
+    (files, None)
 }
 
-fn fast_glob_matches(
-    base_dir: &Path,
-    relative_filter: &Pattern,
-    absolute_filter: &Pattern,
-    workspace_root: Option<&PathBuf>,
-    readable_roots: &[PathBuf],
-) -> io::Result<Option<Vec<PathBuf>>> {
-    let Some(files) = collect_search_files_fast(base_dir)? else {
+/// List through `git ls-files` (honours `.gitignore`) or `rg --files`.
+/// `None` means "walk instead": neither tool is usable here, or the listing
+/// came back empty. An empty listing is what git gives for a folder it
+/// ignores (`build/`, a `path` into `node_modules`), which is exactly where a
+/// search was explicitly pointed; reporting "no files" there was wrong.
+fn collect_search_files_fast(
+    base_path: &Path,
+    budget: &SearchBudget<'_>,
+) -> io::Result<Option<(Vec<PathBuf>, Option<SearchStop>)>> {
+    let listed = match git_ls_files(base_path)? {
+        Some(listed) => Some(listed),
+        None => rg_files(base_path)?,
+    };
+    let Some(listed) = listed.filter(|listed| !listed.is_empty()) else {
         return Ok(None);
     };
-
-    let mut matches = Vec::new();
-    for file in files {
-        let relative = file.strip_prefix(base_dir).unwrap_or(file.as_path());
-        if !relative_filter.matches(&display_path(relative))
-            && !relative_filter.matches_path(relative)
-            && !absolute_filter.matches(&display_path(&file))
-            && !absolute_filter.matches_path(&file)
-        {
-            continue;
-        }
-
-        if workspace_root.is_some() {
-            let Ok(canonical) = crate::canonicalize(file) else {
-                continue;
-            };
-            if is_under_any_root(&canonical, readable_roots) {
-                matches.push(canonical);
+    // git lists an untracked nested repository or a submodule as one folder
+    // entry; its files are part of the project for a search.
+    let mut files = Vec::with_capacity(listed.len());
+    for path in listed {
+        if path.is_dir() {
+            let (nested, stop) = collect_search_files_walk(&path, budget);
+            files.extend(nested);
+            if stop.is_some() {
+                return Ok(Some((files, stop)));
             }
-        } else {
-            matches.push(file);
+        } else if path.is_file() {
+            files.push(path);
         }
     }
-
-    Ok(Some(matches))
-}
-
-fn collect_search_files_fast(base_path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
-    if let Some(files) = git_ls_files(base_path)? {
-        return Ok(Some(files));
-    }
-    rg_files(base_path)
+    Ok(Some((files, budget.check())))
 }
 
 fn git_ls_files(base_path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
@@ -3038,14 +3269,14 @@ fn git_ls_files(base_path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
         return Ok(None);
     }
 
-    let files = output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| base_path.join(String::from_utf8_lossy(entry).as_ref()))
-        .filter(|path| path.is_file())
-        .collect::<Vec<_>>();
-    Ok(Some(files))
+    Ok(Some(
+        output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| base_path.join(String::from_utf8_lossy(entry).as_ref()))
+            .collect(),
+    ))
 }
 
 fn rg_files(base_path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
@@ -3064,13 +3295,13 @@ fn rg_files(base_path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let files = stdout
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| base_path.join(line))
-        .filter(|path| path.is_file())
-        .collect::<Vec<_>>();
-    Ok(Some(files))
+    Ok(Some(
+        stdout
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| base_path.join(line))
+            .collect(),
+    ))
 }
 
 /// The spelling of a path the file tools hand back to a model.

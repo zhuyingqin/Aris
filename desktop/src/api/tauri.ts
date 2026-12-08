@@ -251,6 +251,7 @@ import type {
   MemoryGovernanceHit,
   MemoryExplorerSnapshot,
   MemoryStatusView,
+  MemoryLessonsView,
   MemoryV2AtomView,
   MemoryV2BuildProgress,
   MemoryV2BuildStart,
@@ -286,6 +287,11 @@ import type {
   RemoteP2pOfferInput,
   RemoteP2pPendingSnapshot,
   RemoteP2pSessionInput,
+  ScheduleApprovalCard,
+  JobApprovalCard,
+  BulkJob,
+  BulkJobItem,
+  BulkJobItemStatus,
   ScheduledDeliveryHistory,
   ScheduledTask,
   ScheduledTaskInput,
@@ -491,6 +497,7 @@ export const computeNodeConfigSet = (
   acceptImageHelp?: boolean,
   imageHelpDailyLimit?: number,
   preferImageHelp?: boolean,
+  acceptBatchJobs?: boolean,
 ) => invoke<ComputeNodeConfig>("compute_node_config_set", {
   acceptRemoteJobs,
   acceptRemoteAgentChats,
@@ -498,6 +505,7 @@ export const computeNodeConfigSet = (
   acceptImageHelp,
   imageHelpDailyLimit,
   preferImageHelp,
+  acceptBatchJobs,
 });
 export const imageAssistPublish = (
   displayName?: string,
@@ -644,6 +652,14 @@ export const configSet = (patch: ConfigPatch) =>
   invoke<ConfigView>("config_set", { patch });
 export const memoryStatus = () => invoke<MemoryStatusView>("memory_status");
 export const memoryV2Status = () => invoke<MemoryV2StatusView>("memory_v2_status");
+export const memoryLessonsStatus = () =>
+  invoke<MemoryLessonsView>("memory_lessons_status");
+export const memoryLessonsSetEnabled = (enabled: boolean) =>
+  invoke<void>("memory_lessons_set_enabled", { enabled });
+export const memoryLessonDelete = (lessonId: string) =>
+  invoke<boolean>("memory_lesson_delete", { lessonId });
+export const memoryLessonSetActive = (lessonId: string, active: boolean) =>
+  invoke<boolean>("memory_lesson_set_active", { lessonId, active });
 export const memoryV2ConfirmR3 = (atomId: string) =>
   invoke<boolean>("memory_v2_confirm_r3", { atomId });
 export const memoryV2PendingR3 = () =>
@@ -667,10 +683,6 @@ export const memoryGovernanceSearch = (query: string, limit = 10) =>
   invoke<MemoryGovernanceHit[]>("memory_governance_search", { query, limit });
 export const memoryGovernanceReadScenario = (path: string) =>
   invoke<string | null>("memory_governance_read_scenario", { path });
-export const memoryGovernanceUpdate = (source: "l0" | "l1", id: string, content: string) =>
-  invoke<void>("memory_governance_update", { source, id, content });
-export const memoryGovernanceDelete = (source: "l0" | "l1", id: string) =>
-  invoke<void>("memory_governance_delete", { source, id });
 export const memoryExport = () => invoke<string>("memory_export");
 
 // Managed desktop login (NewAPI) is distinct from the passwordless remote
@@ -875,6 +887,21 @@ export const scheduledTaskRunNow = (id: string) =>
   invoke<ScheduledTask>("scheduled_task_run_now", { id });
 export const onScheduledTasksChanged = (handler: () => void) =>
   listen("scheduled-tasks-changed", () => handler());
+/** The user's answer on a scheduled-task card in the Chat (main window only). */
+export const chatScheduleApprovalRespond = (toolUseId: string, digest: string, approve: boolean) =>
+  invoke<void>("chat_schedule_approval_respond", { toolUseId, digest, approve });
+/** The user's answer on a `JobStart` card in the Chat (main window only). */
+export const bulkJobApprovalRespond = (toolUseId: string, digest: string, approve: boolean) =>
+  invoke<void>("bulk_job_approval_respond", { toolUseId, digest, approve });
+/** The current project's bulk jobs, newest first. */
+export const bulkJobsList = () => invoke<BulkJob[]>("bulk_jobs_list");
+export const bulkJobItems = (jobId: string, status?: BulkJobItemStatus | null, offset = 0, limit = 100) =>
+  invoke<BulkJobItem[]>("bulk_job_items", { jobId, status: status ?? null, offset, limit });
+export type BulkJobAction = "pause" | "resume" | "cancel" | "retry_failed";
+export const bulkJobControl = (jobId: string, action: BulkJobAction) =>
+  invoke<BulkJob>("bulk_job_control", { jobId, action });
+export const onBulkJobsChanged = (handler: (event: { projectId: string; jobId: string }) => void) =>
+  listen<{ projectId: string; jobId: string }>("bulk-jobs-changed", (e) => handler(e.payload));
 export const mcpConfigGet = () => invoke<McpConfigView>("mcp_config_get");
 export const mcpConfigSet = (servers: McpStdioServerInput[]) =>
   invoke<McpConfigView>("mcp_config_set", { servers });
@@ -1170,27 +1197,32 @@ export const reviewWorkflowDelete = (id: string) =>
 // ── Literature library ────────────────────────────────────────────────────────
 
 export const literatureLoad = <T>() => invoke<T>("literature_load");
-export const literatureLibraryModel = <T>() =>
-  invoke<T>("literature_library_model");
-export const literatureUpdateCollections = <T>(collections: unknown) =>
-  invoke<T>("literature_update_collections", { collections });
-export const literaturePreferences = <T>() => invoke<T>("literature_preferences");
-export const literatureSetPreferences = <T>(preferences: unknown) =>
-  invoke<T>("literature_set_preferences", { preferences });
-export const literatureRenameAttachments = <T>(recordIds: string[], dryRun: boolean) =>
-  invoke<T>("literature_rename_attachments", { recordIds, dryRun });
+export const literatureLibraryModel = <T>(projectId?: string | null) =>
+  invoke<T>("literature_library_model", { projectId: projectId ?? null });
+export const literatureUpdateCollections = <T>(collections: unknown, projectId?: string | null) =>
+  invoke<T>("literature_update_collections", { collections, projectId: projectId ?? null });
+export const literaturePreferences = <T>(projectId?: string | null) =>
+  invoke<T>("literature_preferences", { projectId: projectId ?? null });
+export const literatureSetPreferences = <T>(preferences: unknown, projectId?: string | null) =>
+  invoke<T>("literature_set_preferences", { preferences, projectId: projectId ?? null });
+export const literatureRenameAttachments = <T>(
+  recordIds: string[],
+  dryRun: boolean,
+  projectId?: string | null,
+) => invoke<T>("literature_rename_attachments", { recordIds, dryRun, projectId: projectId ?? null });
 export const literatureUpdateRelations = <T>(
   recordId: string,
   relations: unknown,
-) => invoke<T>("literature_update_relations", { recordId, relations });
-export const literatureUpdateItem = <T>(itemId: string, patch: unknown) =>
-  invoke<T>("literature_update_item", { itemId, patch });
-export const literatureCreateItem = <T>(item: unknown) =>
-  invoke<T>("literature_create_item", { item });
-export const literatureRestoreItems = <T>(itemIds: string[]) =>
-  invoke<T>("literature_restore_items", { itemIds });
-export const literaturePermanentlyDeleteItems = <T>(itemIds: string[]) =>
-  invoke<T>("literature_permanently_delete_items", { itemIds });
+  projectId?: string | null,
+) => invoke<T>("literature_update_relations", { recordId, relations, projectId: projectId ?? null });
+export const literatureUpdateItem = <T>(itemId: string, patch: unknown, projectId?: string | null) =>
+  invoke<T>("literature_update_item", { itemId, patch, projectId: projectId ?? null });
+export const literatureCreateItem = <T>(item: unknown, projectId?: string | null) =>
+  invoke<T>("literature_create_item", { item, projectId: projectId ?? null });
+export const literatureRestoreItems = <T>(itemIds: string[], projectId?: string | null) =>
+  invoke<T>("literature_restore_items", { itemIds, projectId: projectId ?? null });
+export const literaturePermanentlyDeleteItems = <T>(itemIds: string[], projectId?: string | null) =>
+  invoke<T>("literature_permanently_delete_items", { itemIds, projectId: projectId ?? null });
 /** `includeHealth` runs a SQLite integrity check that reads the whole database
  *  — seconds on a large library — so it stays opt-in. */
 export const literatureStorageStatus = <T>(includeHealth = false) =>
@@ -1247,14 +1279,89 @@ export const listenLiteratureSearchProgress = (
   (event) => handler(event.payload),
 );
 export const literatureDuplicateCandidates = <T>() => invoke<T>("literature_duplicate_candidates");
-export const literatureMergeDuplicates = <T>(primaryRecordId: string, duplicateRecordId: string) =>
-  invoke<T>("literature_merge_duplicates", { primaryRecordId, duplicateRecordId });
-export const literatureApplyDelta = <T>(delta: unknown) =>
-  invoke<T>("literature_apply_delta", { delta });
+export const literatureMergeDuplicates = <T>(
+  primaryRecordId: string,
+  duplicateRecordId: string,
+  projectId?: string | null,
+) => invoke<T>("literature_merge_duplicates", { primaryRecordId, duplicateRecordId, projectId: projectId ?? null });
+/** Library writes take the project id captured when the edit was made, so a
+ * save that lands after a project switch still reaches the right project. */
+export const literatureApplyDelta = <T>(delta: unknown, projectId?: string | null) =>
+  invoke<T>("literature_apply_delta", { delta, projectId: projectId ?? null });
 export const literatureImportBibliography = <T>(input: {
   sourcePath: string;
   format?: string;
 }) => invoke<T>("literature_import_bibliography", { input });
+export type ZoteroLocalApiState = "enabled" | "disabled" | "notRunning";
+export type ZoteroSource = "localApi" | "database";
+export interface ZoteroCounts {
+  items: number;
+  notes: number;
+  standaloneNotes: number;
+  standaloneAttachments: number;
+  attachments: number;
+  annotations: number;
+  collections: number;
+}
+export interface ZoteroProbe {
+  dataDir: string | null;
+  databaseFound: boolean;
+  localApi: ZoteroLocalApiState;
+  /** The source an import would use now; `null` when none is usable. */
+  source: ZoteroSource | null;
+  counts: ZoteroCounts | null;
+  blockedReason: string | null;
+}
+export interface ZoteroImportOptions {
+  /** `copy` copies files Zotero stores into the project and keeps linked
+   * files linked; `link` leaves every file where Zotero keeps it. */
+  attachments?: "copy" | "link";
+  dataDir?: string | null;
+}
+export interface ZoteroImportReport {
+  source: ZoteroSource;
+  imported: number;
+  merged: number;
+  skipped: number;
+  attachments: number;
+  notes: number;
+  annotations: number;
+  collections: number;
+  standaloneNotes: number;
+  standaloneAttachments: number;
+  drawingAnnotations: number;
+  warnings: string[];
+  warningCount: number;
+  total: number;
+  cancelled: boolean;
+}
+export interface ZoteroImportProgressEvent {
+  requestId: string | null;
+  projectId: string | null;
+  phase: "reading" | "items" | "attachments" | "saving";
+  done: number;
+  total: number;
+}
+/** Look for a local Zotero. Reads only this machine: the data directory and
+ * Zotero's local API on 127.0.0.1. `withCounts` reads the library once. */
+export const literatureZoteroProbe = (withCounts = false, dataDir?: string | null) =>
+  invoke<ZoteroProbe>("literature_zotero_probe", { withCounts, dataDir: dataDir ?? null });
+/** Import the personal Zotero library into the project it was started in.
+ * Zotero's own files are never written. */
+export const literatureZoteroImport = (
+  projectId: string | null,
+  requestId: string,
+  options: ZoteroImportOptions,
+) => invoke<ZoteroImportReport>("literature_zotero_import", { projectId, requestId, options });
+/** Stops a Zotero import between items; what was written stays. */
+export const literatureZoteroCancel = (requestId: string) =>
+  invoke<boolean>("literature_zotero_cancel", { requestId });
+export const listenLiteratureZoteroProgress = (
+  handler: (event: ZoteroImportProgressEvent) => void,
+) => listen<ZoteroImportProgressEvent>(
+  "literature-zotero-progress",
+  (event) => handler(event.payload),
+);
 export const literatureExportBibliography = <T>(input: {
   format: "bibtex" | "biblatex" | "ris" | "csl-json" | "zotero-json";
   recordIds?: string[];
@@ -1266,12 +1373,12 @@ export const literatureImportPdfAsRecord = <T>(sourcePath: string, title?: strin
   invoke<T>("literature_import_pdf_as_record", { sourcePath, title: title ?? null, requestId: requestId ?? null });
 export const literatureAddIdentifier = <T>(identifier: string) =>
   invoke<T>("literature_add_identifier", { identifier });
-export const literatureDownloadPdf = <T>(url: string, fileName: string) =>
-  invoke<T>("literature_download_pdf", { url, fileName });
-export const literatureImportPdf = <T>(sourcePath: string, fileName: string) =>
-  invoke<T>("literature_import_pdf", { sourcePath, fileName });
-export const literatureImportAttachment = <T>(sourcePath: string) =>
-  invoke<T>("literature_import_attachment", { sourcePath });
+export const literatureDownloadPdf = <T>(url: string, fileName: string, projectId?: string | null) =>
+  invoke<T>("literature_download_pdf", { url, fileName, projectId: projectId ?? null });
+export const literatureImportPdf = <T>(sourcePath: string, fileName: string, projectId?: string | null) =>
+  invoke<T>("literature_import_pdf", { sourcePath, fileName, projectId: projectId ?? null });
+export const literatureImportAttachment = <T>(sourcePath: string, projectId?: string | null) =>
+  invoke<T>("literature_import_attachment", { sourcePath, projectId: projectId ?? null });
 export const literatureLlm = (
   system: string,
   prompt: string,
@@ -1432,19 +1539,6 @@ export const literatureRagCards = (
     offset: params.offset ?? 0,
     limit: params.limit ?? 20,
   });
-export const literatureRagSearch = (
-  query: string,
-  limit?: number,
-) =>
-  invoke<{
-    query: string;
-    queryPlan: RetrievalQueryPlan;
-    retrieval: string;
-    results: LiteratureRagSearchHit[];
-  }>("literature_rag_search", {
-    query,
-    limit: limit ?? null,
-  });
 /** A library file's bytes. The app sends raw bytes (an ArrayBuffer); a number
  *  array (an older host, a test double) is accepted too. */
 export const literaturePdfBytes = async (relativePath: string): Promise<Uint8Array> => {
@@ -1484,10 +1578,6 @@ export const literatureIndexAttachmentText = (
   attachmentId: string,
   text: string,
 ) => invoke<void>("literature_index_attachment_text", { recordId, attachmentId, text });
-export const literatureReadAnnotationExport = <T>(sourcePath: string) =>
-  invoke<T>("literature_read_annotation_export", { sourcePath });
-export const literatureWriteAnnotationExport = (destinationPath: string, payload: unknown) =>
-  invoke<void>("literature_write_annotation_export", { destinationPath, payload });
 
 // ── Knowledge base ────────────────────────────────────────────────────────────
 
@@ -1774,20 +1864,6 @@ export interface TypesetChangeProposal {
   reviewDraft?: string | null;
 }
 
-export interface TypesetHistorySummary {
-  id: string;
-  path: string;
-  version: string;
-  label: string | null;
-  reason: string;
-  createdAtMs: number;
-  bytes: number;
-}
-
-export interface TypesetHistoryEntry extends TypesetHistorySummary {
-  content: string;
-}
-
 export interface TypesetRevisionFile {
   path: string;
   contentHash: string;
@@ -1918,19 +1994,6 @@ export const typesetChangeProposalLoad = (path: string) =>
 export const typesetChangeProposalClear = (path: string) =>
   isFilePreviewMode() ? preview(undefined) : invoke<void>("typeset_change_proposal_clear", { path });
 
-export const typesetHistoryCreate = (path: string, content: string, reason: string, label?: string | null) =>
-  isFilePreviewMode()
-    ? preview<TypesetHistorySummary>({ id: String(Date.now()), path, version: "preview", label: label ?? null, reason, createdAtMs: Date.now(), bytes: content.length })
-    : invoke<TypesetHistorySummary>("typeset_history_create", { path, content, label: label ?? null, reason });
-
-export const typesetHistoryList = (path: string) =>
-  isFilePreviewMode() ? preview<TypesetHistorySummary[]>([]) : invoke<TypesetHistorySummary[]>("typeset_history_list", { path });
-
-export const typesetHistoryRead = (path: string, id: string) =>
-  isFilePreviewMode()
-    ? Promise.reject(new Error("No Typeset history is available in preview mode."))
-    : invoke<TypesetHistoryEntry>("typeset_history_read", { path, id });
-
 const previewRevision = (input: TypesetRevisionCaptureInput = {}): TypesetProjectRevision => ({
   id: `preview-rev-${Date.now()}`,
   parentRevisionId: null,
@@ -1957,6 +2020,12 @@ export const typesetRevisionCompare = (baseRevisionId: string, targetRevisionId:
   isFilePreviewMode()
     ? preview<TypesetRevisionComparison>({ baseRevisionId, targetRevisionId, operations: [] })
     : invoke<TypesetRevisionComparison>("typeset_revision_compare", { baseRevisionId, targetRevisionId });
+
+/** A revision's recorded text for one file (by content hash); null for binary or very large files. */
+export const typesetRevisionBlobText = (contentHash: string) =>
+  isFilePreviewMode()
+    ? preview<string | null>(null)
+    : invoke<string | null>("typeset_revision_blob_text", { contentHash });
 
 export const typesetRevisionRestoreFile = (revisionId: string, path: string) =>
   isFilePreviewMode()
@@ -2117,7 +2186,41 @@ export interface TypesetComment {
   resolved: boolean;
   createdAtMs: number;
   updatedAtMs: number;
+  /** The discussion under the comment; absent on comments made before replies. */
+  replies?: TypesetCommentReply[];
 }
+
+export interface TypesetCommentReply {
+  /** Empty for a new reply; the backend stamps id and time. */
+  id: string;
+  body: string;
+  author: string;
+  origin: "user" | "chat" | "reviewer" | string;
+  createdAtMs: number;
+}
+
+/** A tracked insertion or deletion as stored, with its surrounding text. */
+export interface TypesetTrackedChangeRecord {
+  id: string;
+  kind: "insert" | "delete";
+  from: number;
+  to: number;
+  text: string;
+  before: string;
+  after: string;
+  author: string;
+  createdAtMs: number;
+}
+
+export const typesetTrackedChangesLoad = (path: string) =>
+  isFilePreviewMode()
+    ? preview<TypesetTrackedChangeRecord[]>([])
+    : invoke<TypesetTrackedChangeRecord[]>("typeset_tracked_changes_load", { path });
+
+export const typesetTrackedChangesSave = (path: string, changes: TypesetTrackedChangeRecord[]) =>
+  isFilePreviewMode()
+    ? preview<void>(undefined)
+    : invoke<void>("typeset_tracked_changes_save", { path, changes });
 
 export const typesetCommentsList = (path: string) =>
   isFilePreviewMode() ? preview<TypesetComment[]>([]) : invoke<TypesetComment[]>("typeset_comments_list", { path });
@@ -2130,15 +2233,41 @@ export const typesetCommentUpsert = (path: string, comment: TypesetComment) =>
 export const typesetCommentDelete = (path: string, id: string) =>
   isFilePreviewMode() ? preview(undefined) : invoke<void>("typeset_comment_delete", { path, id });
 
-export const typesetProjectSearch = (query: string, caseSensitive = false) =>
+/** Typeset choices stored with the workspace, so the agent's LaTeXCompile honours them too. */
+export interface TypesetProjectSettings {
+  mainDocument?: string | null;
+  engine?: "pdflatex" | "xelatex" | "lualatex" | null;
+}
+
+export const typesetProjectSettingsRead = () =>
+  isFilePreviewMode()
+    ? preview<TypesetProjectSettings>({})
+    : invoke<TypesetProjectSettings>("typeset_project_settings_read");
+
+export const typesetProjectSettingsWrite = (settings: TypesetProjectSettings) =>
+  isFilePreviewMode()
+    ? preview<void>(undefined)
+    : invoke<void>("typeset_project_settings_write", {
+      settings: {
+        ...(settings.mainDocument ? { mainDocument: settings.mainDocument } : {}),
+        ...(settings.engine ? { engine: settings.engine } : {}),
+      },
+    });
+
+/**
+ * Search the LaTeX sources of one project. `scopePath` is the project folder
+ * (workspace-relative; `""`/null is the workspace root). Other papers in the
+ * workspace are never searched or replaced.
+ */
+export const typesetProjectSearch = (query: string, caseSensitive = false, scopePath: string | null = null) =>
   isFilePreviewMode()
     ? preview<TypesetProjectSearchMatch[]>([])
-    : invoke<TypesetProjectSearchMatch[]>("typeset_project_search", { query, caseSensitive });
+    : invoke<TypesetProjectSearchMatch[]>("typeset_project_search", { query, caseSensitive, scopePath });
 
-export const typesetProjectReplace = (query: string, replacement: string, caseSensitive = false) =>
+export const typesetProjectReplace = (query: string, replacement: string, caseSensitive = false, scopePath: string | null = null) =>
   isFilePreviewMode()
     ? preview<TypesetProjectReplaceResult>({ filesChanged: 0, replacements: 0 })
-    : invoke<TypesetProjectReplaceResult>("typeset_project_replace", { query, replacement, caseSensitive });
+    : invoke<TypesetProjectReplaceResult>("typeset_project_replace", { query, replacement, caseSensitive, scopePath });
 
 /** Copy a user-selected file into the active project's durable chat uploads. */
 export const chatImportAttachment = (sourcePath: string) =>
@@ -2156,15 +2285,24 @@ export const chatImportAttachmentData = (sourceName: string, data: Uint8Array) =
   });
 
 export interface ImportedTypesetImage {
+  /** Workspace path of the stored image. */
   path: string;
+  /** What to write in `\includegraphics`: relative to the root document's folder. */
+  includePath?: string;
   name: string;
   bytes: number;
 }
 
-/** Store a clipboard image in the project's portable `figures/` directory. */
-export const typesetImportImageData = (sourceName: string, data: Uint8Array) =>
+/**
+ * Store a clipboard image in `figures/` beside `documentPath` (the root
+ * document TeX compiles; the workspace's `figures/` when omitted).
+ */
+export const typesetImportImageData = (sourceName: string, data: Uint8Array, documentPath?: string | null) =>
   tauriInvoke<ImportedTypesetImage>("typeset_import_image_data", data, {
-    headers: { "x-somniq-image-name": utf8Base64(sourceName) },
+    headers: {
+      "x-somniq-image-name": utf8Base64(sourceName),
+      ...(documentPath ? { "x-somniq-image-document": utf8Base64(documentPath) } : {}),
+    },
   });
 
 export const fileOpen = (path: string) =>
@@ -2369,6 +2507,20 @@ export const chatPermissionGet = (sessionId: string, projectId?: string) =>
   invoke<PermissionModeView>("chat_permission_get", { sessionId, projectId: projectId ?? null });
 export const chatPermissionSet = (sessionId: string, mode: string) =>
   invoke<PermissionModeView>("chat_permission_set", { sessionId, mode });
+/** Computer-use mode: the session's tools shrink to an allow-list and an
+ *  on-screen indicator shows while its turns run. In memory, per session. */
+export const chatComputerUseGet = (sessionId: string) =>
+  invoke<boolean>("chat_computer_use_get", { sessionId });
+export const chatComputerUseSet = (sessionId: string, enabled: boolean) =>
+  invoke<boolean>("chat_computer_use_set", { sessionId, enabled });
+export const computerControlStatus = () =>
+  invoke<import("../computerControl/indicatorCopy").ControlStatus>("computer_control_status");
+export const computerControlStop = () => invoke<number>("computer_control_stop");
+/** Answer a window-access card: the chosen window's handle, or null to refuse. */
+export const computerAccessRespond = (toolUseId: string, hwnd: number | null) =>
+  invoke<void>("computer_access_respond", { toolUseId, hwnd });
+export const computerAccessPending = (sessionId: string) =>
+  invoke<import("../chat/ComputerUseControls").ComputerAccessRequest[]>("computer_access_pending", { sessionId });
 export const chatPermissionRespond = (promptId: string, allow: boolean) =>
   invoke<void>("chat_permission_respond", { promptId, allow });
 export const chatQuestionRespond = (toolUseId: string, answer: string) =>
@@ -2566,6 +2718,8 @@ export interface ChatSendRequest {
   /** Set only for the first local message after the user pressed Stop. */
   previousTurnCancelled?: boolean;
   editorContext?: ChatEditorContext;
+  /** Plugin updates handed to this turn, shown to the model as labelled data. */
+  pluginEvents?: import("./plugins").PluginEvent[];
 }
 
 export interface ChatEditorContext {
@@ -2685,7 +2839,7 @@ export const onChatThinkingDelta = (handler: (event: ChatThinkingEvent) => void)
 export const onChatTool = (
   handler: (t: ChatToolCallEvent) => void,
 ) => listen<ChatToolCallEvent>("chat-tool", (e) => handler(e.payload));
-/** A streamed or re-announced tool call. `ready` and `pluginApproval` come
+/** A streamed or re-announced tool call. `ready` and the approval cards come
  *  only once the backend is waiting on the call. */
 export interface ChatToolCallEvent {
   sessionId: string;
@@ -2694,7 +2848,17 @@ export interface ChatToolCallEvent {
   input: string;
   ready?: boolean;
   pluginApproval?: PluginApprovalCard;
+  scheduleApproval?: ScheduleApprovalCard;
+  jobApproval?: JobApprovalCard;
+  clusterApproval?: import("./cluster").ClusterApprovalCard;
 }
+/** The backend began executing a call. `chat-tool` only means requested. */
+export const onChatToolStart = (
+  handler: (t: { sessionId: string; id: string; name: string }) => void,
+) => listen<{ sessionId: string; id: string; name: string }>(
+  "chat-tool-start",
+  (e) => handler(e.payload),
+);
 export const onChatToolProgress = (
   handler: (t: { sessionId: string; id?: string; name: string } & ChatToolProgress) => void,
 ) =>
@@ -2722,6 +2886,13 @@ export interface ChatModelRetryEvent {
 }
 export const onChatModelRetry = (handler: (event: ChatModelRetryEvent) => void) =>
   listen<ChatModelRetryEvent>("chat-model-retry", (e) => handler(e.payload));
+/** The turn is compacting history before it can ask the model. */
+export interface ChatCompactionEvent {
+  sessionId: string;
+  phase: "started" | "finished";
+}
+export const onChatCompaction = (handler: (event: ChatCompactionEvent) => void) =>
+  listen<ChatCompactionEvent>("chat-compaction", (e) => handler(e.payload));
 export const onChatPermissionRequest = (handler: (event: ChatPermissionRequestEvent) => void) =>
   listen<ChatPermissionRequestEvent>("chat-permission-request", (e) => handler(e.payload));
 export const onChatPermissionResolved = (handler: (event: ChatPermissionResolvedEvent) => void) =>

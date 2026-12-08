@@ -8,7 +8,7 @@ import LibraryActionMenu from "./LibraryActionMenu";
 export default function LibraryTopbar({
   filter, searchRef, navigationOpen, detailsOpen, onFilterChange, onToggleNavigation,
   onToggleDetails, onRefresh, onActivity, onSettings, onDiscover, onCreateItem,
-  onImportBibliography, onImportPdf, onAddIdentifier,
+  onImportBibliography, onImportZotero, onImportPdf, onAddIdentifier,
 }: {
   filter: string;
   searchRef: RefObject<HTMLInputElement>;
@@ -23,6 +23,7 @@ export default function LibraryTopbar({
   onDiscover: () => void;
   onCreateItem: () => void;
   onImportBibliography: () => void;
+  onImportZotero: () => void;
   onImportPdf: () => void;
   onAddIdentifier: () => void;
 }) {
@@ -58,6 +59,7 @@ export default function LibraryTopbar({
       <LibraryActionMenu label={ui.add} icon="plus" showLabel primary actions={[
         { id: "pdf", label: copy.table.importPdf, description: ui.importPdfHint, icon: "upload", onSelect: onImportPdf },
         { id: "bibliography", label: copy.table.importBibliography, description: ui.importBibliographyHint, icon: "library", onSelect: onImportBibliography },
+        { id: "zotero", label: copy.zotero.menuLabel, description: copy.zotero.menuHint, icon: "library", onSelect: onImportZotero },
         { id: "identifier", label: copy.table.addIdentifier, description: ui.identifierHint, icon: "search", onSelect: onAddIdentifier },
         { id: "manual", label: copy.table.newItem, description: ui.manualHint, icon: "edit", onSelect: onCreateItem },
       ]} />

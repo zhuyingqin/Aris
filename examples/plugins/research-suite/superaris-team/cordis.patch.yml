@@ -1,0 +1,22 @@
+# Ships the team skill and starts server.py as a stdio MCP server.
+# Arguments starting with ./ resolve inside the installed snapshot. The server
+# reads and writes the project's .aris/team/ ledger through
+# SOMNIQ_WORKSPACE_ROOT (package.json declares workspace write); its working
+# directory is its own data directory. On macOS and Linux use python3.
+# SomniQ keeps its own skill roots, so includeDefaultRoots stays false.
+- insert:
+    - id: skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        includeDefaultRoots: false
+        customSkillDirs:
+          - ./skills
+    - id: mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        transport: stdio
+        serverName: superaris-team
+        command: python
+        args:
+          - ./server.py
+        toolCallTimeoutMs: 30000

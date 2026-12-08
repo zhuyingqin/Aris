@@ -301,7 +301,7 @@ fn task_plan_hook_feedback_does_not_hide_or_replace_the_successful_snapshot() {
     if let ContentBlock::ToolResult { output, .. } = &mut block {
         output.push_str("\n\nHook feedback:\nChecked tool output.\n{\"newTodos\": []}");
     }
-    completion.observe(&block);
+    completion.observe(&block, true);
     assert!(completion
         .next_check()
         .unwrap()
@@ -315,19 +315,19 @@ fn task_plan_only_successful_valid_canonical_results_change_completion_state() {
         "TodoWrite",
         json!({"newTodos": plan("pending")}),
         true,
-    ));
+    ), true);
     assert!(completion.next_check().is_none());
-    completion.observe(&plan_result("pending"));
+    completion.observe(&plan_result("pending"), true);
     completion.observe(&result(
         "TodoWrite",
         json!({"newTodos": plan("completed")}),
         true,
-    ));
+    ), true);
     completion.observe(&result(
         "TodoWrite",
         json!({"newTodos": [{"content": "bad"}]}),
         false,
-    ));
+    ), true);
     assert!(completion
         .next_check()
         .unwrap()
@@ -336,17 +336,17 @@ fn task_plan_only_successful_valid_canonical_results_change_completion_state() {
         "TodoWrite",
         json!({"new_todos": plan("completed")}),
         false,
-    ));
+    ), true);
     assert!(completion.next_check().is_none());
 }
 
 #[test]
 fn task_plan_continuations_are_bounded_even_when_tools_keep_succeeding() {
     let mut completion = TaskPlanCompletion::default();
-    completion.observe(&plan_result("in_progress"));
+    completion.observe(&plan_result("in_progress"), true);
     for _ in 0..MAX_PLAN_CONTINUATIONS {
         assert!(completion.next_check().is_some());
-        completion.observe(&result("read_file", json!({"content": "same file"}), false));
+        completion.observe(&result("read_file", json!({"content": "same file"}), false), true);
     }
     assert!(completion.next_check().is_none());
 }
@@ -354,25 +354,25 @@ fn task_plan_continuations_are_bounded_even_when_tools_keep_succeeding() {
 #[test]
 fn task_plan_unchanged_updates_and_tool_search_do_not_rearm_a_stalled_check() {
     let mut completion = TaskPlanCompletion::default();
-    completion.observe(&plan_result("pending"));
+    completion.observe(&plan_result("pending"), true);
     assert!(completion.next_check().is_some());
-    completion.observe(&plan_result("pending"));
+    completion.observe(&plan_result("pending"), true);
     completion.observe(&result(
         "ToolSearch",
         json!({"tools": ["read_file"]}),
         false,
-    ));
+    ), true);
     assert!(completion.next_check().is_none());
 }
 
 #[test]
 fn task_plan_reopened_step_rearms_even_when_it_matches_an_earlier_snapshot() {
     let mut completion = TaskPlanCompletion::default();
-    completion.observe(&plan_result("pending"));
+    completion.observe(&plan_result("pending"), true);
     assert!(completion.next_check().is_some());
-    completion.observe(&plan_result("completed"));
+    completion.observe(&plan_result("completed"), true);
     assert!(completion.next_check().is_none());
-    completion.observe(&plan_result("pending"));
+    completion.observe(&plan_result("pending"), true);
     assert!(completion.next_check().is_some());
     assert!(completion.next_check().is_none());
 }
@@ -478,9 +478,25 @@ fn task_plan_carried_plan_yields_to_the_plan_written_in_this_turn() {
         .next_check()
         .unwrap()
         .contains("The user asked to continue the earlier task"));
-    completion.observe(&plan_result("in_progress"));
+    completion.observe(&plan_result("in_progress"), true);
     let check = completion.next_check().unwrap();
     assert!(check.contains("The successful TodoWrite snapshot for this user turn"));
-    completion.observe(&plan_result("completed"));
+    completion.observe(&plan_result("completed"), true);
     assert!(completion.next_check().is_none());
+}
+
+#[test]
+fn task_plan_results_without_new_evidence_do_not_rearm_an_answered_check() {
+    // The executor answered the check (a blocker, say); re-reading files or
+    // repeating searches that show nothing new is not progress and must not
+    // send "continue" again. A result with new evidence does re-arm it.
+    let mut completion = TaskPlanCompletion::default();
+    completion.observe(&plan_result("in_progress"), true);
+    assert!(completion.next_check().is_some());
+    for _ in 0..5 {
+        completion.observe(&result("read_file", json!({"content": "same file"}), false), false);
+        assert!(completion.next_check().is_none());
+    }
+    completion.observe(&result("read_file", json!({"content": "new file"}), false), true);
+    assert!(completion.next_check().is_some());
 }

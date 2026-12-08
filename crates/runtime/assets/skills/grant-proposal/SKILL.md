@@ -1,659 +1,234 @@
 ---
 name: grant-proposal
-description: "Draft a structured grant proposal from research ideas and literature. Supports KAKENHI (Japan), NSF (US), NSFC (China, including 面上/青年/优青/杰青/海外优青/重点), ERC (EU), DFG (Germany), SNSF (Switzerland), ARC (Australia), NWO (Netherlands), and generic formats. Use when user says \"write grant\", \"grant proposal\", \"申請書\", \"write KAKENHI\", \"科研費\", \"基金申请\", \"写基金\", \"NSF proposal\", or wants to turn research ideas into a funding application."
+description: "Draft a grant proposal (KAKENHI, NSF, NSFC 面上/青年/优青/杰青, ERC, DFG, SNSF, ARC, NWO, generic) from research ideas and literature. Use for \"写基金\", \"基金申请\", \"科研費\", \"申請書\", \"grant proposal\"."
 argument-hint: "[research-direction — grant-type] [— style-ref: <source>]"
-allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, WebSearch, WebFetch, LlmReview, Agent, Skill
+allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, WebSearch, WebFetch, LlmReview, SomniImage, Agent, Skill
 ---
 
-# Grant Proposal: From Research Ideas to Fundable Application
+# Grant Proposal: From Research Ideas to a Fundable Application
 
 Draft a grant proposal based on: **$ARGUMENTS**
 
-## Overview
-
-This skill turns validated research ideas into a structured, reviewer-ready grant proposal. It chains sub-skills into a grant-specific pipeline:
-
 ```
-/research-lit → /novelty-check → [structure design] → [draft] → /research-review → [revise] → GRANT_PROPOSAL.md
-  (survey)      (verify gap)     (aims + matrix)     (prose)    (panel review)     (fix)      (done!)
+/literature-search → /novelty-check → aims + matrix → draft → panel review → revise → GRANT_PROPOSAL.md
 ```
 
-**This is a parallel branch, not part of the linear Workflow 1→1.5→2→3 pipeline.** After `/idea-discovery` produces validated ideas, the user can either:
-- Go to `/experiment-bridge` → `/auto-review-loop` → `/paper-writing` (implement & publish)
-- Go to `/grant-proposal` (write funding application first, then implement after funding)
-
-```
-                    ┌→ /experiment-bridge → /auto-review-loop → /paper-writing  (publish track)
-/idea-discovery ────┤
-                    └→ /grant-proposal → [get funded] → /experiment-bridge → ...  (funding track)
-```
-
-Grant proposals argue for **future work** (feasibility + potential), not completed work (results + claims). This skill handles the unique requirements of grant writing: narrative arc design, reviewer-facing structure, budget justification, timeline planning, and agency-specific formatting.
+This is the funding track beside the publish track: after `/idea-discovery`,
+either implement and publish (`/experiment-bridge` → `/auto-review-loop` →
+`/paper-writing`) or write this proposal first. A grant argues for **future
+work** — feasibility and potential — not completed results.
 
 ## Constants
 
-- **GRANT_TYPE = `KAKENHI`** — Default grant type. Supported: `KAKENHI`, `NSF`, `NSFC`, `ERC`, `DFG`, `SNSF`, `ARC`, `NWO`, `GENERIC`. Override via argument (e.g., `/grant-proposal "topic — NSF"`).
-- **GRANT_SUBTYPE = `auto`** — Sub-type within the grant agency. Examples: KAKENHI `Start-up`/`Wakate`/`Kiban-B`; NSFC `Youth`/`Excellent-Youth`/`Distinguished`/`Overseas`/`Key`; NSF `CAREER`/`CRII`/`Standard`. Auto-detected from argument or defaults to the most common sub-type.
-- **REVIEWER_MODEL = `configured reviewer`** — Model used via `LlmReview` for proposal review. Set in SomniQ Settings; omit the `model` field when calling.
-- **OUTPUT_FORMAT = `markdown`** — Output format. Supported: `markdown`, `latex`. LaTeX uses grant-specific templates when available.
-- **MAX_REVIEW_ROUNDS = 2** — Maximum external review-revise cycles before finalizing.
-- **OUTPUT_DIR = `grant-proposal/`** — Directory for generated proposal files.
-- **LANGUAGE = `auto`** — Output language. Auto-detected from grant type: KAKENHI→Japanese, NSF→English, NSFC→Chinese, ERC→English, DFG→English (or German), SNSF→English, ARC→English, NWO→English. Override explicitly if needed.
-- **AUTO_PROCEED = false** — At each checkpoint, **always wait for explicit user confirmation** before proceeding. Grant proposals require PI-specific judgment at every stage. Set `true` only if user explicitly requests fully autonomous mode.
+- **GRANT_TYPE = `KAKENHI`** — `KAKENHI`, `NSF`, `NSFC`, `ERC`, `DFG`, `SNSF`, `ARC`, `NWO`, `GENERIC`.
+- **GRANT_SUBTYPE = `auto`** — e.g. KAKENHI `Start-up`/`Wakate`/`Kiban-B`; NSFC `Youth`/`Excellent-Youth`/`Distinguished`/`Overseas`/`Key`; NSF `CAREER`/`CRII`/`Standard`. Detected from the argument, else the agency's most common type.
+- **OUTPUT_FORMAT = `markdown`** (`latex` on request), **OUTPUT_DIR = `grant-proposal/`**.
+- **MAX_REVIEW_ROUNDS = 2**. Reviewer = the one configured in SomniQ Settings via `LlmReview` (omit `model`).
+- **LANGUAGE = `auto`** — KAKENHI → Japanese, NSFC → Chinese, DFG → English or German, others → English.
+- **AUTO_PROCEED = false** — proposals need PI judgment; wait at each 🚦 checkpoint unless the user asks for an autonomous run.
 
-> 💡 These are defaults. Override by telling the skill, e.g., `/grant-proposal "topic — NSF CAREER, latex output"` or `/grant-proposal "topic — NSFC Youth, language: English"`.
+> 💡 `/grant-proposal "topic — NSF CAREER, latex output"` · `/grant-proposal "topic — NSFC Youth, language: English"`
 
-## Optional: Style reference (`— style-ref: <source>`, opt-in)
+## Optional: style reference (`— style-ref: <source>`)
 
-Lets the PI steer the proposal's **structural** layout (section order tendency, paragraph length, figure density, citation style) toward a successful past proposal or paper they'd like to mirror. **Default OFF — when the user does not pass `— style-ref`, do nothing differently from before.**
-
-Only when `— style-ref: <source>` appears in `$ARGUMENTS`, run the helper FIRST, before drafting:
+Off unless passed. Then, before drafting:
 
 ```bash
-# Resolve $STYLE_HELPER via the canonical strict-safe chain (see
-# shared-references/integration-contract.md §2). Policy A — gate:
-# unresolved helper means --style-ref cannot be satisfied, so abort.
 STYLE_HELPER=""
-for candidate in "$HOME/.config/SomniQ/tools/extract_paper_style.py" "${ARIS_CACHE_DIR:-.}/tools/extract_paper_style.py" "tools/extract_paper_style.py"; do
-  [ -f "$candidate" ] && { STYLE_HELPER="$candidate"; break; }
+for c in "$HOME/.config/SomniQ/tools/extract_paper_style.py" "${ARIS_CACHE_DIR:-.}/tools/extract_paper_style.py"; do
+  [ -f "$c" ] && { STYLE_HELPER="$c"; break; }
 done
-[ -n "$STYLE_HELPER" ] || {
-  echo "ERROR: extract_paper_style.py not resolved. Checked ~/.config/SomniQ/tools/, \$ARIS_CACHE_DIR/tools/, and ./tools/." >&2
-  echo "       Fix: reinstall SomniQ so the bundled helpers extract, or drop a copy at ~/.config/SomniQ/tools/." >&2
-  echo "       --style-ref cannot be satisfied; aborting." >&2
-  exit 1
-}
+[ -n "$STYLE_HELPER" ] || { echo "ERROR: extract_paper_style.py not found; --style-ref cannot be satisfied." >&2; exit 1; }
 STYLE_STATUS=0
 CACHE=$(python3 "$STYLE_HELPER" --source "<source>") || STYLE_STATUS=$?
 case "$STYLE_STATUS" in
-  0) ;;                                       # use $CACHE/style_profile.md as structural guidance
+  0) ;;                                                    # use $CACHE/style_profile.md
   2) echo "warning: style-ref skipped (missing optional dep)" >&2 ;;
-  3) echo "error: --style-ref source failed; aborting proposal" >&2 ; exit 1 ;;
-  *) echo "error: helper failed unexpectedly; aborting proposal" >&2 ; exit 1 ;;
+  *) echo "error: style-ref failed; aborting proposal" >&2 ; exit 1 ;;
 esac
 ```
 
-Sources accepted: local TeX dir / file, local PDF, arXiv id, http(s) URL. Overleaf URLs/IDs are rejected — clone the project locally first and pass the local path.
+Sources: local TeX dir/file, PDF, arXiv id, http(s) URL (clone Overleaf projects
+locally first). Use the profile only for paragraph length, figure budget and
+citation density; the agency's mandated section order always wins. Never copy
+prose, claims, vision statements or budget items from the reference (it may be
+someone else's funded proposal), and never give it to the Reviewer.
 
-**Strict rules** (full contract in `tools/extract_paper_style.py` docstring):
+## Agency specifications
 
-- Use `style_profile.md` to align paragraph length tendency, figure budget, and citation density. Grant-type-mandated section order (KAKENHI 研究目的 → 研究計画・方法 → 準備状況, NSF Intellectual Merit → Broader Impacts, etc.) **always takes precedence** — the agency template wins, the style ref only refines secondary structure.
-- **Never copy proposal prose, claims, vision statements, or budget items** from anything reachable through the cache. The reference might be someone else's funded proposal; reproducing language risks plagiarism.
-- **Never pass `— style-ref` (or the cache contents) to the reviewer sub-agent** when it scores the draft — the proposal must be judged on its own merits.
+| Agency | Sections | Review criteria | Norms |
+|---|---|---|---|
+| **KAKENHI** (JSPS) | 研究目的, 研究計画・方法, 準備状況, 人権の保護 (if applicable) | 学術的重要性, 独創性, 研究計画の妥当性, 研究遂行能力 | Sub-types 基盤 A/B/C, 若手, スタート支援, 国際共同, 学術変革, 挑戦的, DC1/DC2. Yearly milestones, budget woven into the plan, 社会的意義, concrete outputs, related KAKEN projects |
+| **NSF** | Project Summary (1 p), Project Description (≤ 15 p), References, Biosketch, Budget Justification, Data Management Plan | Intellectual Merit, Broader Impacts | Standard, CAREER, CRII, RAPID, EAGER. Aim-based, preliminary data expected, concrete Broader Impacts, Results from Prior Support |
+| **NSFC** (国自然) | 立项依据, 研究内容, 研究目标, 研究方案, 可行性分析, 创新性, 预期成果, 研究基础 | 科学意义, 创新性, 可行性, 研究队伍 | 面上 (scientific problem + accumulation); 青年 ≤35 (independence, potential); 优青 ≤38; 杰青 ≤45 (international-leading); 海外优青 (overseas record + return plan); 重点 (systematic depth). 国际前沿 positioning, detailed feasibility, the PI's own publications; 研究基础 is critical |
+| **ERC** | Extended Synopsis (5 p), Part B2 (15 p) | Ground-breaking nature, Methodology, PI track record | Starting (2–7 y post-PhD), Consolidator (7–12), Advanced. High-risk/high-gain, WP/deliverable/milestone table, Gantt |
+| **DFG** | State of the Art, Objectives, Work Programme, Bibliography, CV | Quality, Originality, Feasibility, PI qualification | English or German |
+| **SNSF** | Summary, Research Plan, Timetable, Budget | Relevance, Originality, Feasibility, Track record | — |
+| **ARC** | Project Description, Feasibility, Benefit, Budget | Research quality, Feasibility, Benefit to Australia | — |
+| **NWO** | Summary, Proposed Research, Knowledge Utilisation | Quality, Innovative character, Knowledge utilisation | — |
+| **GENERIC** | User-supplied: `— GENERIC, sections: Background\|Methods\|Impact, language: English` | User-supplied | — |
 
-## Grant Type Specifications
+## State
 
-### KAKENHI (Japan — JSPS)
-
-| Field | Detail |
-|-------|--------|
-| **Sections** | 研究目的 (Research Objective), 研究計画・方法 (Plan & Methods), 準備状況 (Preparation Status), 人権の保護 (Ethics, if applicable) |
-| **Sub-types** | 基盤研究 A/B/C (Kiban), 若手研究 (Wakate), 研究活動スタート支援 (Start-up), 国際共同研究 (International), 学術変革領域 (Transformative), 挑戦的研究 (Challenging), DC1/DC2 (doctoral) |
-| **Language** | Japanese (English technical terms acceptable) |
-| **Review criteria** | 学術的重要性 (academic significance), 独創性 (originality), 研究計画の妥当性 (plan feasibility), 研究遂行能力 (PI capability) |
-| **Cultural norms** | Explicit yearly milestones (Year 1 / Year 2), budget justification integrated into plan, emphasize 社会的意義 (societal significance), concrete expected outputs (papers, datasets), reference KAKEN database for related funded projects |
-
-### NSF (US)
-
-| Field | Detail |
-|-------|--------|
-| **Sections** | Project Summary (1p), Project Description (15p max), References Cited, Biographical Sketch, Budget Justification, Data Management Plan |
-| **Sub-types** | Standard Grant, CAREER (early career), CRII (research initiation), RAPID, EAGER |
-| **Language** | English |
-| **Review criteria** | Intellectual Merit, Broader Impacts |
-| **Cultural norms** | Aim-based structure (Aim 1/2/3), preliminary data strongly expected, broader impacts must be concrete and specific (not generic "benefit society"), Results from Prior Support section |
-
-### NSFC (China — 国家自然科学基金)
-
-| Field | Detail |
-|-------|--------|
-| **Sections** | 立项依据 (Rationale & Significance), 研究内容 (Content), 研究目标 (Objectives), 研究方案 (Plan & Methods), 可行性分析 (Feasibility), 创新性 (Innovation Points), 预期成果 (Expected Outcomes), 研究基础 (PI Foundation & Track Record) |
-| **Sub-types** | 面上项目 (General Program) — emphasis on scientific problem and research accumulation; 青年基金 (Young Scientists Fund) — age ≤35, emphasis on independence and growth potential; 优秀青年基金/优青 (Excellent Young Scientists) — age ≤38, emphasis on outstanding achievements; 杰出青年基金/杰青 (Distinguished Young Scientists) — age ≤45, emphasis on international-leading level; 海外优青 (Overseas Excellent Young Scientists) — emphasis on overseas experience and return contribution plan; 重点项目 (Key Program) — emphasis on systematic in-depth research |
-| **Language** | Chinese |
-| **Review criteria** | 科学意义 (scientific significance), 创新性 (innovation), 可行性 (feasibility), 研究队伍 (team qualification) |
-| **Cultural norms** | Heavy emphasis on 国际前沿 (international frontier) positioning, detailed feasibility analysis, explicit citation of applicant's prior publications, 研究基础 section is critical for demonstrating PI capability |
-
-### ERC (EU — European Research Council)
-
-| Field | Detail |
-|-------|--------|
-| **Sections** | Extended Synopsis (5p), Scientific Proposal Part B2 (15p) |
-| **Sub-types** | Starting Grant (2-7 years post-PhD), Consolidator Grant (7-12 years), Advanced Grant (established leaders) |
-| **Language** | English |
-| **Review criteria** | Ground-breaking nature, Methodology, PI track record |
-| **Cultural norms** | Emphasis on "high-risk/high-gain", methodology table with WP/deliverables/milestones, Gantt chart expected, strong PI narrative |
-
-### DFG (Germany — Deutsche Forschungsgemeinschaft)
-
-| Field | Detail |
-|-------|--------|
-| **Sections** | State of the Art, Objectives, Work Programme, Bibliography, CV |
-| **Language** | English or German |
-| **Review criteria** | Scientific quality, Originality, Feasibility, PI qualification |
-
-### SNSF (Switzerland — Swiss National Science Foundation)
-
-| Field | Detail |
-|-------|--------|
-| **Sections** | Summary, Research Plan, Timetable, Budget |
-| **Language** | English |
-| **Review criteria** | Scientific relevance, Originality, Feasibility, Track record |
-
-### ARC (Australia — Australian Research Council)
-
-| Field | Detail |
-|-------|--------|
-| **Sections** | Project Description, Feasibility, Benefit, Budget |
-| **Language** | English |
-| **Review criteria** | Research quality, Feasibility, Benefit to Australia |
-
-### NWO (Netherlands — Dutch Research Council)
-
-| Field | Detail |
-|-------|--------|
-| **Sections** | Summary, Proposed Research, Knowledge Utilisation |
-| **Language** | English |
-| **Review criteria** | Scientific quality, Innovative character, Knowledge utilisation |
-
-### GENERIC
-
-For any grant not listed above. User provides section names, page limits, and review criteria via argument:
-
-```
-/grant-proposal "topic — GENERIC, sections: Background|Methods|Impact, language: English"
-```
-
-## State Persistence (Compact Recovery)
-
-Grant proposal drafting is a long task that may trigger context compaction. Persist state to `grant-proposal/GRANT_STATE.json` after each phase:
-
-```json
-{
-  "phase": 2,
-  "grant_type": "KAKENHI",
-  "grant_subtype": "Start-up",
-  "language": "Japanese",
-  "gap_statement": "...",
-  "aims_count": 3,
-  "status": "in_progress",
-  "timestamp": "2026-03-18T15:00:00"
-}
-```
-
-**Write this file at the end of every phase.** On invocation, check for this file:
-- If absent or `status: "completed"` → fresh start
-- If `status: "in_progress"` and within 24h → **resume** from saved phase (read `GRANT_PROPOSAL.md` and `GRANT_REVIEW.md` to restore context)
-- If older than 24h → fresh start (stale state)
-
-On completion, set `"status": "completed"`.
+Write `grant-proposal/GRANT_STATE.json` at the end of every phase
+(`phase`, `grant_type`, `grant_subtype`, `language`, `gap_statement`,
+`aims_count`, `status`, `timestamp`). On start: absent or `completed` → fresh;
+`in_progress` < 24 h → resume (re-read `GRANT_PROPOSAL.md`, `GRANT_REVIEW.md`);
+older → fresh. Set `completed` at the end.
 
 ## Workflow
 
-### Phase 0: Input Parsing & Context Gathering
-
-Parse `$ARGUMENTS` to extract:
-
-1. **Research direction/idea** — may reference existing files or be a freeform description
-2. **Grant type** — detect from keywords (e.g., "科研費"→KAKENHI, "NSF"→NSF, "国自然"→NSFC, "基金"→NSFC)
-3. **Grant sub-type** — detect from keywords (e.g., "Start-up", "若手", "青年", "CAREER", "优青", "海外优青")
-4. **Overrides** — output format, language, review rounds
-
-Then gather context from the project directory:
-
-1. Read `idea-stage/IDEA_REPORT.md` if it exists (from `/idea-discovery`); fall back to `./IDEA_REPORT.md` if not found
-2. Read `refine-logs/FINAL_PROPOSAL.md` if it exists (from `/research-refine`)
-3. Read `refine-logs/EXPERIMENT_PLAN.md` if it exists (from `/experiment-plan`)
-4. Read `review-stage/AUTO_REVIEW.md` if it exists (from `/auto-review-loop` — prior review feedback is gold for grants); fall back to `./AUTO_REVIEW.md` if not found
-5. Read `NARRATIVE_REPORT.md` or `STORY.md` if they exist
-6. Read any existing literature notes or survey documents
-7. Scan for the user's publication list (e.g., `publications.md`, `cv.md`, `bio.md`, `CV.pdf`)
-8. Check for `grant-proposal/GRANT_STATE.json` (resume from prior interrupted run)
-
-If insufficient context exists:
-- No research idea at all → suggest running `/idea-discovery` first
-- No literature survey → will invoke `/research-lit` inline in Phase 1
-- No publication list → leave PI qualification section with `[TODO: Add publications]` placeholders
-- Has review-stage/AUTO_REVIEW.md → extract reviewer feedback and use it to strengthen the feasibility narrative
-
-### Phase 1: Literature & Landscape Positioning
-
-Invoke `/research-lit` to ground the proposal in real literature, then search for competing funded projects:
-
-```
-/research-lit "$ARGUMENTS"
-```
-
-**What this does:**
-- Reuse existing surveys if `/research-lit` was already run and notes exist
-- Otherwise invoke `/research-lit` for multi-source literature search (arXiv, Scholar, Zotero, local PDFs)
-- Search for **funded projects** in the same area via WebSearch:
-  - KAKENHI → KAKEN database (https://kaken.nii.ac.jp/)
-  - NSF → NSF Award Search (https://www.nsf.gov/awardsearch/)
-  - NSFC → NSFC funded projects
-  - Other agencies → general web search
-- Identify competing groups and their recent publications
-- Run `/novelty-check` on the proposed research direction to verify the gap is real:
-  ```
-  /novelty-check "[proposed gap statement]"
-  ```
-- Build the **gap statement** — the single most important sentence in the proposal:
-  ```
-  "Despite progress in [X], [specific gap] remains unaddressed because [reason].
-  This proposal addresses this by [approach], which will [expected impact]."
-  ```
-
-**🚦 Checkpoint:** Present the landscape summary and gap statement to the user:
-
-```
-📚 Literature & landscape analysis complete:
-- [key findings from literature]
-- [competing funded projects found]
-- Gap statement: "[the gap statement]"
-
-Does this accurately capture the positioning? Should I adjust before designing the proposal structure?
-```
-
-**⛔ STOP HERE and wait for user response.** Do NOT auto-proceed unless AUTO_PROCEED=true was explicitly set by the user.
-
-Options for the user:
-- Reply **"go"** or **"ok"** → proceed to Phase 2 with current positioning
-- Reply with **adjustments** (e.g., "focus more on X", "the gap should emphasize Y") → refine and re-present
-- Reply **"stop"** → end the skill, save current progress to `grant-proposal/DRAFT_NOTES.md`
-
-**State**: Write `GRANT_STATE.json` with `phase: 1` and the gap statement.
-
-### Phase 2: Narrative Structure & Aims Design
-
-Design the proposal's logical architecture before writing any prose.
-
-#### 2.1 Define Specific Aims (2-4)
-
-Each aim must satisfy:
-- **Independently valuable** — if one aim fails, others still produce publishable results
-- **Logically connected** — Aim 1 enables Aim 2, Aim 2 informs Aim 3
-- **Concrete deliverables** — each aim maps to specific outputs (papers, datasets, tools, benchmarks)
-- **Feasible within budget and timeline**
-
-#### 2.2 Build Claims-Aims-Evidence Matrix
-
-```markdown
-| Aim | Key Claim | Preliminary Evidence | Proposed Validation | Risk Level | Deliverable |
-|-----|-----------|---------------------|--------------------|-----------:|-------------|
-| Aim 1 | [claim] | [pilot data, prior work] | [experiments] | LOW | [paper, dataset] |
-| Aim 2 | [claim] | [theoretical basis] | [experiments] | MEDIUM | [paper, tool] |
-```
-
-#### 2.3 Design the Narrative Arc
-
-Grant proposals follow a fundamentally different arc from papers:
-
-```
-Problem → Why Now → What We Propose → Why It Will Work → What We Will Deliver
-         (not: Problem → Method → Results → Implications)
-```
-
-- **Problem**: What gap exists and why it matters (scientific + societal)
-- **Why Now**: What recent developments make this the right time (new data, new methods, new need)
-- **What We Propose**: The specific aims and approach
-- **Why It Will Work**: Preliminary data, PI track record, team expertise, feasibility arguments
-- **What We Will Deliver**: Concrete outputs, timeline, expected publications
-
-#### 2.4 Timeline & Milestones
-
-Design year-by-year (or quarter-by-quarter) plan:
-
-```markdown
-### Year 1
-- Q1-Q2: [Aim 1 tasks]
-- Q3-Q4: [Aim 1 completion + Aim 2 start]
-- Expected outputs: [papers, datasets]
-
-### Year 2
-- Q1-Q2: [Aim 2 completion + Aim 3]
-- Q3-Q4: [Aim 3 completion + synthesis]
-- Expected outputs: [papers, tools, final report]
-```
-
-#### 2.5 Structural Review
-
-Invoke `/research-review` to get critical feedback on the proposal structure before drafting:
-
-```
-/research-review "[GRANT_TYPE] [GRANT_SUBTYPE] proposal structure:
-Gap: [gap statement]
-Aims: [aims list with claims-evidence matrix]
-Timeline: [timeline]
-— reviewer persona: [GRANT_TYPE] review panelist"
-```
-
-**What this does:**
-- the reviewer acts as a grant review panelist (not a paper reviewer)
-- Evaluates aims independence, narrative arc, risk identification, timeline realism
-- Identifies the single biggest reviewer concern
-- Provides actionable fixes ranked by severity
-
-Apply structural feedback before proceeding to drafting.
-
-**🚦 Checkpoint:** Present the proposal structure to the user:
-
-```
-🏗️ Proposal structure designed:
-- Gap: [gap statement]
-- Aim 1: [title] — Risk: LOW
-- Aim 2: [title] — Risk: MEDIUM
-- Aim 3: [title] — Risk: LOW
-- Timeline: [summary]
-- Reviewer feedback: [key points from the reviewer]
-
-Proceed to section drafting? Or adjust the structure?
-```
-
-**⛔ STOP HERE. This is the most critical checkpoint — the proposal structure determines everything downstream.**
-
-Options for the user:
-- Reply **"go"** or **"ok"** → proceed to Phase 3 (section drafting)
-- Reply with **structural changes** (e.g., "merge Aim 2 and 3", "add an aim about X", "reduce to 2 aims") → redesign and re-present
-- Reply **"back"** → return to Phase 1 to adjust the gap/positioning
-- Reply **"stop"** → save current structure to `grant-proposal/DRAFT_NOTES.md`
-
-**State**: Write `GRANT_STATE.json` with `phase: 2`, aims summary, and reviewer call id.
-
-### Phase 3: Section Drafting
-
-Draft each section according to the grant type template. Write **complete prose**, not outlines or placeholders.
-
-**What this does:**
-- Writes all required sections in the agency-specific language and tone
-- Pulls content from idea-stage/IDEA_REPORT.md, FINAL_PROPOSAL.md, and literature notes
-- Uses `/paper-illustration` for figure generation (if user requests)
-- Leaves `[TODO]` only for PI-specific information, `[AMOUNT]` for budget figures
-- Outputs `grant-proposal/GRANT_PROPOSAL.md`
-
-#### Drafting Order (optimized for narrative coherence)
-
-1. **Specific Aims / Research Objective** — the "abstract" of the grant. Write first, refine last.
-2. **Background / Significance / State of the Art** — establish the problem and gap.
-3. **Research Plan / Methods** — per aim, with feasibility arguments.
-4. **Figures** — generate key diagrams (see below).
-5. **Timeline & Milestones** — year-by-year deliverables.
-6. **PI Qualification / Preparation Status** — track record, team, infrastructure.
-7. **Budget Justification** — narrative only (leave dollar/yen amounts as `[AMOUNT]` placeholders).
-8. **Broader Impacts / Societal Significance** — if required by the grant type.
-
-#### Figure Generation
-
-Grant proposals benefit greatly from clear diagrams. Generate the following figures using SVG or matplotlib (save to `grant-proposal/figures/`):
-
-1. **全体構成図 / Overview Diagram** — Show the relationship between aims (Aim 1 → Aim 2 → Aim 3), shared resources (participants, stimuli, pipeline), and outputs. This is the single most important figure.
-2. **実験パラダイム図 / Experimental Paradigm** — Visual schematic of each paradigm (stimulus timing, conditions, EEG recording).
-3. **年次計画 / Timeline Gantt Chart** — Year-by-year (or H1/H2) milestones with deliverables.
-
-For AI-generated publication-quality figures, invoke `/paper-illustration`:
-
-```
-/paper-illustration "Overview diagram showing [aims relationship + shared resources] for grant proposal"
-```
-
-For simpler diagrams (flowcharts, Gantt charts), generate clean SVG or matplotlib directly via code.
-
-**🚦 Figure Checkpoint:** Before generating, ask which figures the user wants:
-
-```
-🎨 The following figures would strengthen this proposal:
-1. 全体構成図 / Overview — aims relationship + shared resources
-2. 実験パラダイム図 / Paradigm — stimulus timing + conditions
-3. 年次計画 / Gantt — timeline with milestones
-
-Which should I generate? (e.g., "1 and 3", "all", "skip")
-```
-
-**⛔ Wait for user response.** Generate only the requested figures.
-
-#### Grant-Specific Drafting Guidelines
-
-**KAKENHI:**
-- Write in formal Japanese academic style (である調, not です/ます調)
-- Use 「」for Japanese quotations, bold for emphasis
-- Structure: 研究の学術的背景 → 研究期間内に何をどこまで明らかにするか → 本研究の学術的な特色・独創性
-- Include explicit 年次計画 (yearly plan) with concrete milestones
-- Emphasize 社会的意義 (societal significance)
-- Reference related KAKEN-funded projects to show awareness of the field
-
-**NSF:**
-- Write in clear, direct English
-- Use Aim-based structure with bold headings
-- Preliminary data paragraphs for each Aim (with figure references)
-- Broader Impacts must be concrete: specific outreach activities, broadening participation plans
-- Include Results from Prior Support (if PI has prior NSF funding)
-
-**NSFC:**
-- Write in formal Chinese academic style
-- 立项依据 must position work at 国际前沿 (international frontier)
-- 创新性 section must list numbered innovation points (创新点)
-- 研究基础 must cite PI's own publications (with IF and citations if possible)
-- 可行性分析 must address: technical feasibility, team capability, time feasibility, equipment/conditions
-
-**ERC:**
-- Write a compelling "high-risk/high-gain" narrative
-- Extended Synopsis must be self-contained and compelling
-- Include Work Package table with deliverables and milestones
-- Gantt chart (describe in text, or generate as figure)
-
-#### For Each Section
-
-1. **Pull relevant content** from idea-stage/IDEA_REPORT.md, FINAL_PROPOSAL.md, literature notes
-2. **Write complete prose** — no `[TODO]` except for PI-specific information
-3. **Include figure/table placeholders** where appropriate (e.g., `[Figure 1: System architecture]`)
-4. **Cite references properly** — use citation keys, will build bibliography later
-5. **Match the agency's tone and style** — formal Japanese for KAKENHI, direct English for NSF, etc.
-
-### Phase 4: External Review
-
-Invoke `/research-review` on the complete draft for grant-type-specific evaluation:
-
-```
-/research-review "Complete [GRANT_TYPE] [GRANT_SUBTYPE] proposal draft. Evaluate as a [GRANT_TYPE] review panelist using official criteria. [PASTE FULL PROPOSAL TEXT]"
-```
-
-**What this does:**
-- the reviewer acts as a grant review panelist
-- Scores each section 1-5 using agency-specific criteria
-- Identifies fatal flaws and recommends funding/revisions/rejection
-- Provides ranked action items for improvement
-- All feedback saved to `grant-proposal/GRANT_REVIEW.md`
-
-> ⚠️ **`LlmReview` fallback**: If `LlmReview` errors out (no reviewer configured in SomniQ Settings), skip external review and note "External review skipped — configure a reviewer in Settings to enable it." in GRANT_REVIEW.md. The proposal is still usable without external review.
-
-If `/research-review` is invoked (preferred), it handles the Reviewer call internally. If calling Reviewer directly (e.g., to maintain thread context from Phase 2):
-
-#### Round 1 (full draft review):
+### Phase 0: Inputs and context
+
+Parse the direction, grant type ("科研費" → KAKENHI, "国自然"/"基金" → NSFC, …),
+sub-type ("若手", "青年", "CAREER", "优青", …) and overrides. Read whatever exists:
+`idea-stage/IDEA_REPORT.md` (or `./IDEA_REPORT.md`), `refine-logs/FINAL_PROPOSAL.md`,
+`refine-logs/EXPERIMENT_PLAN.md`, `review-stage/AUTO_REVIEW.md` (prior review
+feedback strengthens feasibility), `NARRATIVE_REPORT.md`/`STORY.md`, literature
+notes, and the PI's publication list (`publications.md`, `cv.md`, `bio.md`,
+`CV.pdf`). No idea at all → suggest `/idea-discovery`. No publication list →
+`[TODO: Add publications]` in the PI section.
+
+### Phase 1: Literature and positioning
+
+1. Reuse an existing survey, else run `/literature-search "$ARGUMENTS"`.
+2. Find funded projects in the area with WebSearch: KAKEN (kaken.nii.ac.jp), NSF
+   Award Search (nsf.gov/awardsearch), NSFC funded-project listings, or general
+   search for other agencies. Note competing groups.
+3. `/novelty-check "[proposed gap]"` to confirm the gap is real.
+4. Write the gap statement — the most important sentence in the proposal:
+   "Despite progress in [X], [gap] remains unaddressed because [reason]. This
+   proposal addresses it by [approach], which will [impact]."
+
+🚦 Show key findings, competing funded projects and the gap statement; ask
+whether the positioning is right. "go" → Phase 2; adjustments → refine and
+re-present; "stop" → save to `grant-proposal/DRAFT_NOTES.md`.
+
+### Phase 2: Aims and structure
+
+1. **2–4 specific aims**, each independently valuable (if one fails the others
+   still publish), logically connected, mapped to concrete deliverables, and
+   feasible in budget and time.
+2. **Claims–aims–evidence matrix**:
+
+   | Aim | Key claim | Preliminary evidence | Proposed validation | Risk | Deliverable |
+   |---|---|---|---|---|---|
+
+3. **Narrative arc**: Problem → Why now → What we propose → Why it will work
+   (pilot data, track record, team) → What we will deliver. (Not the paper arc
+   Problem → Method → Results.)
+4. **Timeline**: year-by-year (or by quarter) tasks and expected outputs.
+5. **Structural review** — `/research-review` with the gap, aims, matrix and
+   timeline, persona "[GRANT_TYPE] review panelist": aim independence, arc, risks,
+   timeline realism, the single biggest panel concern, ranked fixes. Apply them.
+
+🚦 The most important checkpoint — structure decides everything downstream. Show
+gap, aims with risk, timeline and reviewer points. "go" → Phase 3; structural
+changes → redesign; "back" → Phase 1; "stop" → save notes.
+
+### Phase 3: Drafting
+
+Write complete prose in the agency's language and tone into
+`grant-proposal/GRANT_PROPOSAL.md`, in this order:
+
+1. Specific Aims / Research Objective (write first, refine last)
+2. Background / Significance / State of the art
+3. Research plan / Methods, per aim, with feasibility arguments
+4. Figures
+5. Timeline and milestones
+6. PI qualification / preparation status
+7. Budget justification — narrative only, amounts as `[AMOUNT]`
+8. Broader Impacts / societal significance where required
+
+Pull content from the idea, proposal and literature files; cite with keys for the
+bibliography. Use `[TODO]` only for PI-specific facts and `[Figure N: …]` where a
+figure goes.
+
+**Agency style:**
+
+- **KAKENHI**: formal である調; 「」 for quotations; 研究の学術的背景 → 研究期間内に何をどこまで明らかにするか → 本研究の学術的な特色・独創性; explicit 年次計画; 社会的意義; related KAKEN projects.
+- **NSF**: direct English, bold aim headings, a preliminary-data paragraph per aim, concrete outreach/broadening-participation plans, Results from Prior Support when applicable.
+- **NSFC**: formal academic Chinese; 立项依据 at 国际前沿; numbered 创新点; 研究基础 cites the PI's own work; 可行性分析 covers technique, team, time and equipment.
+- **ERC**: high-risk/high-gain narrative; a self-contained Extended Synopsis; work-package table with deliverables and milestones; Gantt.
+
+**Figures.** 🚦 Offer, then make only those the user picks: (1) overview diagram
+of aims, shared resources and outputs (the most important); (2) method or
+experimental-paradigm schematic; (3) timeline Gantt. Use `/figure-spec` or
+matplotlib/SVG for diagrams and Gantt charts (`grant-proposal/figures/`);
+`SomniImage` only for illustrative scenes, never for data.
+
+### Phase 4: Panel review
+
+Write `grant-proposal/review_bundle_round_1.md` with the agency criteria (from the
+table above), the instructions below and the path to
+`grant-proposal/GRANT_PROPOSAL.md`, then keep the call short so the Reviewer reads
+the files itself:
 
 ```
 LlmReview:
   prompt: |
-    Review this complete [GRANT_TYPE] [GRANT_SUBTYPE] proposal draft.
-
-    Act as a [GRANT_TYPE] review panelist. Evaluate using the official criteria:
-
-    [INSERT GRANT-TYPE-SPECIFIC CRITERIA — see Grant Type Specifications above]
-
-    For each section:
-    1. Score 1-5 (5 = excellent)
-    2. Strongest aspect
-    3. Most critical weakness
-    4. Specific fix suggestion (actionable, not vague)
-
-    Overall assessment:
-    - Would you recommend funding? (Yes / Yes with revisions / No)
-    - Single most impactful change to improve funding chances?
-    - Any fatal flaws?
-
-    [PASTE FULL PROPOSAL TEXT]
+    Read the grant review bundle at grant-proposal/review_bundle_round_1.md and the
+    proposal it points to, and follow its instructions.
 ```
 
-#### Round 2+ (after revisions):
+Bundle instructions: act as a [GRANT_TYPE] [GRANT_SUBTYPE] panelist using the
+official criteria; per section give a 1–5 score, strongest aspect, most critical
+weakness and an actionable fix; overall: fund? (Yes / Yes with revisions / No),
+the single most impactful change, any fatal flaw.
 
-If MAX_REVIEW_ROUNDS > 1 and revisions were applied:
+For round N, write `review_bundle_round_N.md` with the change log, the changed
+sections and the earlier review's CRITICAL/MAJOR items, and ask whether they are
+resolved, in the same format. Save all reviews to `grant-proposal/GRANT_REVIEW.md`.
 
-```
-LlmReview:
-  prompt: |
-    [Round N review of revised [GRANT_TYPE] [GRANT_SUBTYPE] proposal]
+If `LlmReview` is unavailable, record `REVIEW_UNAVAILABLE` in `GRANT_REVIEW.md`
+and label the proposal an unreviewed draft.
 
-    Since your last review, I have applied the following changes:
-    1. [Change 1]: [what was done]
-    2. [Change 2]: [what was done]
-    3. [Change 3]: [what was done]
+### Phase 5: Revision and output
 
-    Please re-evaluate. Same format: section scores, overall assessment, remaining weaknesses.
-    Focus on whether the CRITICAL and MAJOR issues from Round 1 have been adequately addressed.
-
-    [PASTE REVISED PROPOSAL TEXT]
-```
-
-### Phase 5: Revision & Output
-
-#### 5.1 Apply Reviewer Feedback
-
-Parse reviewer feedback into severity levels:
-- **CRITICAL** — fatal flaws that would lead to rejection. Fix immediately.
-- **MAJOR** — significant weaknesses. Fix before submission.
-- **MINOR** — suggestions for improvement. Fix if time allows.
-
-Implement CRITICAL and MAJOR fixes. If MAX_REVIEW_ROUNDS > 1, re-submit for another round via `LlmReview`.
-
-#### 5.2 Generate Output
-
-**Markdown output** (default):
+Classify feedback as CRITICAL (fatal), MAJOR (fix before submission) or MINOR;
+fix CRITICAL and MAJOR, then re-review up to `MAX_REVIEW_ROUNDS`.
 
 ```
 grant-proposal/
-├── GRANT_PROPOSAL.md          # Complete proposal, all sections
-├── GRANT_REVIEW.md            # Review history and reviewer feedback
-├── GRANT_STATE.json           # State persistence file
-├── figures/                   # Generated diagrams (if any)
-└── references.bib             # Bibliography (if citations were used)
+├── GRANT_PROPOSAL.md        # or main.tex + sections/{aims,background,research_plan,timeline,pi_qualification,budget}.tex for latex
+├── GRANT_REVIEW.md
+├── GRANT_STATE.json
+├── figures/
+└── references.bib
 ```
 
-**LaTeX output** (when OUTPUT_FORMAT = latex):
+Before declaring done, check: every agency-required section present; gap
+statement early; aims independent and connected; yearly milestones and
+deliverables; PI section filled or `[TODO]`; budget amounts `[AMOUNT]`; language
+matches the agency; no `[TODO]` other than PI facts; references real (uncertain
+ones marked `[VERIFY]`); CRITICAL and MAJOR feedback addressed.
 
-```
-grant-proposal/
-├── main.tex                   # Master file
-├── sections/
-│   ├── aims.tex               # Specific Aims / Research Objective
-│   ├── background.tex         # Background / Significance
-│   ├── research_plan.tex      # Research Plan / Methods
-│   ├── timeline.tex           # Timeline & Milestones
-│   ├── pi_qualification.tex   # PI Qualification / Track Record
-│   └── budget.tex             # Budget Justification (if applicable)
-├── references.bib
-└── figures/                   # Any generated diagrams
-```
+🚦 Final summary: type, language, aims, years, review score, output path; remind
+the user to add publications, fill `[AMOUNT]` and personal `[TODO]`s; offer
+"figures", "review again", "latex" or "done".
 
-#### 5.3 Final Checks
+## Rules
 
-Before declaring done:
+- **No fabricated budgets, PI facts or citations.** Amounts stay `[AMOUNT]`;
+  missing publications stay `[TODO: Add publications]`; references come from the
+  literature search.
+- **Make the panel's job easy**: bold key sentences, numbered lists, the agency's
+  expected elements (KAKENHI 社会的意義, NSF Broader Impacts, NSFC 国际前沿) — their
+  absence is a red flag.
+- **Preliminary data de-risks**: include pilot results, datasets and prior
+  publications that show feasibility.
+- If a large write fails, write the file in chunks with `bash` heredocs without
+  asking.
+- Outputs follow `../shared-references/output-versioning.md`,
+  `../shared-references/output-manifest.md` and `../shared-references/output-language.md`.
 
-- [ ] All sections required by the grant type are present and complete
-- [ ] Gap statement is clear and appears early in the proposal
-- [ ] Each aim is independently valuable and logically connected
-- [ ] Timeline includes concrete yearly milestones and deliverables
-- [ ] PI qualification section has content (or clear `[TODO]` placeholders)
-- [ ] Budget justification uses `[AMOUNT]` placeholders (no fabricated numbers)
-- [ ] Language matches the grant type (Japanese for KAKENHI, Chinese for NSFC, etc.)
-- [ ] No leftover `[TODO]` markers except for PI-specific information
-- [ ] References are real (no hallucinated citations)
-- [ ] Review feedback has been addressed (CRITICAL and MAJOR items)
+## Parameters
 
-**🚦 Final Checkpoint:** Present the completed proposal summary:
-
-```
-📝 Grant proposal draft complete:
-- Type: [GRANT_TYPE] [GRANT_SUBTYPE]
-- Language: [language]
-- Aims: [N] aims covering [summary]
-- Timeline: [N] years
-- Review score: [summary from the reviewer]
-- Output: grant-proposal/GRANT_PROPOSAL.md
-
-Files saved to grant-proposal/. Please review and customize:
-1. PI qualification section (add your publications and track record)
-2. Budget amounts (replace [AMOUNT] placeholders)
-3. Any [TODO] markers for personal information
-
-What would you like to do next?
-- "figures" → generate proposal diagrams
-- "review again" → run another round of external review
-- "latex" → convert to LaTeX format
-- "done" → finalize
-```
-
-## Key Rules
-
-- **Large file handling**: If the Write tool fails due to file size, immediately retry using Bash (`cat << 'EOF' > file`) to write in chunks. Do NOT ask the user for permission — just do it silently.
-
-- **Do NOT fabricate budget amounts.** Generate narrative budget justification only. Leave specific dollar/yen/yuan/euro amounts as `[AMOUNT]` placeholders for the user to fill in.
-- **Do NOT fabricate PI information.** If no publication list is available, leave `[TODO: Add publications]` placeholders. Never invent papers, grants, or credentials.
-- **Do NOT hallucinate citations.** Use references from literature survey. Mark uncertain citations with `[VERIFY]`.
-- **Grant ≠ paper.** A grant argues for future work (feasibility + potential). A paper argues for completed work (results + claims). Write accordingly — emphasize "what we will do" and "why it will work", not "what we found."
-- **Aims must be independently valuable.** If Aim 2 fails, Aim 1 and Aim 3 should still produce publishable results.
-- **Preliminary data de-risks.** Include any pilot results, existing datasets, or prior publications that demonstrate feasibility.
-- **Reviewer-facing structure.** Bold key sentences. Use numbered lists for clarity. Make the reviewer's job easy.
-- **Cultural norms matter.** KAKENHI expects 社会的意義; NSF expects Broader Impacts; NSFC expects 国际前沿 positioning. Missing these is a red flag for reviewers.
-
-## Parameter Pass-Through
-
-Parameters can be passed inline with `—` separator. They flow to sub-skills when invoked:
-
-```
-/grant-proposal "topic — KAKENHI Start-up, sources: zotero, arxiv download: true"
-```
-
-| Parameter | Default | Description | Passed to |
-|-----------|---------|-------------|-----------|
-| `grant type` | KAKENHI | Agency (KAKENHI/NSF/NSFC/ERC/DFG/SNSF/ARC/NWO/GENERIC) | — |
-| `grant subtype` | auto | Sub-type (Start-up/Wakate/CAREER/Youth/etc.) | — |
-| `output format` | markdown | `markdown` or `latex` | — |
-| `language` | auto | Output language override | — |
-| `max review rounds` | 2 | External review cycles | — |
-| `sources` | all | Literature sources | → `/research-lit` |
-| `arxiv download` | false | Download arXiv PDFs | → `/research-lit` |
-| `reviewer model` | the configured reviewer | Reviewer review model | → `LlmReview` |
-| `auto proceed` | false | Skip checkpoints | — |
-
-## Composing with Other Skills
-
-### Sub-skills used by this skill
-
-| Sub-skill | Phase | Purpose |
-|-----------|:-----:|---------|
-| `/research-lit` | 1 | Literature survey (if not already done) |
-| `/novelty-check` | 1 | Verify the gap is real |
-| `/research-review` | 2, 4 | Structural review + full draft review |
-| `/paper-illustration` | 3 | Generate proposal figures (optional) |
-
-### Funding Track (this skill's primary use case)
-
-```
-/idea-discovery "direction"              ← Workflow 1: find validated ideas
-/research-refine "idea"                  ← sharpen the method
-/grant-proposal "idea — KAKENHI"         ← this skill: write the grant proposal
-                                          ← [submit & get funded]
-/experiment-bridge                       ← implement experiments with funding
-/auto-review-loop "results"              ← Workflow 2: iterate until submission-ready
-/paper-writing                           ← Workflow 3: write the paper
-```
-
-### Publish Track (skip this skill)
-
-```
-/idea-discovery → /experiment-bridge → /auto-review-loop → /paper-writing → submit
-```
-
-## Output Protocols
-
-> Follow these shared protocols for all output files:
-> - **[Output Versioning Protocol](../shared-references/output-versioning.md)** — write timestamped file first, then copy to fixed name
-> - **[Output Manifest Protocol](../shared-references/output-manifest.md)** — log every output to MANIFEST.md
-> - **[Output Language Protocol](../shared-references/output-language.md)** — respect the project's language setting
+| Parameter | Default | Passed to |
+|---|---|---|
+| `grant type` / `grant subtype` | KAKENHI / auto | — |
+| `output format` | markdown | — |
+| `language` | auto | — |
+| `max review rounds` | 2 | — |
+| `sources`, `arxiv download` | all, false | `/literature-search` |
+| `auto proceed` | false | — |

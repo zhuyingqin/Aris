@@ -7,6 +7,7 @@ import {
   onChatDone,
   onChatError,
   onChatModelRetry,
+  onChatCompaction,
   onChatContextCompacted,
   onChatContextWarning,
   onChatThinkingDelta,
@@ -15,14 +16,17 @@ import {
   onChatReview,
   onChatTool,
   onChatToolProgress,
+  onChatToolStart,
   onChatToolResult,
 } from "../api/tauri";
 import type { ChatSendRequest, IndependentReviewEvent } from "../api/tauri";
 import type { PluginApprovalCard } from "../api/plugins";
-import type { ChatBlock, ChatTurn } from "../types";
+import type { ClusterApprovalCard } from "../api/cluster";
+import type { ChatBlock, ChatTurn, JobApprovalCard, ScheduleApprovalCard } from "../types";
 import { appendTextDelta, appendThinkingDelta } from "./model";
 import { isExpectedStopError } from "./chatRunHelpers";
 import { foldModelRetryNotice } from "./modelRetryNotice";
+import { applyCompactionProgress } from "./modelWait";
 import { formatUserFacingError, type ErrorMessageLanguage } from "../errorMessage";
 import { tr } from "../language";
 import { setClientChatStreamActivity } from "./chatActivity";
@@ -101,6 +105,8 @@ function reviewBlockFromEvent(event: IndependentReviewEvent): Extract<ChatBlock,
 interface StreamHandlers {
   language?: ErrorMessageLanguage;
   patchAssistant: (sessionId: string, fn: (turn: ChatTurn) => ChatTurn) => void;
+  /** Patch the turn that owns tool call `toolId` (else the last turn). */
+  patchToolTurn?: (sessionId: string, toolId: string | undefined, fn: (turn: ChatTurn) => ChatTurn) => void;
   onComplete: (sessionId: string, reply: string) => void;
   onError: (
     sessionId: string,
@@ -230,6 +236,11 @@ export function useChatStream({
     const generation = listenerGeneration.current + 1;
     listenerGeneration.current = generation;
     const isCurrentListener = () => listenerGeneration.current === generation;
+    const patchToolTurn = (sessionId: string, toolId: string | undefined, fn: (turn: ChatTurn) => ChatTurn) => {
+      const handlers = handlersRef.current;
+      if (handlers.patchToolTurn) handlers.patchToolTurn(sessionId, toolId, fn);
+      else handlers.patchAssistant(sessionId, fn);
+    };
     const unlisteners = [
       onChatDelta(({ sessionId, text }) => {
         if (!isCurrentListener()) return;
@@ -257,9 +268,16 @@ export function useChatStream({
           blocks: upsertToolCall(turn.blocks, tool),
         }));
       }),
+      onChatToolStart((start) => {
+        if (!isCurrentListener()) return;
+        patchToolTurn(start.sessionId, start.id, (turn) => ({
+          ...turn,
+          blocks: markToolStarted(turn.blocks, start.id),
+        }));
+      }),
       onChatToolProgress((progress) => {
         if (!isCurrentListener() || !shouldApplyChatToolProgress(progress.name)) return;
-        handlersRef.current.patchAssistant(progress.sessionId, (turn) => ({
+        patchToolTurn(progress.sessionId, progress.id, (turn) => ({
           ...turn,
           blocks: updateToolProgress(turn.blocks, progress),
         }));
@@ -267,7 +285,7 @@ export function useChatStream({
       onChatToolResult((result) => {
         if (!isCurrentListener()) return;
         flush(result.sessionId);
-        handlersRef.current.patchAssistant(result.sessionId, (turn) => {
+        patchToolTurn(result.sessionId, result.id, (turn) => {
           const blocks = appendToolOutput(
             turn.blocks,
             result.id,
@@ -286,6 +304,13 @@ export function useChatStream({
           ...turn,
           blocks: foldModelRetryNotice(turn.blocks, event, language),
         }));
+      }),
+      onChatCompaction((event) => {
+        if (!isCurrentListener()) return;
+        flush(event.sessionId);
+        handlersRef.current.patchAssistant(event.sessionId, (turn) => (
+          applyCompactionProgress(turn, event.phase)
+        ));
       }),
       onChatPermissionRequest((request) => {
         if (!isCurrentListener()) return;
@@ -539,6 +564,18 @@ export function useChatStream({
   };
 }
 
+/** Mark call `id` as executing. Calls of the same turn that were requested
+ * but have not started are now known to be waiting behind it. */
+export function markToolStarted(blocks: ChatBlock[], id: string): ChatBlock[] {
+  if (!blocks.some((block) => block.kind === "tool" && block.id === id)) return blocks;
+  return blocks.map((block) => {
+    if (block.kind !== "tool" || block.output !== undefined) return block;
+    if (block.id === id) return block.started && !block.queued ? block : { ...block, started: true, queued: false };
+    if (block.started || block.queued) return block;
+    return { ...block, queued: true };
+  });
+}
+
 export function appendToolOutput(
   blocks: ChatBlock[],
   id: string | undefined,
@@ -581,13 +618,25 @@ export function appendToolOutput(
 
 export function upsertToolCall(
   blocks: ChatBlock[],
-  tool: { id?: string; name: string; input: string; ready?: boolean; pluginApproval?: PluginApprovalCard },
+  tool: {
+    id?: string;
+    name: string;
+    input: string;
+    ready?: boolean;
+    pluginApproval?: PluginApprovalCard;
+    scheduleApproval?: ScheduleApprovalCard;
+    jobApproval?: JobApprovalCard;
+    clusterApproval?: ClusterApprovalCard;
+  },
 ): ChatBlock[] {
   // Only the backend's waiting announcement carries these; a later streamed
   // copy of the same call must not erase them.
   const waiting = {
     ...(tool.ready === undefined ? {} : { ready: tool.ready }),
     ...(tool.pluginApproval === undefined ? {} : { pluginApproval: tool.pluginApproval }),
+    ...(tool.scheduleApproval === undefined ? {} : { scheduleApproval: tool.scheduleApproval }),
+    ...(tool.jobApproval === undefined ? {} : { jobApproval: tool.jobApproval }),
+    ...(tool.clusterApproval === undefined ? {} : { clusterApproval: tool.clusterApproval }),
   };
   if (!tool.id) {
     return [...blocks, {

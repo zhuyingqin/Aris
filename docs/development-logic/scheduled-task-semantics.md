@@ -228,6 +228,71 @@ GMT-4). The editor also covers the missed-run policy, the target mode, Run now
 (which does not move the committed occurrence), and the delivery history with
 delivery and outcome in separate columns.
 
+## Model tools
+
+The page used to be the only way to create a task. When a user asked in Chat
+to have something done every morning, the model had only the shell, so it
+built an operating-system job instead: a Windows Task Scheduler entry, a cron
+line, or a sleeping script. SomniQ cannot list, review or remove those, and they
+are still there after the project or plugin that made them is gone. Chat now
+has four desktop tools (`scheduled/agent_tools.rs`). They act on the same
+records through the same `create_core` / `update_core` / `set_status_core` /
+`delete_core` calls as the page:
+
+| Tool | Does | Card |
+| --- | --- | --- |
+| `ScheduleCreate` | `title`, `prompt`, `schedule` (`kind` once/interval/cron/rrule plus that kind's fields and `timeZone`), `target` (`this_session`, `new_once`, `new`), `missedRuns` | yes |
+| `ScheduleList` | every task, active first, with the next run on the task's own wall clock and where runs go from the caller's view (`this_session` / `other_session` / `new_once` / `new`) | no |
+| `ScheduleView` | one task: prompt, rule, the next five runs, and the last five deliveries with their work-task outcome | no |
+| `ScheduleEdit` | `update` (only the named fields change; a mail trigger is kept), `pause`, `resume`, `delete` | all but `pause` |
+
+How the card works:
+
+- **What is shown is what is saved.** The request is checked exactly as a save
+  would check it (`normalize_input`, the rule compiling, a future occurrence,
+  the project being able to host runs) before the card is shown. The card
+  shows the rule, the next runs in the task's zone, where runs go, the project,
+  the missed-run policy, the full instruction, and the status when it is not
+  active (a paused task edited stays paused). An update also shows the old
+  values. A delete also says how many delivery records go with the task.
+- **Starts are fixed when the card is drawn.** An interval without `start`,
+  or an RRULE without a DTSTART, would otherwise be anchored once for the card
+  and again at the click (`pin_start`). The derived interval start is cut to
+  the minute (`normalize_timing`), like every stored start; with the seconds
+  kept, the next edit re-read a different grid and re-committed the next run.
+- **An edit made meanwhile wins.** A change to a saved task carries the task's
+  revision: a hash of everything the user can edit, not of the runner's own
+  fields. If the page or another card changed the task before the click, the
+  click saves nothing and the model is told to read the task again.
+- **Retargeting keeps the project.** `new_once` / `new` on an existing task
+  open conversations in the task's own project, not the calling chat's.
+- **Only the click saves.** `chat_schedule_approval_respond` accepts the main
+  window only, and only the digest of the card on screen. It applies the
+  stored change and records a `schedule_approval` session event. A declined
+  card returns `status: declined`, not an error, and tells the model not to
+  set up the same thing another way. Stopping the turn withdraws the card.
+- **No automation makes automations.** In a work task (which includes every
+  scheduled run) or an autonomous review-workflow action, create, update,
+  resume and delete are refused. A scheduled run may pause the one task it is
+  a run of (a check that has done its job), and nothing else, so text a run
+  reads cannot switch off the user's other tasks. A user typing into a
+  workflow's own Chat is treated like any Chat user.
+- **Only the desktop confirms.** A turn driven from a paired device is refused
+  any change that needs a card, rather than waiting on a card it cannot
+  answer; it may still pause. Plan (read-only) mode can list and view but
+  cannot change anything, pause included. Delegated sub-agents never see the
+  tools: their registry is the read-only allow-list in `collaboration.rs`
+  (the tools declare ReadOnly because they gate themselves, so the permission
+  filter alone would not stop them).
+
+The system prompt has one line, `SCHEDULING_SECTION`. It tells the model that
+"later" and "every morning" go to `ScheduleCreate`, and that it must not
+create OS-level scheduled tasks, services, startup entries or background
+loops unless the user explicitly asks for one. Tool routing (`crates/chat`,
+`schedule_intent`) loads the tools for explicit scheduling words. A bare
+recurrence word ("每天的数据", "daily returns") loads them only when a verb
+also asks for work.
+
 ## Known limitations
 
 - SomniQ must be running for anything to fire. After a restart, the
@@ -259,5 +324,12 @@ shared-conversation hold, plus the plain-folder path:
 - a file left out of the snapshot is never overwritten.
 
 `cargo test --lib scheduled` also covers delivery into a plain folder and the
-save-time refusal for an unregistered project. From `desktop/`: `npx vitest run src/scheduled`,
+save-time refusal for an unregistered project. `cargo test --lib
+scheduled::agent_tools` runs each model tool through its card. The tool runs
+on a thread and the test plays the click, covering: confirm, decline, a
+wrong window or digest, a stopped turn, refusal before a card, unattended
+and Plan-mode limits, a paired device, an update keeping a mail trigger, a
+start with no value saved as the card showed it, an edit made meanwhile
+winning, an ended task renamed, and retargeting from another project.
+`cargo test -p aris-chat scheduling_requests` covers the routing. From `desktop/`: `npx vitest run src/scheduled`,
 `npm run typecheck`, `npm run build`.

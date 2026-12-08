@@ -1,0 +1,670 @@
+/* Multi-machine page. Surfaces use the app's tonal layers (--bg, --bg-1,
+   --bg-2); --bg-secondary only exists inside the memory settings page. */
+.cluster-page {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 20px 24px 24px;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--text);
+  container: cluster-page / inline-size;
+}
+
+.cluster-muted {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+/* ── Header ─────────────────────────────────────────────────────────────── */
+.cluster-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.cluster-header-text {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.cluster-header h1 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.cluster-header p {
+  margin: 4px 0 0;
+  max-width: 720px;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.cluster-heading-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.cluster-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cluster-pool-summary {
+  color: var(--text-dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cluster-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-1);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cluster-button:hover:not(:disabled) {
+  background: var(--bg-2);
+}
+
+.cluster-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.cluster-button.is-ghost {
+  background: transparent;
+}
+
+.cluster-button.is-danger {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--border));
+  background: transparent;
+  color: var(--red);
+}
+
+.cluster-notice,
+.cluster-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.cluster-notice {
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+
+.cluster-error {
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--red);
+}
+
+/* ── Pool ───────────────────────────────────────────────────────────────── */
+.cluster-nodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.cluster-node {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-1);
+  font-size: 12px;
+}
+
+.cluster-node.is-offline {
+  background: transparent;
+}
+
+.cluster-node.is-offline .cluster-node-head strong {
+  color: var(--text-dim);
+}
+
+.cluster-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.cluster-node-head strong {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cluster-tag {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.cluster-node-meta,
+.cluster-node-foot {
+  overflow: hidden;
+  color: var(--text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cluster-node-foot.is-warning {
+  color: var(--amber);
+}
+
+.cluster-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--gray);
+}
+
+.cluster-node.is-idle .cluster-dot,
+.cluster-node.is-busy .cluster-dot { background: var(--green); }
+.cluster-node.is-full .cluster-dot { background: var(--amber); }
+
+.cluster-slots {
+  display: flex;
+  gap: 3px;
+}
+
+.cluster-slots span {
+  flex: 1 1 0;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.cluster-slots span.is-busy { background: var(--accent); }
+.cluster-slots.is-full span.is-busy { background: var(--amber); }
+
+.cluster-node-connect {
+  justify-content: center;
+  margin-top: auto;
+}
+
+.cluster-node-add {
+  border-style: dashed;
+  background: transparent;
+}
+
+.cluster-steps {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+
+.cluster-node-add .cluster-button {
+  align-self: flex-start;
+  margin-top: auto;
+}
+
+/* ── Empty state ────────────────────────────────────────────────────────── */
+.cluster-empty {
+  display: flex;
+  gap: 12px;
+  padding: 16px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  color: var(--accent);
+}
+
+.cluster-empty div {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.cluster-empty p {
+  margin: 4px 0 0;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+
+/* ── Batches: list + detail ─────────────────────────────────────────────── */
+.cluster-batches {
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+
+.cluster-batch-list h2 {
+  margin: 0 0 8px;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.cluster-batch-list ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cluster-batch-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cluster-batch-item:hover {
+  background: var(--bg-1);
+}
+
+.cluster-batch-item.is-selected {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--bg-1);
+}
+
+.cluster-batch-item-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cluster-batch-item-title strong {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cluster-batch-item-meta {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.cluster-batch-item-meta.is-consistent { color: var(--green); }
+.cluster-batch-item-meta.is-diverged { color: var(--red); }
+
+.cluster-live {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: cluster-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes cluster-pulse {
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cluster-live { animation: none; }
+}
+
+.cluster-progress {
+  display: flex;
+  overflow: hidden;
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.cluster-progress.is-large {
+  height: 8px;
+  border-radius: 4px;
+}
+
+.cluster-progress-part { flex-basis: 0; }
+.cluster-progress-part.is-succeeded { background: var(--green); }
+.cluster-progress-part.is-failed,
+.cluster-progress-part.is-timed_out,
+.cluster-progress-part.is-lost { background: var(--red); }
+.cluster-progress-part.is-cancelled { background: var(--amber); }
+.cluster-progress-part.is-running { background: var(--accent); }
+.cluster-progress-part.is-queued { background: transparent; }
+
+.cluster-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-1);
+}
+
+.cluster-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cluster-detail-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.cluster-detail-actions {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.cluster-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.cluster-command {
+  overflow-x: auto;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cluster-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cluster-state { color: var(--text-dim); }
+.cluster-state.is-succeeded { color: var(--green); }
+.cluster-state.is-failed,
+.cluster-state.is-timed_out,
+.cluster-state.is-lost { color: var(--red); }
+.cluster-state.is-running,
+.cluster-state.is-preparing { color: var(--accent); }
+.cluster-state.is-cancelled { color: var(--amber); }
+
+/* ── Shards ─────────────────────────────────────────────────────────────── */
+.cluster-shards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+}
+
+.cluster-shard {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-left: 3px solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-radius: 0 6px 6px 0;
+  background: var(--bg-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cluster-shard:hover { background: var(--bg-3); }
+.cluster-shard.is-selected { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.cluster-shard.is-running { border-left-color: var(--accent); }
+.cluster-shard.is-succeeded { border-left-color: var(--green); }
+.cluster-shard.is-failed,
+.cluster-shard.is-timed_out,
+.cluster-shard.is-lost { border-left-color: var(--red); }
+.cluster-shard.is-cancelled { border-left-color: var(--amber); }
+.cluster-shard.is-queued { background: transparent; border-color: var(--border) var(--border) var(--border) color-mix(in srgb, var(--text) 18%, transparent); }
+
+.cluster-shard-label,
+.cluster-shard-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cluster-shard-label {
+  font-family: var(--font-mono);
+}
+
+.cluster-shard-meta {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.cluster-shard.is-failed .cluster-shard-meta,
+.cluster-shard.is-timed_out .cluster-shard-meta,
+.cluster-shard.is-lost .cluster-shard-meta { color: var(--red); }
+
+.cluster-shard-moved { color: var(--amber); }
+
+.cluster-shard-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.cluster-shard-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cluster-shard-detail-head strong {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.cluster-segmented {
+  display: inline-flex;
+  margin-left: auto;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.cluster-segmented button {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cluster-segmented button:first-child { border-left: 0; }
+.cluster-segmented button.is-on { background: var(--bg-2); color: var(--text); }
+
+.cluster-attempts {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  justify-content: start;
+  gap: 2px 16px;
+  margin: 0;
+  padding: 0;
+  color: var(--text-dim);
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.cluster-attempts li { display: contents; }
+
+.cluster-shard-note {
+  margin: 0;
+  color: var(--text-dim);
+}
+
+.cluster-shard-note.is-error { color: var(--red); }
+
+.cluster-metric-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cluster-metric-chips span {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.cluster-metric-chips code { color: var(--text-dim); }
+
+.cluster-log {
+  max-height: 260px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ── Verdict and results ────────────────────────────────────────────────── */
+.cluster-verdict {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  font-size: 12px;
+}
+
+.cluster-verdict p { margin: 0; }
+.cluster-verdict.is-consistent { background: color-mix(in srgb, var(--green) 12%, transparent); }
+.cluster-verdict.is-diverged { background: color-mix(in srgb, var(--red) 12%, transparent); }
+
+.cluster-verdict-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.cluster-verdict.is-consistent .cluster-verdict-head { color: var(--green); }
+.cluster-verdict.is-diverged .cluster-verdict-head { color: var(--red); }
+.cluster-verdict-head .cluster-muted { margin-left: 4px; }
+
+.cluster-verdict ul {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.cluster-results h3 {
+  margin: 4px 0 6px;
+  font-size: 13px;
+}
+
+.cluster-table-wrap { overflow-x: auto; }
+
+.cluster-table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cluster-table th,
+.cluster-table td {
+  padding: 4px 10px 4px 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.cluster-table td.is-number,
+.cluster-table th.is-number { text-align: right; }
+
+.cluster-table th {
+  color: var(--text-dim);
+  font-weight: 500;
+}
+
+.cluster-table th button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.cluster-table th button:hover { color: var(--text); }
+
+/* Measured on the page, not the window: beside the chat sidebar the page is
+   much narrower than the viewport. */
+@container cluster-page (max-width: 820px) {
+  .cluster-batches { grid-template-columns: minmax(0, 1fr); }
+}

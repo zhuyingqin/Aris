@@ -1,54 +1,19 @@
 ---
 name: figure-spec
-description: "Generate deterministic publication-quality architecture, workflow, and pipeline diagrams from structured JSON (FigureSpec) into editable SVG. Use when user says \"架构图\", \"workflow 图\", \"pipeline 图\", \"确定性矢量图\", \"figure spec\", \"draw architecture\", or needs precise, editable, publication-ready vector diagrams. Preferred over AI illustration for formal architecture/workflow figures."
-argument-hint: [description-of-diagram]
-allowed-tools: read_file, write_file, edit_file, bash, LlmReview
+description: "Deterministic, editable SVG architecture/workflow/pipeline figures from a JSON FigureSpec. Use for \"架构图\", \"workflow 图\", \"pipeline 图\", \"确定性矢量图\", \"figure spec\", \"draw architecture\"."
+argument-hint: "[description-of-diagram]"
+allowed-tools: read_file, write_file, edit_file, bash, ReadMediaFile, LlmReview
 ---
 
-# FigureSpec: Deterministic JSON → SVG Figure Generation
+# FigureSpec: Deterministic JSON → SVG Figures
 
-Generate publication-quality **architecture diagrams**, **workflow pipelines**, **audit cascades**, and **system topology** figures as editable SVG vector graphics using a deterministic JSON → SVG renderer.
+Render architecture diagrams, workflow pipelines, audit cascades and system topologies from a structured JSON spec into editable SVG. Use it when node positions, groupings and connections carry meaning and the figure must be reproducible (same spec + renderer version + fonts → identical SVG). For other figure kinds see the routing table in `/paper-figure`.
 
-## When to Use This Skill
+The renderer validates the schema, clips edges correctly for rect/rounded/circle/ellipse/diamond shapes, estimates CJK label widths for multi-line labels, and runs fully locally (no network, no API key).
 
-**Use `figure-spec`** for:
-- System architecture diagrams (layered, hub-and-spoke, multi-plane)
-- Workflow / pipeline figures
-- Audit cascade / flow-control diagrams
-- Any structured diagram where node positions, connections, and groupings are semantically important
-- Figures that need to be edited/tweaked later (SVG is plain text)
-- Figures where determinism matters (same spec → same SVG)
+## Renderer
 
-**Do NOT use for:**
-- Data plots (bar/line/scatter) — use `/paper-figure`
-- Native TikZ explanations embedded in LaTeX papers or Beamer slides — use `/latex-diagrams`
-- Conceptual/scenario illustrations — use existing `SomniImage` when available; see the [image and hybrid guide](../latex-diagrams/references/image-generation.md). Qualitative experimental results require actual source images.
-- Quick state-machine / flowchart — use `/mermaid-diagram` (lighter syntax)
-
-## Core Properties
-
-- **Deterministic**: identical FigureSpec JSON always produces identical SVG output (for a fixed renderer version + fonts)
-- **Editable**: SVG output is plain-text, can be post-edited by hand or programmatically
-- **Validated**: renderer enforces schema, rejects malformed specs with clear error messages
-- **Shape-aware**: edge clipping works correctly for rect/rounded/circle/ellipse/diamond
-- **CJK support**: multi-line labels with proper Chinese character width estimation
-- **No external API**: runs fully local, no network, no API keys
-
-## Tool Location
-
-Phase 3.1 (Arch C) move: the canonical implementation now lives at
-`skills/figure-spec/scripts/figure_renderer.py` (this SKILL's own
-`scripts/` subdirectory). A backwards-compatible shim at
-`tools/figure_renderer.py` forwards to the canonical file via
-`os.execv`, so existing users with `.aris/tools/figure_renderer.py`
-or a manually copied `tools/figure_renderer.py` keep working
-unchanged.
-
-Resolve `$FIGURE_RENDERER` with the hybrid chain (layer 0 prefers the
-self-contained location for the owning SKILL; layers 1-3 are the
-shared-runtime chain documented in
-[`shared-references/integration-contract.md`](../shared-references/integration-contract.md) §2,
-Policy A — skill-local gate):
+The implementation is this skill's `scripts/figure_renderer.py` (`tools/figure_renderer.py` is a compatibility copy). Resolve it:
 
 ```bash
 FIGURE_RENDERER=""
@@ -60,193 +25,92 @@ for candidate in \
   "tools/figure_renderer.py"; do
   [ -f "$candidate" ] && { FIGURE_RENDERER="$candidate"; break; }
 done
-[ -z "$FIGURE_RENDERER" ] && {
-  echo "ERROR: figure_renderer.py not resolved. Checked ~/.config/SomniQ/, \$ARIS_CACHE_DIR/, and ./tools/." >&2
-  echo "       /figure-spec cannot produce SVG output. Fix: reinstall SomniQ so the bundled helpers extract, or drop a copy at ~/.config/SomniQ/tools/." >&2
-  exit 1
-}
-```
+[ -n "$FIGURE_RENDERER" ] || { echo "ERROR: figure_renderer.py not found (~/.config/SomniQ/, \$ARIS_CACHE_DIR/, ./tools/). Reinstall SomniQ so bundled helpers extract." >&2; exit 1; }
 
-Invoke:
-
-```bash
-python3 "$FIGURE_RENDERER" render <spec.json> --output <out.svg>
+python3 "$FIGURE_RENDERER" schema                         # authoritative schema
 python3 "$FIGURE_RENDERER" validate <spec.json>
-python3 "$FIGURE_RENDERER" schema
+python3 "$FIGURE_RENDERER" render <spec.json> --output <out.svg>
 ```
 
 ## Workflow
 
-### Step 1: Understand the Diagram Goal
+### Step 1: Understand the diagram
 
-From `$ARGUMENTS` (description or path to `PAPER_PLAN.md` / `NARRATIVE_REPORT.md`), identify:
-- **Purpose**: architecture, workflow, pipeline, audit cascade, topology?
-- **Main entities**: what are the boxes?
-- **Relationships**: how do they connect? (uses, produces, calls, verifies, chains)
-- **Grouping**: do entities cluster into named regions?
-- **Hierarchy vs network**: stacked layers, left-to-right flow, or central hub?
+From `$ARGUMENTS` (a description, or `PAPER_PLAN.md` / `NARRATIVE_REPORT.md`) identify the purpose (architecture, workflow, pipeline, cascade, topology), the entities (boxes), the relationships (uses, produces, calls, verifies), any named groupings, and whether the shape is stacked layers, a left-to-right flow or a hub. Draw only relationships the source supports.
 
-### Step 2: Draft the FigureSpec JSON
+### Step 2: Draft the spec
 
-Canvas sizing guide:
-- Single-column figure: ~500×350 px
-- Two-column (full-width): ~900×500 px
-- Tall topology: ~700×700 px
+Canvas: single column ≈ 500×350, full width ≈ 900×500, tall topology ≈ 700×700.
 
-Start from a template based on the diagram type:
-
-**Architecture (stacked rows)**:
-```json
-{
-  "canvas": {"width": 900, "height": 520},
-  "nodes": [
-    {"id": "layer1_label", "label": "Layer 1", "x": 450, "y": 60, ...},
-    {"id": "node_a", "label": "A", "x": 180, "y": 120, ...},
-    {"id": "node_b", "label": "B", "x": 350, "y": 120, ...}
-  ],
-  "edges": [...],
-  "groups": [
-    {"label": "Layer 1", "node_ids": ["node_a", "node_b"], "fill": "#F0F9FF", "stroke": "#BAE6FD"}
-  ]
-}
-```
-
-**Workflow (left-to-right chain)**:
 ```json
 {
   "canvas": {"width": 900, "height": 300},
   "nodes": [
-    {"id": "step1", "label": "Step 1", "x": 100, "y": 150, "shape": "rounded"},
-    {"id": "step2", "label": "Step 2", "x": 280, "y": 150, "shape": "rounded"}
+    {"id": "collect", "label": "Collect\nsamples", "x": 120, "y": 150, "shape": "rounded"},
+    {"id": "check",   "label": "Passes?",          "x": 450, "y": 150, "shape": "diamond"},
+    {"id": "report",  "label": "Report",           "x": 780, "y": 150}
   ],
   "edges": [
-    {"from": "step1", "to": "step2", "label": "produces"}
+    {"from": "collect", "to": "check", "label": "candidates"},
+    {"from": "check", "to": "report", "label": "yes"},
+    {"from": "check", "to": "collect", "label": "no", "style": "dashed", "curve": true}
+  ],
+  "groups": [
+    {"label": "Validation", "node_ids": ["check"], "fill": "#F0F9FF", "stroke": "#BAE6FD"}
   ]
 }
 ```
 
-**Decision diamond**:
-```json
-{"id": "check", "label": "Passes?", "shape": "diamond", "x": 450, "y": 200}
-```
+Save the spec as `figures/specs/<name>.json`.
 
-### Step 3: Render and Validate
+### Step 3: Validate, render, convert
 
 ```bash
-# Validate first ($FIGURE_RENDERER was resolved in "Tool Location" above)
-python3 "$FIGURE_RENDERER" validate /tmp/spec.json
-
-# Render to SVG
-python3 "$FIGURE_RENDERER" render /tmp/spec.json --output figures/fig_arch.svg
-
-# Convert to PDF for LaTeX inclusion
+python3 "$FIGURE_RENDERER" validate figures/specs/fig_arch.json
+python3 "$FIGURE_RENDERER" render figures/specs/fig_arch.json --output figures/fig_arch.svg
 rsvg-convert -f pdf figures/fig_arch.svg -o figures/fig_arch.pdf
 ```
 
-If validation fails, inspect the error (missing field, duplicate ID, overlap warning, invalid hex color) and fix the JSON.
+If `rsvg-convert` is missing (common on Windows), use `python -c "import cairosvg,sys; cairosvg.svg2pdf(url=sys.argv[1], write_to=sys.argv[2])" figures/fig_arch.svg figures/fig_arch.pdf` or `inkscape --export-type=pdf`; if neither is available, deliver the SVG and say the PDF conversion is pending. Fix validation errors (missing field, duplicate id, overlap, bad hex colour) in the JSON.
 
-### Step 4: Visual Review
+### Step 4: Visual check
 
-Open the SVG/PDF and check:
-- **No overlaps**: nodes don't collide with each other or group boundaries
-- **Readability**: font sizes are consistent, labels aren't clipped
-- **Edge clarity**: arrows hit nodes at clean angles, labels near edges are legible
-- **Group alignment**: background rectangles frame their members cleanly
-- **Color distinction**: categories are visually distinct in both color and grayscale
+Look at the rendered output (`ReadMediaFile` on a PNG/PDF render): no overlapping nodes or group borders, consistent and unclipped labels, arrows meeting nodes cleanly with legible edge labels, groups framing their members, categories distinct in colour and grayscale. Edit the spec — never the generated SVG — and re-render.
 
-If issues found, edit the JSON spec (never the generated SVG) and re-render.
-
-### Step 5: Iterate with Reviewer Review (Optional, for High-Stakes Figures)
-
-For paper architecture figures, invoke cross-model review:
+### Step 5: Reviewer check (high-stakes figures)
 
 ```
 LlmReview:
-  model: the configured reviewer
   prompt: |
-    Review this SVG figure for a technical paper (architecture / workflow diagram).
-
-    Spec file: /path/to/spec.json
-    Rendered: /path/to/fig.svg
-
-    Evaluate:
-    1. Clarity (C): can a reader understand the system from this figure alone?
-    2. Readability (R): font sizes, label placement, visual hierarchy
-    3. Semantic accuracy (S): do relationships match the described system?
-
-    Score each axis 1-10 and list specific issues to fix.
+    Review this architecture/workflow figure for a technical paper.
+    Spec: <path to spec.json>   Rendered SVG: <path to fig.svg>
+    (Note: `LlmReview` reads text/SVG only; binary PNG renders are inspected by the Executor in Step 4.)
+    Score 1-10 and list concrete fixes for:
+    1. Clarity — can a reader understand the system from the figure alone?
+    2. Readability — font sizes, label placement, visual hierarchy
+    3. Semantic accuracy — do the relationships match the described system?
 ```
 
-Iterate until all three axes ≥ 7/10. The ARIS tech report figures went through 5 rounds of this loop to reach C:7/R:7/S:8.
+Iterate while all three axes are below 7 and each round fixes a concrete issue, within the caller's budget. Save each review per `../shared-references/review-tracing.md` (`.aris/traces/figure-spec/<date>_run<NN>/`; respect `— trace:`, default `full`).
 
-## Schema Quick Reference
+## Schema quick reference
 
-Run `python3 "$FIGURE_RENDERER" schema` (resolve $FIGURE_RENDERER per "Tool Location" above) for the authoritative schema.
+**Nodes:** `id`, `label` (`\n` for line breaks), `x`, `y` (centre) required; `width`/`height` (default 120×50), `shape` (`rect` / `rounded` default / `circle` / `ellipse` / `diamond`), `fill`/`stroke` (`#RRGGBB`, default from palette), `text_color` (`#333333`), `font_size` (14).
 
-### Nodes
+**Edges:** `from`, `to` required (same id = self-loop); `label`, `style` (`solid` / `dashed` / `dotted`), `color` (`#555555`), `curve` (`false`).
 
-| Field | Required | Default | Notes |
-|-------|----------|---------|-------|
-| `id` | ✓ | — | Unique |
-| `label` | ✓ | — | `\n` for multi-line |
-| `x`, `y` | ✓ | — | Center coordinates |
-| `width`, `height` | | 120, 50 | |
-| `shape` | | `rounded` | `rect` / `rounded` / `circle` / `ellipse` / `diamond` |
-| `fill`, `stroke` | | auto from palette | `#RRGGBB` |
-| `text_color` | | `#333333` | |
-| `font_size` | | 14 | Override style default |
+**Groups:** `{"label": "...", "node_ids": [...], "fill": "#EFF6FF", "stroke": "#BFDBFE"}` — background rectangles framing peer nodes.
 
-### Edges
+## Design patterns
 
-| Field | Default | Notes |
-|-------|---------|-------|
-| `from`, `to` | required | Same = self-loop |
-| `label` | — | Short edge label |
-| `style` | `solid` | `solid` / `dashed` / `dotted` |
-| `color` | `#555555` | |
-| `curve` | `false` | Curved path |
+- **Layered architecture** — one group per row, inter-layer arrows with semantic labels (`uses↓`, `produces↑`).
+- **Hub-and-spoke** — central node, solid arrows for primary relations, dashed for feedback.
+- **Pipeline with feedback** — left-to-right main flow; feedback edges `curve: true` below it.
+- **Audit cascade** — horizontal stages, each its own group; inputs from the top, outputs to the right.
 
-### Groups
+Avoid: groups as containment hierarchy or nested groups (they render as stacked rectangles), diagonals crossing three or more rows (re-layout instead), and mixed font sizes for the same node role.
 
-Rectangular background regions framing a set of nodes:
-```json
-{"label": "Layer Name", "node_ids": ["a", "b", "c"], "fill": "#EFF6FF", "stroke": "#BFDBFE"}
-```
+## Output
 
-## Design Patterns
-
-### Pattern 1: Layered Architecture
-Stack rows of related nodes, each row is a group, add inter-layer arrows with semantic labels (`uses↓`, `produces↑`, `checks↓`).
-
-### Pattern 2: Hub-and-Spoke
-Central node (e.g., Executor), peripheral nodes (skills, tools), solid arrows for primary relations, dashed for feedback.
-
-### Pattern 3: Pipeline with Feedback
-Left-to-right main flow, feedback arrows curve below with `curve: true`.
-
-### Pattern 4: Audit Cascade
-Three-stage horizontal cascade with inputs feeding in from top, outputs exiting right, each stage in its own group.
-
-## Anti-Patterns
-
-- **Don't use groups as hierarchy**: groups frame peer nodes, not containment
-- **Don't nest groups**: renderer draws them as background rectangles; nested groups look like Russian dolls
-- **Don't cross-draw long diagonals**: if an arrow crosses 3+ rows, rethink the layout
-- **Don't mix font sizes for same role**: keep one size per node category
-
-## Output Contract
-
-- SVG file in `figures/` (vector, editable, hand-tweakable)
-- Source FigureSpec JSON saved in `figures/specs/` for reproducibility
-- PDF version via `rsvg-convert` for LaTeX inclusion
-
-## Integration with Other Skills
-
-- **`/paper-writing`** (Workflow 3): when `illustration: figurespec` (default for architecture figures), this skill handles Phase 2b
-- **`/paper-figure`**: handles data plots; they complement each other (data + architecture = complete figure set)
-- **`SomniImage`**: existing generation route for conceptual/scenario artwork, optionally combined with native notation through `/latex-diagrams`; photos and qualitative result grids retain their actual source assets
-- **`/mermaid-diagram`**: lighter alternative for simple flowcharts
-
-## Review Tracing
-
-After each `LlmReview` reviewer call, save the trace following `shared-references/review-tracing.md` (Policy C — forensic; never silently skip). Use `save_trace.sh` (resolved per the chain in `shared-references/integration-contract.md` §2) or write files directly to `.aris/traces/<skill>/<date>_run<NN>/`. Respect the `--- trace:` parameter (default: `full`).
+- `figures/<name>.svg` (editable vector), `figures/<name>.pdf` for LaTeX, `figures/specs/<name>.json` for reproducibility.
+- In `/paper-writing`, this skill is the default Phase 2b generator (`illustration: figurespec`).

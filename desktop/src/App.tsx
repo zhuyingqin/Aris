@@ -12,6 +12,7 @@ import { ClientOutdatedNotice } from "./ClientOutdatedNotice";
 import { onClientOutdated, reportClientOutdated } from "./clientOutdated";
 import { formatUserFacingError } from "./errorMessage";
 import Chat from "./chat/Chat";
+import { CHAT_SIDEBAR_SEARCH_EVENT } from "./chat/ChatSidebar";
 import { clientRunningConversationCount } from "./chat/chatActivity";
 import LiteratureViewTabs, { type LiteraturePageView } from "./literature/LiteratureViewTabs";
 import Extensions from "./extensions/Extensions";
@@ -25,7 +26,7 @@ import { ModuleIcon } from "./ModuleIcon";
 import PluginPanelIcon from "./extensions/PluginPanelIcon";
 import { PLUGIN_OPEN_PAGE_EVENT, PLUGIN_PAGE_ACTION_EVENT, RAIL_PLUGIN_PAGES, requestPluginPage, uiPanelKey, uiText, useChatPluginPanels, type PluginPageAction } from "./extensions/useChatPluginPanels";
 import Settings from "./settings/Settings";
-import OnboardingTutorial from "./OnboardingTutorial";
+import OnboardingTutorial, { replayOnboarding } from "./OnboardingTutorial";
 import AppNavigationRail from "./AppNavigationRail";
 import AppProductSwitcher from "./AppProductSwitcher";
 import AppProjectSwitcher, { type AppProjectSwitcherCopy } from "./AppProjectSwitcher";
@@ -34,7 +35,9 @@ import { useCodeShell } from "./code/useCodeShell";
 import "./code/CodeShell.css";
 import { formatQuota } from "./settings/settingsFormatters";
 import { accountMenuPlan } from "./accountMenuPlan";
-import { desktopCloseConfirmationMessage, installBrowserUnsavedChangesGuard, shouldPreventDesktopClose } from "./windowCloseGuard";
+import { desktopCloseConfirmationMessage, hasDesktopCloseHazards, installBrowserUnsavedChangesGuard } from "./windowCloseGuard";
+import AppDialogHost from "./ui/AppDialogHost";
+import { confirmDialog } from "./ui/appDialog";
 import { requestWindowAction } from "./windowControls";
 import { WindowControlButtons } from "./WindowControlButtons";
 import { SvgIcon } from "./SvgIcon";
@@ -96,6 +99,8 @@ const APP_COPY: Record<Language, AppShellCopy> = {
       extensions: "插件",
       settings: "设置",
       scheduled: "定时任务",
+      team: "研究团队",
+      cluster: "多机算力",
     },
     loading: (label) => `正在加载${label}...`,
     viewErrorTitle: "当前视图出现界面错误。",
@@ -141,6 +146,8 @@ const APP_COPY: Record<Language, AppShellCopy> = {
       extensions: "Plugins",
       settings: "Settings",
       scheduled: "Scheduled",
+      team: "Research team",
+      cluster: "Multi-machine",
     },
     loading: (label) => `Loading ${label}…`,
     viewErrorTitle: "Something went wrong in this view.",
@@ -186,6 +193,8 @@ const APP_COPY: Record<Language, AppShellCopy> = {
       extensions: "Plugins",
       settings: "Configuración",
       scheduled: "Programadas",
+      team: "Equipo de investigación",
+      cluster: "Multimáquina",
     },
     loading: (label) => `Cargando ${label}…`,
     viewErrorTitle: "Esta vista ha tenido un error de interfaz.",
@@ -305,12 +314,6 @@ const SearchIcon = () => (
   </TitlebarGlyph>
 );
 
-const NavArrow = (p: { dir: "left" | "right" }) => (
-  <TitlebarGlyph>
-    <path d={p.dir === "left" ? "M14.5 9H4M8 4.5 3.5 9 8 13.5" : "M3.5 9H14M10 4.5 14.5 9 10 13.5"} />
-  </TitlebarGlyph>
-);
-
 const GearIcon = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
     stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round"
@@ -372,6 +375,10 @@ const UTILITY_NAV_ITEMS: NavItem[] = [
 const CHAT_DESTINATION_ITEMS: NavItem[] = [
   { id: "scheduled", label: "Scheduled", icon: <SvgIcon name="lightning" size={16} /> },
   { id: "tasks", label: "To-dos", icon: <SvgIcon name="notebook" size={16} /> },
+  // The research team's page; listed only while its official plugin is on.
+  { id: "team", label: "Research team", icon: <SvgIcon name="users" size={16} /> },
+  // Multi-machine batches; listed only while the `cluster` plugin is on.
+  { id: "cluster", label: "Multi-machine", icon: <SvgIcon name="cpu" size={16} /> },
 ];
 
 const PRODUCT_NAMES: Record<Tab, string> = Object.fromEntries(
@@ -522,8 +529,13 @@ export default function App() {
   const [pluginPageKey, setPluginPageKey] = useState<string | null>(null);
   const selectTab = useCallback((nextTab: Tab) => {
     preloadTabModule(nextTab);
-    setPluginPageKey(null);
-    startTabTransition(() => setTab(nextTab));
+    // One commit for both: closing the page urgently while the tab change waits
+    // in the transition would leave the Plugins module (the page's place) on
+    // screen for a moment on the way to the next module.
+    startTabTransition(() => {
+      setPluginPageKey(null);
+      setTab(nextTab);
+    });
     setProjectMenuOpen(false);
     setUserMenuOpen(false);
   }, [setTab, startTabTransition]);
@@ -563,7 +575,10 @@ export default function App() {
       title: copy.addProject.replace(/…$/, ""),
     });
     if (typeof selected === "string") {
-      if (typesetDirty && !window.confirm(tr(language, "放弃未保存的 LaTeX 修改并打开新添加的项目？", "Discard the unsaved LaTeX changes and open the added project?", "¿Descartar los cambios de LaTeX sin guardar y abrir el proyecto añadido?"))) {
+      if (typesetDirty && !(await confirmDialog({
+        message: tr(language, "放弃未保存的 LaTeX 修改并打开新添加的项目？", "Discard the unsaved LaTeX changes and open the added project?", "¿Descartar los cambios de LaTeX sin guardar y abrir el proyecto añadido?"),
+        tone: "danger",
+      }))) {
         return;
       }
       try {
@@ -578,14 +593,19 @@ export default function App() {
     const blocked = id !== currentProject?.id ? projectSwitchBlocker(language) : null;
     if (blocked) { setError(blocked); return; }
     setProjectMenuOpen(false);
-    if (
-      id !== currentProject?.id
-      && typesetDirty
-      && !window.confirm(tr(language, "放弃未保存的 LaTeX 修改并切换项目？", "Discard the unsaved LaTeX changes and switch projects?", "¿Descartar los cambios de LaTeX sin guardar y cambiar de proyecto?"))
-    ) {
-      return;
-    }
-    void switchProject(id).catch(() => undefined);
+    void (async () => {
+      if (
+        id !== currentProject?.id
+        && typesetDirty
+        && !(await confirmDialog({
+          message: tr(language, "放弃未保存的 LaTeX 修改并切换项目？", "Discard the unsaved LaTeX changes and switch projects?", "¿Descartar los cambios de LaTeX sin guardar y cambiar de proyecto?"),
+          tone: "danger",
+        }))
+      ) {
+        return;
+      }
+      await switchProject(id).catch(() => undefined);
+    })();
   };
 
   const startProjectDrag = (
@@ -720,7 +740,7 @@ export default function App() {
     if (!isTauri()) return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
-    void getCurrentWindow().onCloseRequested((event) => {
+    void getCurrentWindow().onCloseRequested(async (event) => {
       const plugins = officialPluginCloseHazards();
       const hazards = {
         hasUnsavedChanges: useStore.getState().typesetDirty || plugins.hasUnsavedFigureChanges,
@@ -730,10 +750,14 @@ export default function App() {
           clientRunningConversationCount(),
         ),
       };
-      if (shouldPreventDesktopClose(hazards, () => window.confirm(
-        desktopCloseConfirmationMessage(language, hazards),
-      ))) {
-        event.preventDefault();
+      if (hasDesktopCloseHazards(hazards)) {
+        const confirmed = await confirmDialog({
+          message: desktopCloseConfirmationMessage(language, hazards),
+          tone: "danger",
+        });
+        if (!confirmed) {
+          event.preventDefault();
+        }
       }
     }).then((nextUnlisten) => {
       if (disposed) nextUnlisten();
@@ -885,14 +909,15 @@ export default function App() {
     .map((id) => projectById.get(id))
     .filter((project): project is NonNullable<typeof project> => Boolean(project));
   const renderedTab = deferredTab;
-  const chatShell = renderedTab === "chat" || renderedTab === "scheduled" || renderedTab === "tasks";
-  const navigationShell = chatShell || renderedTab === "settings" || officialPluginPage(renderedTab)?.navigationShell === true || renderedTab === "extensions";
+  const codePage = renderedTab === "lab";
+  const chatShell = renderedTab === "chat" || renderedTab === "scheduled" || renderedTab === "tasks" || renderedTab === "team" || renderedTab === "cluster";
+  const navigationShell = !codePage;
   const chatSidebarShown = sidebarIsOverlay ? chatSidebarOpen : !chatSidebarCollapsed;
   const showChatSidebar = (shown: boolean) => {
     if (sidebarIsOverlay) setChatSidebarOpen(shown);
     else setChatSidebarCollapsed(!shown);
   };
-  const productTab: Tab = renderedTab === "scheduled" || renderedTab === "tasks" ? "chat" : renderedTab;
+  const productTab: Tab = renderedTab === "scheduled" || renderedTab === "tasks" || renderedTab === "team" || renderedTab === "cluster" ? "chat" : renderedTab;
   const showUpdateIndicator = updateState === "available" || updateState === "downloading" || updateState === "ready";
   const copy = APP_COPY[language];
   const updateVersionLabel = updateInfo?.version ? ` v${updateInfo.version}` : "";
@@ -906,7 +931,12 @@ export default function App() {
       try {
         await appRelaunch();
       } catch (err) {
-        setError(`Failed to restart after update: ${String(err)}`);
+        setError(tr(
+          language,
+          `更新后重启失败：${formatUserFacingError(err, language)}`,
+          `Failed to restart after update: ${formatUserFacingError(err, language)}`,
+          `No se pudo reiniciar tras actualizar: ${formatUserFacingError(err, language)}`,
+        ));
       }
       return;
     }
@@ -932,7 +962,12 @@ export default function App() {
       }
     } catch (err) {
       setUpdateState("available");
-      setError(`Failed to install update: ${String(err)}`);
+      setError(tr(
+        language,
+        `安装更新失败：${formatUserFacingError(err, language)}`,
+        `Failed to install update: ${formatUserFacingError(err, language)}`,
+        `No se pudo instalar la actualización: ${formatUserFacingError(err, language)}`,
+      ));
     }
   };
   const renderUpdateIndicator = () => showUpdateIndicator ? (
@@ -970,8 +1005,12 @@ export default function App() {
   const visiblePrimaryItems = PRIMARY_NAV_ITEMS.filter((item) =>
     !officialTabHidden(item.id, officialPlugins, hideMail) && (item.id !== "workflows" || !hideWorkflows));
   const navigationItems = visiblePrimaryItems.slice(0, RAIL_PRIMARY_COUNT).map((item) => ({ ...item, label: copy.nav[item.id] }));
-  const moreNavigationItems = [...CHAT_DESTINATION_ITEMS, ...visiblePrimaryItems.slice(RAIL_PRIMARY_COUNT), ...UTILITY_NAV_ITEMS]
+  const moreNavigationItems = [
+    ...CHAT_DESTINATION_ITEMS.filter((item) => !officialTabHidden(item.id, officialPlugins, hideMail)),
+    ...visiblePrimaryItems.slice(RAIL_PRIMARY_COUNT),
+  ]
     .map((item) => ({ ...item, label: copy.nav[item.id] }));
+  const utilityNavigationItems = UTILITY_NAV_ITEMS.map((item) => ({ ...item, label: copy.nav[item.id] }));
 
   // Disabling the plugin, or switching project, takes the page away with it.
   const pluginPage = renderedTab === "extensions" && currentProject
@@ -985,7 +1024,7 @@ export default function App() {
     active: renderedTab === "lab",
     shell: {
       language,
-      modules: [...navigationItems, ...moreNavigationItems].map(({ id, label }) => ({ id, label })),
+      modules: [...navigationItems, ...moreNavigationItems, ...utilityNavigationItems].map(({ id, label }) => ({ id, label })),
       projects: orderedProjects.map(({ id, name, path }) => ({ id, name, path })),
       currentProjectId: currentProject?.id ?? null,
       projectBusy,
@@ -1004,7 +1043,6 @@ export default function App() {
     onSettings: () => openSettingsTab("general"),
     onSignOut: handleLogout,
   });
-  const codePage = renderedTab === "lab";
   // The page layout must be stable before the iframe/extension is ready.
   // Desktop navigation remains available in the titlebar during preparation.
   const codeShell = codePage;
@@ -1016,8 +1054,8 @@ export default function App() {
       triggerLabel={copy.switchProduct(PRODUCT_NAMES[productTab] ?? copy.nav[productTab])}
       moduleName={PRODUCT_NAMES[productTab] ?? copy.nav[productTab]}
       activeTab={productTab}
-      items={[...navigationItems, ...moreNavigationItems.filter((item) => item.id !== "settings" && item.id !== "scheduled" && item.id !== "tasks")]}
-      utilityItems={moreNavigationItems.filter((item) => item.id === "settings")}
+      items={[...navigationItems, ...moreNavigationItems.filter((item) => item.id !== "scheduled" && item.id !== "tasks" && item.id !== "team" && item.id !== "cluster")]}
+      utilityItems={utilityNavigationItems}
       onOpen={() => {
         setProjectMenuOpen(false);
         setUserMenuOpen(false);
@@ -1046,6 +1084,11 @@ export default function App() {
         setUserMenuOpen((open) => !open);
       }}
       onSettings={() => openSettingsTab("general")}
+      onTour={() => {
+        setUserMenuOpen(false);
+        selectTab("chat");
+        replayOnboarding();
+      }}
       onMembership={() => openSettingsTab("membership")}
       onLogout={handleLogout}
     />
@@ -1095,15 +1138,12 @@ export default function App() {
             aria-label={copy.findConversations}
             title={copy.findConversations}
             disabled={!chatShell}
-            onClick={() => showChatSidebar(true)}
+            onClick={() => {
+              showChatSidebar(true);
+              window.dispatchEvent(new CustomEvent(CHAT_SIDEBAR_SEARCH_EVENT));
+            }}
           >
             <SearchIcon />
-          </button>
-          <button className="window-titlebar-icon" type="button" disabled aria-label={copy.back}>
-            <NavArrow dir="left" />
-          </button>
-          <button className="window-titlebar-icon" type="button" disabled aria-label={copy.forward}>
-            <NavArrow dir="right" />
           </button>
         </div>}
         <div className="window-titlebar-center">
@@ -1147,6 +1187,7 @@ export default function App() {
         moreLabel={copy.moreModules}
         items={navigationItems}
         moreItems={moreNavigationItems}
+        footerItems={utilityNavigationItems}
         activeTab={renderedTab}
         pluginItems={pluginNavigationItems}
         pluginRailCount={RAIL_PLUGIN_PAGES}
@@ -1182,7 +1223,7 @@ export default function App() {
           resetKey={renderedTab}
           fallback={renderViewFallback}
         >
-          <div hidden={renderedTab !== "chat" && renderedTab !== "scheduled" && renderedTab !== "tasks"}>
+          <div hidden={renderedTab !== "chat" && renderedTab !== "scheduled" && renderedTab !== "tasks" && renderedTab !== "team" && renderedTab !== "cluster"}>
             <ErrorBoundary
               resetKey="chat"
               fallback={renderViewFallback}
@@ -1235,7 +1276,7 @@ export default function App() {
           {renderedTab === "extensions" && (
             <ErrorBoundary resetKey={pluginPage ? "plugin-page" : "extensions"} fallback={renderViewFallback}>
               {pluginPage && currentProject
-                ? <PluginPage panel={pluginPage} projectPath={currentProject.path} language={language} onAction={runPluginPageAction} />
+                ? <PluginPage panel={pluginPage} store={pluginPage.dataPanel ? pluginPages.all.find((other) => other.pluginName === pluginPage.pluginName && other.id === pluginPage.dataPanel) : undefined} projectPath={currentProject.path} language={language} onAction={runPluginPageAction} />
                 : <Extensions />}
             </ErrorBoundary>
           )}
@@ -1256,12 +1297,13 @@ export default function App() {
         )}
         {error && (
           <div className="toast" role="alert" aria-live="assertive">
-            {error}
-            <button onClick={() => setError(null)}>{copy.dismiss}</button>
+            <span className="toast-message">{error}</span>
+            <button type="button" onClick={() => setError(null)}>{copy.dismiss}</button>
           </div>
         )}
       </main>
-      <OnboardingTutorial />
+      <OnboardingTutorial modules={navigationItems.map((item) => item.label)} />
+      <AppDialogHost />
     </div>
   );
 }

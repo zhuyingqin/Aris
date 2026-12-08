@@ -1,7 +1,7 @@
 ---
 name: paper-writing
-description: "Workflow 3: Full paper writing pipeline. Orchestrates paper-plan → paper-figure → figure-spec/mermaid-diagram → paper-write → paper-compile → auto-paper-improvement-loop to go from a narrative report to a polished PDF. At `— effort: max | beast` (or explicit `— assurance: submission`), Phase 6 gates submission-ready certification on `verify_paper_audits.sh` (resolved per integration-contract §2); the PDF is labelled `submission-ready` only when the external verifier is green. Use when user says \"写论文全流程\", \"write paper pipeline\", \"从报告到PDF\", \"paper writing\", or wants the complete paper generation workflow."
-argument-hint: "[narrative-report-path-or-topic] [— style-ref: <source>]"
+description: "Workflow 3: narrative report → polished PDF via plan, acceptance contract, figures, LaTeX, compile, audits and improvement loop. Use for \"写论文全流程\", \"write paper pipeline\", \"从报告到PDF\", \"paper writing\"."
+argument-hint: "[narrative-report-path-or-topic] [— venue: X] [— effort: lite|balanced|max|beast] [— assurance: draft|submission] [— style-ref: <source>]"
 allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, LlmReview, Agent, Skill
 ---
 
@@ -9,672 +9,225 @@ allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash,
 
 Orchestrate a complete paper writing workflow for: **$ARGUMENTS**
 
-## Overview
-
-This skill chains five sub-skills into a single automated pipeline:
-
 ```
-/paper-plan → /paper-figure → /paper-write → /paper-compile → /auto-paper-improvement-loop
-  (outline)     (plots)        (LaTeX)        (build PDF)       (review & polish ×2)
+/paper-plan → contract → /paper-figure (+ diagram skills) → /paper-write → /paper-compile
+   → audits → /auto-paper-improvement-loop → final audits → Final Report
 ```
 
-Each phase builds on the previous one's output. The final deliverable is a polished, reviewed `paper/` directory with LaTeX source and compiled PDF.
-
-In this hybrid pack, the pipeline itself is unchanged, but `paper-plan` and `paper-write` use Orchestra-adapted shared references for stronger story framing and prose guidance.
+Each phase is a stage skill; this pipeline sequences them, passes options, and owns the checkpoints, the acceptance contract and the submission gate. It does not restate the stage skills — invoke them.
 
 ## Constants
 
-- **VENUE = `ICLR`** — Target venue. Options: `ICLR`, `NeurIPS`, `ICML`, `CVPR`, `ACL`, `AAAI`, `ACM`, `IEEE_JOURNAL` (IEEE Transactions / Letters), `IEEE_CONF` (IEEE conferences). Affects style file, page limit, citation format.
-- **MAX_IMPROVEMENT_ROUNDS = 2** — Number of review→fix→recompile rounds in the improvement loop.
-- **REVIEWER_MODEL = `configured reviewer`** — Model used via `LlmReview` for plan review, figure review, writing review, and improvement loop.
-- **AUTO_PROCEED = true** — Auto-continue between phases. Set `false` to pause and wait for user approval after each phase.
-- **HUMAN_CHECKPOINT = false** — When `true`, the improvement loop (Phase 5) pauses after each round's review to let you see the score and provide custom modification instructions. When `false` (default), the loop runs fully autonomously. Passed through to `/auto-paper-improvement-loop`.
-- **ILLUSTRATION = `figurespec`** — Architecture/illustration generator for Phase 2b: `figurespec` (default, deterministic JSON→SVG via `/figure-spec`, best for architecture/workflow/topology), `mermaid` (Mermaid syntax via `/mermaid-diagram`, free, best for flowcharts), or `false` (skip Phase 2b, manual only).
+- **VENUE = `ICLR`** — any venue in the `/paper-write` table; sets template, citation style and page counting.
+- **MAX_IMPROVEMENT_ROUNDS = 2**
+- **AUTO_PROCEED = true** — `false` pauses for approval after every phase.
+- **HUMAN_CHECKPOINT = false** — passed to `/auto-paper-improvement-loop` (pause after each review round).
+- **ILLUSTRATION = `figurespec`** — Phase 2b generator: `figurespec` (`/figure-spec`), `tikz` (`/latex-diagrams`), `mermaid` (`/mermaid-diagram`), or `false` (diagrams supplied manually). Different figures may use different generators.
+- **REVIEWER_MODEL** — the reviewer configured in SomniQ Settings, used through `LlmReview` (omit `model`); every call is a fresh, independent context.
 
-> Override inline: `/paper-writing "NARRATIVE_REPORT.md" — venue: NeurIPS, illustration: mermaid, human checkpoint: true`
-> IEEE example: `/paper-writing "NARRATIVE_REPORT.md" — venue: IEEE_JOURNAL`
+> `/paper-writing "NARRATIVE_REPORT.md" — venue: NeurIPS, illustration: tikz, human checkpoint: true`
 
 ## Inputs
 
-This pipeline accepts one of:
+1. `NARRATIVE_REPORT.md` (best) — claims, experiments, results, figure descriptions
+2. A research direction + results — draft the narrative first
+3. An existing `PAPER_PLAN.md` — skip Phase 1 but still run Phase 1.5
 
-1. **`NARRATIVE_REPORT.md`** (best) — structured research narrative with claims, experiments, results, figures
-2. **Research direction + experiment results** — the skill will help draft the narrative first
-3. **Existing `PAPER_PLAN.md`** — skip Phase 1, start from Phase 2
+**Style reference** (`— style-ref: <source>`, opt-in): run the helper per `../paper-write/references/style-ref.md` before Phase 1, then forward `— style-ref` to writer-side phases only (1, 2/2b, 3, and the fix phase of 5). Never pass it to reviewer/auditor phases (4.5, 4.7, 5.5, 5.6, 5.8, the Phase 1.5 reviewer, or the loop's reviewer).
 
-The more detailed the input (especially figure descriptions and quantitative results), the better the output.
+## Phase 0: Assurance setup
 
-## Optional: Style reference (`— style-ref: <source>`, opt-in)
-
-Lets the user steer **structural** style (section ordering, theorem density, sentence cadence, figure density, bibliography style) of the generated paper toward a reference paper they admire. **Default OFF — when the user does not pass `— style-ref`, do nothing differently from before.**
-
-When `— style-ref: <source>` is in `$ARGUMENTS`, run the helper FIRST, before Phase 1 (paper-plan):
+Resolve once, before Phase 1 (first match wins): explicit `— assurance: draft|submission`; else `— effort: max|beast` → `submission`, `lite|balanced` → `draft`; else `draft`.
 
 ```bash
-# Resolve $STYLE_HELPER via the canonical strict-safe chain (see
-# shared-references/integration-contract.md §2). Policy A — gate:
-# unresolved helper means --style-ref cannot be satisfied, so abort.
-STYLE_HELPER=""
-for candidate in "$HOME/.config/SomniQ/tools/extract_paper_style.py" "${ARIS_CACHE_DIR:-.}/tools/extract_paper_style.py" "tools/extract_paper_style.py"; do
-  [ -f "$candidate" ] && { STYLE_HELPER="$candidate"; break; }
-done
-[ -n "$STYLE_HELPER" ] || {
-  echo "ERROR: extract_paper_style.py not resolved. Checked ~/.config/SomniQ/tools/, \$ARIS_CACHE_DIR/tools/, and ./tools/." >&2
-  echo "       Fix: reinstall SomniQ so the bundled helpers extract, or drop a copy at ~/.config/SomniQ/tools/." >&2
-  echo "       --style-ref cannot be satisfied; aborting." >&2
-  exit 1
-}
-STYLE_STATUS=0
-CACHE=$(python3 "$STYLE_HELPER" --source "<source>") || STYLE_STATUS=$?
-case "$STYLE_STATUS" in
-  0) ;;                                       # share $CACHE/style_profile.md with downstream WRITER phases only
-  2) echo "warning: style-ref skipped (missing optional dep)" >&2 ;;
-  3) echo "error: --style-ref source failed; aborting pipeline" >&2 ; exit 1 ;;
-  *) echo "error: helper failed unexpectedly; aborting pipeline" >&2 ; exit 1 ;;
-esac
+mkdir -p paper/.aris && echo "<level>" > paper/.aris/assurance.txt
 ```
 
-Then forward `— style-ref: <source>` only to the **writer-side** sub-skills:
-- `/paper-plan` (Phase 1) — outline structure
-- `/paper-write` (Phase 3) — section-by-section prose
+- **draft** — audits run when their content detector fires; missing artifacts do not block.
+- **submission** — the four audits (`/proof-checker`, `/paper-claim-audit`, `/citation-audit`, `/kill-argument`) always emit their JSON artifact (`PASS/WARN/FAIL/NOT_APPLICABLE/BLOCKED/ERROR`, never a silent skip), and Phase 6 certifies only through `verify_paper_audits.sh`. Full contract: `../shared-references/assurance-contract.md`. `— effort: beast, assurance: draft` is legal (depth without the gate) but not for real submissions.
 
-Sources accepted: local TeX dir / file, local PDF, arXiv id, http(s) URL. Overleaf URLs/IDs are rejected — clone via `/overleaf-sync setup <id>` first and pass the local clone path.
+Announce: `📋 Assurance: <level> (from <source>)`.
 
-**Strict rules** (full contract in `tools/extract_paper_style.py` docstring):
+## Phase 1: Plan
 
-- Use `style_profile.md` as **structural** guidance only. Match section-count tendency, theorem density, caption-length distribution, sentence cadence, math display ratio, citation style.
-- **Never copy prose, claims, examples, or terminology** from anything reachable through the cache.
-- **Never pass `— style-ref` (or the cache contents) to reviewer / auditor sub-skills** — Phase 4.5 (`/proof-checker`), Phase 4.7 / 5.5 (`/paper-claim-audit`), Phase 5 (`/auto-paper-improvement-loop` reviewer), Phase 5.8 (`/citation-audit`) MUST run on the artifact alone. Cross-model review independence (`../shared-references/reviewer-independence.md`).
+Invoke `/paper-plan "$ARGUMENTS"`. Output: `PAPER_PLAN.md`.
 
-## Pipeline
+Checkpoint — title, sections, figures (auto vs. manual), venue and page budget. Proceed when the user approves or `AUTO_PROCEED=true`; otherwise revise and re-present.
 
-### Phase 0: Assurance Setup
+## Phase 1.5: Acceptance contract (before any writing)
 
-Resolve the active `assurance` level and persist it so Phase 6's external
-verifier reads the same value. **Run once at pipeline start, before Phase 1.**
+The plan says what the paper contains; the contract says what "done" means, negotiated adversarially before the first section is written and graded at the end.
 
-**Resolution order** (first match wins):
+1. **Propose** `PAPER_ACCEPTANCE_CONTRACT.md` from the plan and narrative: **10–20 assertions**, each checkable by reading the final PDF plus results files — every headline claim names its evidence file/table; every abstract number traces to a results file; scope qualifiers the title/abstract must carry; figures that must exist and what each shows; section-level completeness (e.g. the latency claim names the hardware); venue constraints (page limit, anonymization). "Writing is clear" is not an assertion; "every acronym is defined at first use" is. Fewer than ~10 rubber-stamps; more than ~20 stalls on trivia.
+2. **Reviewer pushes back:**
 
-1. Explicit `— assurance: draft | submission` in `$ARGUMENTS`
-2. Derived from `— effort:`
-   - `lite` / `balanced` → `draft` (default, **zero change from current behavior**)
-   - `max` / `beast` → `submission`
-3. Default: `draft`
+   ```
+   LlmReview:
+     prompt: |
+       You are negotiating the acceptance contract for a paper BEFORE it is written.
+       Read: <path>/PAPER_PLAN.md, <path>/PAPER_ACCEPTANCE_CONTRACT.md,
+       <path>/NARRATIVE_REPORT.md and the results/ files it cites.
+       Push back on the contract, not the plan: (a) untestable or vague
+       assertions — demand a checkable rewrite; (b) missing assertions — plan
+       claims no assertion covers, numbers without a traceability assertion,
+       foreseeable overclaims without a scope assertion; (c) assertions the
+       evidence cannot satisfy — flag them now. Keep demands proportionate and
+       say plainly what is already fine.
+       End with exactly one line: CONTRACT_ACCEPTED: yes  or  CONTRACT_ACCEPTED: no
+       followed, if no, by numbered revision demands.
+   ```
 
-**Action:**
+   A missing or malformed verdict line counts as `no`; ask for a corrected verdict without spending a round.
+3. **Iterate** up to **3 rounds**: revise per the demands and send a new `LlmReview` call that quotes the previous demands and the revised contract.
+4. **Contested fallback:** if round 3 still says `no`, record the unresolved demands verbatim under `## Disputed` and set `status: contested`. This overrides `AUTO_PROCEED` for this one decision: ask the user for a tie-break. If nobody answers (unattended run), continue — Phase 6 then grades only the undisputed assertions and the Final Report must say `Submission-ready: no` with the dispute reproduced.
 
-```bash
-mkdir -p paper/.aris
-echo "<resolved-level>" > paper/.aris/assurance.txt   # draft or submission
-```
+The file records `status: accepted | contested` and the round count. Once accepted it is **frozen**: Phases 2–5 implement against it and never edit it. If writing shows an assertion is genuinely wrong (not merely inconvenient), raise it at a checkpoint. The contract is a writer-side gate — never give it to `/paper-claim-audit`, whose independence is the point.
 
-**What each level does downstream:**
+## Phase 2: Figures
 
-- **`draft`** — Existing behavior. Audits run only when their content detector
-  matches (Phase 4.5 / 4.7 / 5.5 / 5.8). Missing artifacts are non-blocking.
-  Silent-skip allowed.
-- **`submission`** — The three mandatory audits (proof-checker,
-  paper-claim-audit, citation-audit) are treated as load-bearing gates. Each
-  sub-audit must emit its JSON artifact (PASS / WARN / FAIL / NOT_APPLICABLE /
-  BLOCKED / ERROR) — never silent-skip. Phase 6 runs
-  `verify_paper_audits.sh` (canonical name; resolved per
-  [`shared-references/integration-contract.md`](../shared-references/integration-contract.md) §2);
-  a non-zero exit blocks submission-ready certification; always deliver the Final Report.
+Invoke `/paper-figure "PAPER_PLAN.md"` for data plots, comparison tables and `figures/latex_includes.tex`.
 
-**Escape hatch:** a user wanting the old "beast = depth-only, no audit gate"
-can pass `— effort: beast, assurance: draft` explicitly. Legal but
-discouraged for actual submissions. See
-`shared-references/assurance-contract.md` for the full contract.
+**Phase 2b** (skip if `illustration: false`): for each architecture, pipeline or explanatory figure in the plan, invoke the generator its routing-table row names (`/figure-spec`, `/latex-diagrams`, `/mermaid-diagram`, or the `SomniImage` route), honouring `illustration:` as the default choice.
 
-**Announce the resolved level in-line before Phase 1:**
+Checkpoint — data plots, diagrams (with generator), figures the user must supply. If any are needed, wait for them before Phase 3.
 
-```
-📋 Assurance: <level> (derived from effort: <effort>)
-   <either "current behavior, no audit gate" OR "mandatory audits gated by verify_paper_audits.sh (resolved per integration-contract §2)">
-```
+## Phase 3: LaTeX writing
 
-### Phase 1: Paper Plan
+Invoke `/paper-write "PAPER_PLAN.md"`. Its *Confident prose, honest limits* contract governs every drafting and revision step in this pipeline. Output: `paper/` with `main.tex`, `sections/*.tex`, `references.bib`, `math_commands.tex`.
 
-Invoke `/paper-plan` to create the structural outline:
+Checkpoint — sections written, unique citation keys, stale files removed, `[VERIFY]` items outstanding.
 
-```
-/paper-plan "$ARGUMENTS"
-```
+## Phase 4: Compilation
 
-If `— style-ref: <source>` was passed in `$ARGUMENTS` and the helper succeeded above, append `— style-ref: <source>` to the invocation: `/paper-plan "<topic> — style-ref: <source>"`. (Writer-side phase — forwarding is allowed; reviewer/auditor phases below must not see the style ref.)
+Invoke `/paper-compile "paper/"` (repair budget per `../shared-references/effort-contract.md`). The build must succeed before Phase 5.
 
-**What this does:**
-- Parse NARRATIVE_REPORT.md for claims, evidence, and figure descriptions
-- Build a **Claims-Evidence Matrix** — every claim maps to evidence, every experiment supports a claim
-- Design section structure (5-8 sections depending on paper type)
-- Plan figure/table placement with data sources
-- Scaffold citation structure
-- the reviewer reviews the plan for completeness
+Checkpoint — status, pages (main body + references + appendix), within limit, undefined references/citations. If over the page limit, propose specific cuts before the improvement loop.
 
-**Output:** `PAPER_PLAN.md` with section plan, figure plan, citation scaffolding.
+## Phase 4.5: Proof verification (theory papers)
 
-**Checkpoint:** Present the plan summary to the user.
+If the paper has `theorem`, `lemma` or `proof` environments, run `/proof-checker "paper/"`. Fix FATAL/CRITICAL issues before Phase 5; MAJOR/MINOR may go to the loop. (At `submission`, it emits `NOT_APPLICABLE` otherwise.)
 
-```
-📐 Paper plan complete:
-- Title: [proposed title]
-- Sections: [N] ([list])
-- Figures: [N] auto-generated + [M] manual
-- Target: [VENUE], [PAGE_LIMIT] pages
+## Phase 4.7: Claim audit
 
-Shall I proceed with figure generation?
-```
+If result files exist (`results/`, `outputs/` JSON/CSV), run `/paper-claim-audit "paper/"`. Fix `FAIL` mismatches before Phase 5; flag `WARN` for manual checking.
 
-- **User approves** (or AUTO_PROCEED=true) → proceed to Phase 2.
-- **User requests changes** → adjust plan and re-present.
+## Phase 5: Improvement loop
 
-### Phase 2: Figure Generation
+Invoke `/auto-paper-improvement-loop "paper/"` (with `human checkpoint` if set). Each round: a fresh review of the recompiled draft — no fix summaries or carried-over context — then fixes and a recompile, saving `main_round0_original.pdf`, `main_round1.pdf`, `main_round2.pdf` and `PAPER_IMPROVEMENT_LOG.md`. Calibration cuts both ways: narrow genuine overclaims, state supported claims directly, consolidate generic caveats into Limitations, and add a limitation only when a material one is missing. The loop's final format check enforces overfull-box and page-limit thresholds.
 
-If `— style-ref: <source>` was passed in `$ARGUMENTS` and the helper succeeded above, append `— style-ref: <source>` to every writer-side sub-skill invocation in this pipeline (Phases 1, 2b, 3, 5). Do **not** append it to reviewer/auditor invocations (Phases 4.5, 4.7, 5.5, 5.8).
+## Phase 5.5: Final claim audit
 
-Invoke `/paper-figure` to generate data-driven plots and tables:
-
-```
-/paper-figure "PAPER_PLAN.md"
-```
-
-**What this does:**
-- Read figure plan from PAPER_PLAN.md
-- Generate matplotlib/seaborn plots from JSON/CSV data
-- Generate LaTeX comparison tables
-- Create `figures/latex_includes.tex` for easy insertion
-- the reviewer reviews figure quality and captions
-
-**Output:** `figures/` directory with PDFs, generation scripts, and LaTeX snippets.
-
-> **Scope:** `paper-figure` covers data plots and comparison tables. Architecture diagrams, pipeline figures, and method illustrations are handled in Phase 2b below.
-
-#### Phase 2b: Architecture & Illustration Generation
-
-**Skip this step entirely if `illustration: false`.**
-
-If the paper plan includes architecture diagrams, pipeline figures, audit cascades, or method illustrations, invoke the appropriate generator based on the `illustration` parameter:
-
-**When `illustration: figurespec`** (default) — invoke `/figure-spec`:
-```
-/figure-spec "[architecture/workflow description from PAPER_PLAN.md]"
-```
-- Deterministic JSON → SVG vector rendering (editable, reproducible)
-- Best for: system architecture, workflow pipelines, audit cascades, layered topology
-- Output: `figures/*.svg` + `figures/*.pdf` (via rsvg-convert) + `figures/specs/*.json`
-- No external API, runs fully local
-
-If `— style-ref: <source>` was passed and the helper succeeded above, append `— style-ref: <source>` to the invocation below as well.
-
-**When `illustration: mermaid`** — invoke `/mermaid-diagram`:
-```
-/mermaid-diagram "[method description from PAPER_PLAN.md]"
-```
-- Generates Mermaid syntax diagrams (flowchart, sequence, class, state, etc.)
-- Best for: lightweight flowcharts, state machines, simple sequence diagrams
-- Output: `figures/*.mmd` + `figures/*.png`
-- Free, no API key needed
-
-**When `illustration: false`** — skip entirely. All non-data figures must be created manually (draw.io, Figma, TikZ) and placed in `figures/` before Phase 3.
-
-**Choosing the right mode:**
-- Formal architecture / workflow / topology figures → `figurespec` (default)
-- Quick flowchart / state machine → `mermaid`
-- Full manual control → `false`
-
-These are complementary, not mutually exclusive: you can run multiple generators for different figures in the same paper by re-invoking with different `illustration` overrides.
-
-**Checkpoint:** List generated vs manual figures.
-
-```
-📊 Figures complete:
-- Data plots (auto, Phase 2): [list]
-- Architecture/illustrations (auto, Phase 2b, mode=<illustration>): [list]
-- Manual (need your input): [list]
-- LaTeX snippets: figures/latex_includes.tex
-
-[If manual figures needed]: Please add them to figures/ before I proceed.
-[If all auto]: Shall I proceed with LaTeX writing?
-```
-
-### Phase 3: LaTeX Writing
-
-Invoke `/paper-write` to generate section-by-section LaTeX:
-
-```
-/paper-write "PAPER_PLAN.md"
-```
-
-If `— style-ref: <source>` was passed in `$ARGUMENTS` and the helper succeeded above, append `— style-ref: <source>` to the invocation: `/paper-write "PAPER_PLAN.md — style-ref: <source>"`.
-
-**What this does:**
-- Write each section following the plan, with proper LaTeX formatting
-- Insert figure/table references from `figures/latex_includes.tex`
-- Build `references.bib` from citation scaffolding
-- Clean stale files from previous section structures
-- Automated bib cleaning (remove uncited entries)
-- De-AI polish (remove "delve", "pivotal", "landscape"...)
-- the reviewer reviews each section for quality
-
-**Output:** `paper/` directory with `main.tex`, `sections/*.tex`, `references.bib`, `math_commands.tex`.
-
-**Checkpoint:** Report section completion.
-
-```
-✍️ LaTeX writing complete:
-- Sections: [N] written ([list])
-- Citations: [N] unique keys in references.bib
-- Stale files cleaned: [list, if any]
-
-Shall I proceed with compilation?
-```
-
-### Phase 4: Compilation
-
-Invoke `/paper-compile` to build the PDF:
-
-```
-/paper-compile "paper/"
-```
-
-**What this does:**
-- `latexmk -pdf` with automatic multi-pass compilation
-- Auto-fix common errors (missing packages, undefined refs, BibTeX syntax)
-- Compilation repair budget follows `shared-references/effort-contract.md` (balanced: 3 repair rounds after the initial build); stop early on success
-- Post-compilation checks: undefined refs, page count, font embedding
-- Precise page verification via `pdftotext`
-- Stale file detection
-
-**Output:** `paper/main.pdf`
-
-**Checkpoint:** Report compilation results.
-
-```
-🔨 Compilation complete:
-- Status: SUCCESS
-- Pages: [X] (main body) + [Y] (references) + [Z] (appendix)
-- Within page limit: YES/NO
-- Undefined references: 0
-- Undefined citations: 0
-
-Shall I proceed with the improvement loop?
-```
-
-### Phase 4.5: Proof Verification (theory papers only)
-
-**Skip this phase if the paper contains no theorems, lemmas, or proofs.**
-
-```
-if paper contains \begin{theorem} or \begin{lemma} or \begin{proof}:
-    Run /proof-checker "paper/"
-    This invokes the reviewer to:
-    - Verify all proof steps (hypothesis discharge, interchange justification, etc.)
-    - Check for logic gaps, quantifier errors, missing domination conditions
-    - Attempt counterexamples on key lemmas
-    - Generate PROOF_AUDIT.md with issue list + severity
-
-    If FATAL or CRITICAL issues found:
-        Fix before proceeding to improvement loop
-    If only MAJOR/MINOR:
-        Proceed, improvement loop may address remaining issues
-else:
-    skip — no proofs, no action
-```
-
-### Phase 4.7: Paper Claim Audit
-
-**Skip if no result files exist (e.g., survey/position papers with no experiments).**
-
-```
-if results/*.json or results/*.csv or outputs/*.json exist:
-    Run /paper-claim-audit "paper/"
-    Fresh zero-context reviewer compares every number in the paper
-    against raw result files. Catches rounding inflation, best-seed
-    cherry-pick, config mismatch, delta errors.
-
-    If FAIL:
-        Fix mismatched numbers before improvement loop
-    If WARN:
-        Proceed, but flag for manual verification
-else:
-    skip — no experimental results to verify
-```
-
-### Phase 5: Auto Improvement Loop
-
-Invoke `/auto-paper-improvement-loop` to polish the paper:
-
-```
-/auto-paper-improvement-loop "paper/"
-```
-
-If `— style-ref: <source>` was passed in `$ARGUMENTS` and the helper succeeded above, append `— style-ref: <source>` to the invocation: `/auto-paper-improvement-loop "paper/ — style-ref: <source>"`. The improvement loop's reviewer sub-agent will still NOT see the style ref (the loop's own SKILL forbids it); only the fix-implementation phase consumes it.
-
-**What this does (2 rounds):**
-
-**Round 1:** the reviewer reviews the full paper → identifies CRITICAL/MAJOR/MINOR issues → Claude Code implements fixes → recompile → save `main_round1.pdf`
-
-**Round 2:** the reviewer re-reviews with conversation context → identifies remaining issues → Claude Code implements fixes → recompile → save `main_round2.pdf`
-
-**Typical improvements:**
-- Fix assumption-model mismatches
-- Soften overclaims to match evidence
-- Add missing interpretations and notation
-- Strengthen limitations section
-- Add theory-aligned experiments if needed
-
-**Output:** Three PDFs for comparison + `PAPER_IMPROVEMENT_LOG.md`.
-
-**Format check** (included in improvement loop Step 8): After final recompilation, auto-detect and fix overfull hboxes (content exceeding margins), verify page count vs venue limit, and ensure compact formatting. Location-aware thresholds: any main-body overfull blocks completion regardless of size; appendix overfulls block only if >10pt; bibliography overfulls block only if >20pt.
-
-### Phase 5.5: Final Paper Claim Audit (MANDATORY submission gate)
-
-After `/auto-paper-improvement-loop` finishes, **rerun** `/paper-claim-audit` before the final report whenever the paper contains numeric claims and machine-readable raw result files exist.
-
-Use the same detectors as Phase 4.7:
-- numeric-claim regex over `paper/main.tex` and `paper/sections/*.tex`
-- raw-evidence file search in `results/`, `outputs/`, `experiments/`, and `figures/` for `.json`, `.jsonl`, `.csv`, `.tsv`, `.yaml`, or `.yml`
-
-This phase is **mandatory** if both detectors are positive. It blocks the final report.
-If numeric claims exist but no raw result files are found, stop and warn the user before declaring the paper complete.
-If no numeric claims exist, skip.
+Re-run `/paper-claim-audit` whenever the paper has numeric claims and raw result files exist — the loop can change numbers or scope without noticing.
 
 ```bash
 NUMERIC_CLAIMS=$(rg -n -e '[0-9]+(\.[0-9]+)?\s*(%|\\%|±|\\pm|x|×)' \
   -e '(accuracy|BLEU|F1|AUC|mAP|top-1|top-5|error|loss|perplexity|speedup|improvement)' \
   paper/main.tex paper/sections 2>/dev/null || true)
-
 RAW_RESULT_FILES=$(find results outputs experiments figures -type f \
   \( -name '*.json' -o -name '*.jsonl' -o -name '*.csv' -o -name '*.tsv' -o -name '*.yaml' -o -name '*.yml' \) 2>/dev/null | head -200)
-
-if [ -n "$NUMERIC_CLAIMS" ] && [ -n "$RAW_RESULT_FILES" ]; then
-    Run /paper-claim-audit "paper/"
-    If FAIL:
-        Fix mismatched numbers before the final report
-elif [ -n "$NUMERIC_CLAIMS" ]; then
-    Stop and warn: the paper contains numeric claims but no raw evidence files were found
-fi
 ```
 
-**Empirical motivation:** in a real submission run, the final paper claimed a narrower experiment grid than the raw JSON actually contained, and a tolerance value was rounded down past the actual relative error. Both were caught only after manual `paper-claim-audit` invocation in the final round; the improvement loop did not detect them.
+Both present → run it and fix `FAIL` before the report. Numeric claims without raw files → stop and warn the user. No numeric claims → skip.
 
-### Phase 5.6: Kill-Argument Adversarial Review (theory / scope-heavy papers)
+## Phase 5.6: Kill-argument review
 
-After Phase 5.5 (claim audit) passes, run `/kill-argument` whenever the paper is theory-heavy or makes explicit scope/generality claims in the title or abstract. This is a final adversarial check that complements the claim/citation/proof audits: those verify *local correctness* (numbers match, cites resolve, theorems prove); kill-argument tests *headline-level* survival — whether the paper as a whole answers the worst rejection paragraph a senior area chair would write.
+Run `/kill-argument "paper/"` when the paper is theory-heavy or its title/abstract makes scope or generality claims — it tests whether the paper as a whole survives the strongest rejection paragraph, which local audits cannot.
 
 ```bash
 THEORY_ENV_COUNT=$(rg -c '\\begin\{(theorem|lemma|proposition|corollary)\}' paper/main.tex paper/sections 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
 SCOPE_HINT=$(rg -i 'general(ization)?|broad|universal|across|any [A-Za-z]+ model|holds for' paper/sections/0*abstract* 2>/dev/null | head -1)
-
-if [ "$THEORY_ENV_COUNT" -ge 5 ] || [ -n "$SCOPE_HINT" ]; then
-    /kill-argument "paper/"
-    KILL_VERDICT=$(jq -r '.verdict' paper/KILL_ARGUMENT.json)
-    KILL_REASON=$(jq -r '.reason_code' paper/KILL_ARGUMENT.json)
-fi
 ```
 
-**Gating** (depends on the resolved `assurance` level from Phase 0):
-
-| Assurance level | THEORY/SCOPE detected | Behavior |
+| Assurance | Detector (≥ 5 theory environments or a scope hint) | Behavior |
 |---|---|---|
-| `submission` | yes | **MANDATORY**. `FAIL` blocks the final report; `WARN` requires explicit user acknowledgment; `BLOCKED`/`ERROR` blocks the final report (cannot ship without an adversarial pass). |
-| `submission` | no | Skip — `KILL_ARGUMENT.json` is written with `verdict: NOT_APPLICABLE, reason_code: not_theory_or_scope_paper` so the submission verifier sees a record. |
-| `internal` / `draft` | yes | **Advisory**. Run if the user passed `— kill-argument: true`; otherwise skip. `WARN`/`FAIL` is logged but does not block. |
-| `internal` / `draft` | no | Skip. |
+| submission | yes | Mandatory. `FAIL`, `BLOCKED` or `ERROR` blocks certification; `WARN` needs explicit user acknowledgment |
+| submission | no | Write `KILL_ARGUMENT.json` with `verdict: NOT_APPLICABLE`, `reason_code: not_theory_or_scope_paper` (the verifier requires the record) |
+| draft | yes | Advisory; run only with `— kill-argument: true` |
+| draft | no | Skip |
 
-`/kill-argument` itself never edits the paper; it writes `KILL_ARGUMENT.{md,json}`. If `still_unresolved critical` points are surfaced, queue them for the next `/auto-paper-improvement-loop` round (Step 5.5 of that skill auto-merges the findings into its fix list).
+Unresolved critical points go into the next improvement-loop round.
 
-**Why this is the right place:** Phase 5 (loop) optimizes for score, Phase 5.5 (claim audit) verifies numbers, Phase 5.8 (citation audit) verifies cites — none of these catches the case where every local component is correct but the paper still oversells what it actually proves. Kill-argument is the dedicated headline-scope check.
+## Phase 5.8: Citation audit
 
-### Phase 5.8: Citation Audit (submission gate)
+If `references.bib` has cited entries, run `/citation-audit "paper/"`: existence, metadata, and whether each cited paper supports the claim it is attached to. `REPLACE`/`REMOVE` verdicts need user approval (they change content claims); `FIX` verdicts are applied with confirmation, then recompile.
 
-After the final paper-claim-audit passes, run `/citation-audit` to verify every `\cite{...}` along three axes: existence, metadata correctness, and context appropriateness. This is the fourth and final layer of the evidence-and-claim assurance stack (`experiment-audit` → `result-to-claim` → `paper-claim-audit` → `citation-audit`).
+## Phase 6: Submission gate and Final Report
+
+### 6.0 Gate
+
+Re-derive the assurance level from `$ARGUMENTS` with the Phase 0 rule — do not trust `paper/.aris/assurance.txt` alone. If the file is missing or disagrees, overwrite it and say so in one line. `draft` → go to 6.1.
+
+At `submission`, print and work through this checklist; the verifier's exit code, not memory of the conversation, says whether audits ran:
 
 ```
-if paper/references.bib (or paper.bib) exists and contains entries cited from sec/*.tex:
-    Run /citation-audit "paper/"
-    Fresh cross-family reviewer (the configured reviewer via `LlmReview`) with web/DBLP/arXiv lookup
-    verifies each entry:
-      (i)   EXISTENCE — paper resolves at claimed arXiv ID / DOI / venue
-      (ii)  METADATA — author names, year, venue, title match canonical sources
-      (iii) CONTEXT — cited paper actually establishes the claim it supports
-
-    Output:
-      - CITATION_AUDIT.md (human-readable per-entry verdict report)
-      - CITATION_AUDIT.json (machine-readable verdict ledger)
-      - Per-entry verdicts: KEEP / FIX / REPLACE / REMOVE
-
-    If any REPLACE or REMOVE verdicts:
-        Surface to user for human approval — never auto-modify content claims
-    If only FIX verdicts (metadata corrections):
-        Apply with user confirmation, then recompile
-    If all KEEP:
-        Pass — bibliography clean for submission
-else:
-    skip — no bib file or no citations
+📋 Submission audits required for submission-ready certification:
+   [ ] 0. PAPER_ACCEPTANCE_CONTRACT.md: grade every assertion against the final PDF
+          and results files → satisfied / violated / disputed-at-negotiation
+   [ ] 1. /proof-checker      → paper/PROOF_AUDIT.json
+   [ ] 2. /paper-claim-audit  → paper/PAPER_CLAIM_AUDIT.json
+   [ ] 3. /citation-audit     → paper/CITATION_AUDIT.json
+   [ ] 4. /kill-argument      → paper/KILL_ARGUMENT.json (Phase 5.6, incl. NOT_APPLICABLE)
+   [ ] 5. bash "$AUDIT_VERIFIER" paper/ --assurance submission
+   [ ] 6. submission-ready only if row 0 has no violated undisputed assertion AND the verifier exits 0
 ```
 
-**Why this is the most diagnostic of the four audit layers:** wildly fake citations are easy to spot. The dangerous failure mode is a real paper used to support a claim it does not actually establish (wrong-context citations) — these slip past metadata-only checks and damage submission credibility. Run cost is wall-clock heavy (web lookup per entry); run once per submission, not per save.
-
-**Empirical motivation:** in a real submission run, several real papers were cited in contexts they did not actually support, and at least one bib entry shipped with `author = "Anonymous"` because the metadata had not been resolved. None were caught by the improvement loop or numeric claim audit; only fresh web-lookup review surfaced them.
-
-### Phase 6: Final Report
-
-**Phase 6.0 — Submission Gate**
-
-Before writing the Final Report, resolve the active assurance level. This
-uses the **same derivation rule as Phase 0** so a run where Phase 0 was
-skipped or its write failed cannot silently downgrade a `beast` / `max` /
-`— assurance: submission` invocation back to draft.
-
-**Resolution at the gate** (re-derive; do not trust `.aris/assurance.txt`
-alone):
-
-1. Parse `$ARGUMENTS` for an explicit `— assurance: draft | submission` or
-   an `— effort: lite | balanced | max | beast` directive.
-2. Derive the expected level:
-   - explicit `assurance:` wins
-   - else `lite` / `balanced` → `draft`, `max` / `beast` → `submission`
-   - else `draft`
-3. Read `paper/.aris/assurance.txt`. If the file is missing, write it now
-   with the derived level.
-4. If the file's value **disagrees** with the derived level (e.g. file
-   says `draft` but `$ARGUMENTS` says `beast`), **overwrite** the file
-   with the derived level and surface a one-line warning in-chat:
-   `⚠️ .aris/assurance.txt was draft but $ARGUMENTS says submission; overriding.`
-5. Use the re-derived level as authoritative for the rest of Phase 6.
+Each audit is its own skill run with a fresh reviewer and no prior audit output as context (`../shared-references/reviewer-independence.md`); each always writes its JSON (`NOT_APPLICABLE` when its detector is negative; `/paper-claim-audit` writes `BLOCKED` when numeric claims lack raw files). A violated undisputed contract assertion blocks certification until fixed or explicitly waived by the user (record waivers in the contract). Without a contract (a run that predates Phase 1.5), mark row 0 "no contract". The verifier reads only the audit JSONs, not the contract — rows 0 and 5 are separate gates.
 
 ```bash
-# Final authoritative value, written and read from the same source
-ASSURANCE=<derived-from-$ARGUMENTS>        # draft | submission
-mkdir -p paper/.aris
-echo "$ASSURANCE" > paper/.aris/assurance.txt
-```
-
-If `ASSURANCE=draft`, skip directly to the Final Report template below —
-**current behavior, no change** for the default `balanced` user.
-
-If `ASSURANCE=submission`, run the pre-flight checklist below, then the
-verifier. The verifier's exit code is the source of truth — do NOT
-self-declare "audits complete" based on conversation memory.
-
-#### Submission pre-flight checklist
-
-Print this checklist verbatim at the start of Phase 6.0 and confirm each row
-before proceeding. This resists the common failure mode of the model
-skipping audits while claiming to have run them.
-
-```
-📋 Submission audits required before submission-ready certification:
-   [ ] 1. /proof-checker        → paper/PROOF_AUDIT.json
-   [ ] 2. /paper-claim-audit    → paper/PAPER_CLAIM_AUDIT.json
-   [ ] 3. /citation-audit       → paper/CITATION_AUDIT.json
-   [ ] 4. Resolve $AUDIT_VERIFIER per integration-contract.md §2 (Policy A),
-          then: bash "$AUDIT_VERIFIER" paper/ --assurance submission
-   [ ] 5. Set submission-ready: yes only if verifier exit code == 0; always deliver Final Report
-```
-
-> The resolver in "Running the verifier" below tries
-> `~/.config/SomniQ/tools/verify_paper_audits.sh` (user override), then
-> `$ARIS_CACHE_DIR/tools/verify_paper_audits.sh` (the copy SomniQ extracts
-> from its own bundle at startup — present in any normal install), then
-> `tools/verify_paper_audits.sh` (project-local copy). First hit wins; see
-> `../shared-references/integration-contract.md` §2.
-
-#### Invoking the three audits
-
-Each sub-audit runs in a **fresh reviewer call** (never a continued reviewer thread,
-never pass prior audit output as context — this preserves reviewer
-independence per `shared-references/reviewer-independence.md`).
-
-Each sub-audit **always** emits its JSON artifact, even when the content
-detector is negative. A detector-negative run emits verdict
-`NOT_APPLICABLE`; a silent skip is forbidden. See the "Submission artifact
-emission" section of each audit's SKILL.md.
-
-Order:
-
-1. `/proof-checker "paper/"` → writes `paper/PROOF_AUDIT.json` (emits
-   `NOT_APPLICABLE` if the paper contains no theorems / lemmas / proofs)
-2. `/paper-claim-audit "paper/"` → writes `paper/PAPER_CLAIM_AUDIT.json`
-   (emits `NOT_APPLICABLE` if the paper has no numeric claims; emits
-   `BLOCKED` if numeric claims exist but raw result files are missing)
-3. `/citation-audit "paper/"` → writes `paper/CITATION_AUDIT.json`
-   (emits `NOT_APPLICABLE` if no `.bib` file or no `\cite{...}` usage)
-
-#### Running the verifier
-
-Resolve `$AUDIT_VERIFIER` via the canonical strict-safe chain (see
-[`shared-references/integration-contract.md`](../shared-references/integration-contract.md)
-§2, Policy A — gate). Under `assurance: submission` the verifier is
-load-bearing for certification: if the helper is unresolved, record the missing verifier and deliver the Final Report with `submission-ready: no`. Never produce an unverified readiness claim. A failed shell check below does not prevent Phase 6.1.
-
-```bash
-# Resolve the audit verifier (Policy A — gate).
 AUDIT_VERIFIER=""
 for candidate in "$HOME/.config/SomniQ/tools/verify_paper_audits.sh" "${ARIS_CACHE_DIR:-.}/tools/verify_paper_audits.sh" "tools/verify_paper_audits.sh"; do
   [ -f "$candidate" ] && { AUDIT_VERIFIER="$candidate"; break; }
 done
-[ -n "$AUDIT_VERIFIER" ] || {
-  echo "ERROR: verify_paper_audits.sh not resolved. Checked ~/.config/SomniQ/tools/, \$ARIS_CACHE_DIR/tools/, and ./tools/." >&2
-  echo "       assurance=submission requires the verifier for certification; report submission-ready: no." >&2
-  echo "       Fix: reinstall SomniQ so the bundled helpers extract, or drop a copy at ~/.config/SomniQ/tools/." >&2
-  exit 1
-}
-
+[ -n "$AUDIT_VERIFIER" ] || { echo "verify_paper_audits.sh not found (~/.config/SomniQ/tools/, \$ARIS_CACHE_DIR/tools/, ./tools/); submission-ready: no" >&2; exit 1; }
 bash "$AUDIT_VERIFIER" paper/ --assurance submission
 ```
 
-- **Exit 0** — All mandatory audits present, JSON schema-valid, hashes fresh,
-  no blocking verdicts. Proceed to the Final Report below.
-- **Non-zero exit or missing verifier** — Deliver the Final Report with `submission-ready: no`, link the verifier report if it exists, and list the specific remediation for each failing row. If no report exists, record the actual tool error instead of inventing one:
-  - `MISSING` → rerun that audit
-  - `STALE` → paper files edited after the audit ran; rerun the affected audit
-  - `BLOCKING_VERDICT` (FAIL / BLOCKED / ERROR) → fix the underlying issue,
-    then rerun the audit
-  - `SCHEMA_INVALID` → audit artifact malformed; rerun the audit
+Resolution order per `../shared-references/integration-contract.md` §2.
 
-Rerun affected audits and the verifier only after relevant inputs or prerequisites change, within the task budget. A recheck must pass before claiming readiness; otherwise deliver the current result and unresolved blockers.
+- **Exit 0** — all mandatory audits present, schema-valid, fresh, no blocking verdict. Read `overall_assurance` in `paper/.aris/audit-verifier-report.json` if present: `provisional` (same-family or legacy review) means `Submission-ready: provisional`, never presented as independently accepted.
+- **Non-zero or verifier missing** — `Submission-ready: no`; link the report if it exists (else quote the actual tool error) and give the remedy per row: `MISSING` → run that audit; `STALE` → paper changed after the audit, rerun it; `BLOCKING_VERDICT` (FAIL/BLOCKED/ERROR) → fix, then rerun; `SCHEMA_INVALID` → rerun the audit.
 
-Certification gates must not prevent ending the conversation. Do not add a Stop hook that keeps the agent running while audits are red. Always deliver current artifacts, actual audit status, unresolved blockers, and the evidence needed to resolve them.
+Rerun audits and the verifier only after their inputs change, within the task budget; a recheck must pass before claiming readiness. The gate never keeps the conversation running: always deliver the current artifacts, actual audit status and unresolved blockers.
 
----
+### 6.1 Final Report (always written)
 
-**Phase 6.1 — Final Report** (always runs, including audit failure or unavailable prerequisites)
-
-Fill every phase with its actual status. Link only artifacts that exist; label missing outputs and unavailable scores explicitly. Do not turn a failed or skipped phase into a success to complete the template.
+Fill each phase with its actual status; link only artifacts that exist and label missing outputs or unavailable scores — never turn a failed or skipped phase into a success.
 
 ```markdown
 # Paper Writing Pipeline Report
-
-**Input**: [NARRATIVE_REPORT.md or topic]
-**Venue**: [ICLR/NeurIPS/ICML/CVPR/ACL/AAAI/ACM/IEEE_JOURNAL/IEEE_CONF]
+**Input**: [...]   **Venue**: [...]   **Date**: [today]
 **Assurance**: [draft | submission]
-**Submission-ready**: [yes | no]   <!-- yes iff assurance=submission AND verifier exit 0 -->
-**Date**: [today]
-
-## Pipeline Summary
+**Submission-ready**: [yes | provisional | no]   <!-- yes iff submission AND contract row 0 clean AND verifier exit 0 AND overall_assurance != provisional -->
 
 | Phase | Status | Output |
 |-------|--------|--------|
-| 0. Assurance Setup | [completed / blocked / failed / skipped] | paper/.aris/assurance.txt = [draft\|submission] |
-| 1. Paper Plan | [completed / blocked / failed / skipped] | PAPER_PLAN.md |
-| 2. Figures | [completed / blocked / failed / skipped] | figures/ ([N] auto + [M] manual) |
-| 3. LaTeX Writing | [completed / blocked / failed / skipped] | paper/sections/*.tex ([N] sections, [M] citations) |
-| 4. Compilation | [completed / blocked / failed / skipped] | paper/main.pdf ([X] pages) |
-| 5. Improvement | [completed / blocked / failed / skipped] | [score0]/10 → [score2]/10 |
-| 4.5 Proof Audit | [PASS\|WARN\|FAIL\|NOT_APPLICABLE\|BLOCKED\|ERROR] | PROOF_AUDIT.{md,json} |
-| 5.5 Paper Claim Audit | [PASS\|WARN\|FAIL\|NOT_APPLICABLE\|BLOCKED\|ERROR] | PAPER_CLAIM_AUDIT.{md,json} |
-| 5.8 Citation Audit | [PASS\|WARN\|FAIL\|NOT_APPLICABLE\|BLOCKED\|ERROR] | CITATION_AUDIT.{md,json} |
-| 6.0 Assurance Verifier | [OK\|STALE\|BLOCKING_VERDICT\|HAS_ISSUES\|SCHEMA_INVALID\|MISSING] per audit; exit [actual code / unavailable] overall (N/A if draft) | .aris/audit-verifier-report.json |
+| 0 Assurance | [completed/blocked/failed/skipped] | paper/.aris/assurance.txt |
+| 1 Plan | … | PAPER_PLAN.md |
+| 1.5 Acceptance contract | [accepted/contested/no contract] ([N] rounds) | PAPER_ACCEPTANCE_CONTRACT.md |
+| 2 Figures | … | figures/ ([N] auto + [M] manual) |
+| 3 Writing | … | paper/sections/*.tex ([N] sections, [M] citations) |
+| 4 Compile | … | paper/main.pdf ([X] pages) |
+| 4.5 Proof audit | [PASS/WARN/FAIL/NOT_APPLICABLE/BLOCKED/ERROR] | PROOF_AUDIT.{md,json} |
+| 5 Improvement | … | [score0]/10 → [score2]/10 |
+| 5.5 Claim audit | [verdict] | PAPER_CLAIM_AUDIT.{md,json} |
+| 5.6 Kill argument | [verdict] | KILL_ARGUMENT.{md,json} |
+| 5.8 Citation audit | [verdict] | CITATION_AUDIT.{md,json} |
+| 6.0 Verifier | [per-audit status]; exit [code / unavailable] (N/A for draft) | .aris/audit-verifier-report.json |
 
 ## Improvement Scores
-| Round | Score | Key Changes |
-|-------|-------|-------------|
-| Round 0 | X/10 | Baseline |
-| Round 1 | Y/10 | [summary] |
-| Round 2 | Z/10 | [summary] |
-
+| Round | Score | Key changes |
 ## Deliverables
-- paper/main.pdf — Final polished paper
-- paper/main_round0_original.pdf — Before improvement
-- paper/main_round1.pdf — After round 1
-- paper/main_round2.pdf — After round 2
-- paper/PAPER_IMPROVEMENT_LOG.md — Full review log
-- paper/PROOF_AUDIT.{md,json} — Proof-obligation verification (always emitted at `assurance=submission`; `NOT_APPLICABLE` when no theorems)
-- paper/PAPER_CLAIM_AUDIT.{md,json} — Numerical claim verification (always emitted at `assurance=submission`; `NOT_APPLICABLE` when no numeric claims; omitted in `draft` mode if Phase 5.5 detector was negative)
-- paper/CITATION_AUDIT.{md,json} — Bibliography verification (always emitted at `assurance=submission`; `NOT_APPLICABLE` when no `.bib` or no `\cite{...}`; omitted in `draft` mode if Phase 5.8 detector was negative)
-- paper/.aris/audit-verifier-report.json — External verifier report (submission only)
-
-## Remaining Issues (if any)
-- [items from final review that weren't addressed]
-
+- paper/main.pdf, main_round0_original.pdf, main_round1.pdf, main_round2.pdf, PAPER_IMPROVEMENT_LOG.md, the audit files above
+## Remaining Issues
+- [unaddressed review items, contract disputes, outstanding [VERIFY] entries]
 ## Next Steps
-- [ ] Visual inspection of PDF
-- [ ] Add any missing manual figures
-- [ ] Submit to [venue] via OpenReview / CMT / HotCRP
+- [ ] Visual check of the PDF  - [ ] Supply missing manual figures  - [ ] Submit via OpenReview / CMT / HotCRP
 ```
 
-## Output Protocols
+## Rules
 
-> Follow these shared protocols for all output files:
-> - **[Output Versioning Protocol](../shared-references/output-versioning.md)** — write timestamped file first, then copy to fixed name
-> - **[Output Manifest Protocol](../shared-references/output-manifest.md)** — log every output to MANIFEST.md
-> - **[Output Language Protocol](../shared-references/output-language.md)** — note: paper-writing always outputs English LaTeX for venue submission
+- Run the phases in order; with `AUTO_PROCEED=false`, present each phase's result and wait.
+- Keep every round's PDF for comparison.
+- The output is English LaTeX for venue submission. Follow [Output Versioning](../shared-references/output-versioning.md), [Output Manifest](../shared-references/output-manifest.md) and [Output Language](../shared-references/output-language.md).
 
-## Key Rules
-
-- **Large file handling**: If the Write tool fails due to file size, immediately retry using Bash (`cat << 'EOF' > file`) to write in chunks. Do NOT ask the user for permission — just do it silently.
-- **Don't skip phases.** Each phase builds on the previous one — skipping leads to errors.
-- **Checkpoint between phases** when AUTO_PROCEED=false. Present results and wait for approval.
-- **Manual figures first.** If the paper needs architecture diagrams or qualitative results, the user must provide them before Phase 3.
-- **Compilation must succeed** before entering the improvement loop. Fix all errors first.
-- **Preserve all PDFs.** The user needs round0/round1/round2 for comparison.
-- **Document everything.** The pipeline report should be self-contained.
-- **Respect page limits.** If the paper exceeds the venue limit, suggest specific cuts before the improvement loop.
-
-## Composing with Other Workflows
-
-```
-/idea-discovery "direction"         ← Workflow 1: find ideas
-implement                           ← write code
-/run-experiment                     ← deploy experiments
-/auto-review-loop "paper topic"     ← Workflow 2: iterate research
-/paper-writing "NARRATIVE_REPORT.md"  ← Workflow 3: you are here
-                                         submit! 🎉
-
-Or use /research-pipeline for the Workflow 1+2 end-to-end flow,
-then /paper-writing for the final writing step.
-```
-
-## Typical Timeline
-
-| Phase | Duration | Can sleep? |
-|-------|----------|------------|
-| 1. Paper Plan | 5-10 min | No |
-| 2. Figures | 5-15 min | No |
-| 3. LaTeX Writing | 15-30 min | Yes ✅ |
-| 4. Compilation | 2-5 min | No |
-| 5. Improvement | 15-30 min | Yes ✅ |
-
-**Total: ~45-90 min** for a full paper from narrative report to polished PDF.
+Upstream workflows: `/idea-discovery` → experiments (`/run-experiment`) → `/auto-review-loop` → `/paper-writing`; `/research-pipeline` covers the first stretch end to end.

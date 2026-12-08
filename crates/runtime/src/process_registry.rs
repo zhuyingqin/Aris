@@ -203,6 +203,33 @@ pub fn register_owned_tokio_process(
     Ok(guard)
 }
 
+/// Prepare a blocking `std::process::Command` for [`register_owned_process`]:
+/// hidden console window and, on Unix, its own process group so the whole
+/// tree can be signalled.
+pub fn configure_owned_command(command: &mut Command) {
+    configure_managed_command(command);
+}
+
+/// Blocking counterpart of [`register_owned_tokio_process`]. Every descendant
+/// of `child` — including ones a shell detached with `start /b` or `&` — is
+/// killed when the guard drops or when [`terminate_managed_process_tree`] is
+/// called for its pid. When the platform refuses a Job Object the guard still
+/// registers the process and falls back to the tree walk.
+#[must_use]
+pub fn register_owned_process(
+    child: &std::process::Child,
+    label: impl Into<String>,
+    kind: ManagedProcessKind,
+) -> ManagedProcessGuard {
+    let pid = child.id();
+    let mut guard = register_managed_process(pid, label, kind);
+    if let Some(job) = ManagedJob::adopt(child) {
+        attach_job(pid, Arc::new(job));
+        guard.terminate_tree_on_drop = true;
+    }
+    guard
+}
+
 impl ManagedProcessGuard {
     pub(crate) fn terminate_owned_tree(&self) {
         if self.terminate_tree_on_drop {

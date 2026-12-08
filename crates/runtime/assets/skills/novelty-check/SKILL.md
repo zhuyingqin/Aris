@@ -1,88 +1,101 @@
 ---
 name: novelty-check
-description: Verify research idea novelty against recent literature. Use when user says "查新", "novelty check", "有没有人做过", "check novelty", or wants to verify a research idea is novel before implementing.
+description: Verify research idea novelty against recent literature. Use when user says "查新", "novelty check", "有没有人做过", "check novelty", or wants to check an idea is novel before implementing.
 argument-hint: [method-or-idea-description]
-allowed-tools: read_file, glob_search, grep_search, WebSearch, WebFetch, LlmReview
+allowed-tools: read_file, write_file, glob_search, grep_search, bash, LibraryRetrieve, LiteratureSearch, LiteratureCitations, WebSearch, WebFetch, LlmReview
 ---
 
-# Novelty Check Skill
+# Novelty Check
 
-Check whether a proposed method/idea has already been done in the literature: **$ARGUMENTS**
+Check whether this method or idea has already been done: **$ARGUMENTS**
 
-## Constants
+## Phase A: Core claims
 
-- REVIEWER_MODEL = `configured reviewer` — Model used via `LlmReview`. Set in SomniQ Settings; omit the `model` field when calling.
+List the 3–5 technical claims that carry the claimed delta: what the method is,
+what problem it solves, its mechanism, and what separates it from obvious
+baselines.
 
-## Instructions
+## Phase B: Search
 
-Given a method description, systematically verify its novelty:
+For each claim, with at least 3 query formulations:
 
-### Phase A: Extract Key Claims
-1. Read the user's method description
-2. Identify 3-5 core technical claims that would need to be novel:
-   - What is the method?
-   - What problem does it solve?
-   - What is the mechanism?
-   - What makes it different from obvious baselines?
+1. `LibraryRetrieve` for papers already in the project.
+2. `LiteratureSearch` (default sources; add a 2024+ `timeWindow` for recent work)
+   and `LiteratureCitations` forward from the closest anchor paper.
+3. `WebSearch` for what the indexes miss: very recent arXiv (last 6 months),
+   venue proceedings (ICLR, NeurIPS, ICML, ACL...), project pages.
+4. `WebFetch` the abstract and related-work section of each potentially
+   overlapping paper.
 
-### Phase B: Multi-Source Literature Search
-For EACH core claim, search using ALL available sources:
+Every paper you will cite comes from a returned record or a fetched page. A
+candidate you could not confirm stays in the report tagged `[UNVERIFIED]`; with
+`bash`, `verify_papers.py` can check it (see
+`../shared-references/citation-discipline.md` § Pre-Search Verification
+Protocol). Never supply an arXiv ID, DOI or title from memory.
 
-1. **Web Search** (via `WebSearch`):
-   - Search arXiv, Google Scholar, Semantic Scholar
-   - Use specific technical terms from the claim
-   - Try at least 3 different query formulations per claim
-   - Include year filters for 2024-2026
+## Phase C: Independent review
 
-2. **Known paper databases**: Check against:
-   - ICLR 2025/2026, NeurIPS 2025, ICML 2025/2026
-   - Recent arXiv preprints (2025-2026)
+Write a dossier (e.g. `idea-stage/novelty_<slug>.md`) with the method
+description, the core claims, every candidate paper with its overlap, the
+questions "Is this novel? What is the closest prior work? What is the delta?",
+and the verdict limits below, verbatim. Call `LlmReview` with the dossier path
+(include its content inline if the reviewer cannot read project files). Save the
+trace per `../shared-references/review-tracing.md`.
 
-3. **Read abstracts**: For each potentially overlapping paper, WebFetch its abstract and related work section
+```
+=== NOVELTY VERDICT LIMITS (these bound how you judge, never how widely you search) ===
+Search exhaustively; judge calibrated. Two failures waste months equally:
+passing an idea a published paper already contains, and killing a viable idea
+because the territory has neighbors.
+1. Proximity is information, not a verdict. Someone working nearby goes in the
+   report; it is not by itself a reason to reject.
+2. ABANDON has exactly one qualification: a specific published paper already
+   contains this result — name that paper. No named paper, no ABANDON.
+3. Crowded-but-deltaed is PROCEED: state the delta in one sentence a reviewer
+   could verify. Thin or contested delta is PROCEED WITH CAUTION — say what
+   would make it carry, not why it should die. If you cannot name the specific
+   thing that makes the delta thin, the verdict is PROCEED.
+4. Concurrent or competing work is not a veto. That is a race — report it and
+   let the user decide whether to run it.
+5. A direct attack on a central problem is legitimate novelty when nobody has
+   executed it well. "This area is hot" does not mean "this area is taken."
+6. This check is an early gate, not the last one. A wrongly passed idea dies
+   cheaply later; a wrongly killed idea is never seen again. When torn between
+   two verdicts, choose the more permissive one.
+Say plainly when an idea clears the check. Do not manufacture overlap.
+```
 
-### Phase C: Cross-Model Verification
-Call REVIEWER_MODEL via `LlmReview`.
-Prompt should include:
-- The proposed method description
-- All papers found in Phase B
-- Ask: "Is this method novel? What is the closest prior work? What is the delta?"
+## Phase D: Report
 
-### Phase D: Novelty Report
-Output a structured report:
+The report is judged under the same limits.
 
 ```markdown
 ## Novelty Check Report
 
 ### Proposed Method
-[1-2 sentence description]
+[1-2 sentences]
 
 ### Core Claims
-1. [Claim 1] — Novelty: HIGH/MEDIUM/LOW — Closest: [paper]
-2. [Claim 2] — Novelty: HIGH/MEDIUM/LOW — Closest: [paper]
-...
+1. [Claim] — Closest: [paper] — What stays unknown or different: [delta]
 
 ### Closest Prior Work
-| Paper | Year | Venue | Overlap | Key Difference |
-|-------|------|-------|---------|----------------|
+| Paper | Year | Venue | Overlap | Key Difference | Verified |
+|-------|------|-------|---------|----------------|----------|
 
-### Overall Novelty Assessment
-- Score: X/10
+### Overall Assessment
+- Score: X/10 (5 = clear neighbors but a defensible delta worth a pilot;
+  1-3 only when a named published paper already contains the result)
 - Recommendation: PROCEED / PROCEED WITH CAUTION / ABANDON
-- Key differentiator: [what makes this unique, if anything]
-- Risk: [what a reviewer would cite as prior work]
+- Key differentiator:
+- Risk: what a reviewer would cite as prior work
+- Concurrent work (last 6 months):
 
 ### Suggested Positioning
-[How to frame the contribution to maximize novelty perception]
+[The delta in one sentence a reviewer could verify]
 ```
 
-### Important Rules
-- Be BRUTALLY honest — false novelty claims waste months of research time
-- "Applying X to Y" is NOT novel unless the application reveals surprising insights
-- Check both the method AND the experimental setting for novelty
-- If the method is not novel but the FINDING would be, say so explicitly
-- Always check the most recent 6 months of arXiv — the field moves fast
-- **Anti-hallucination for Closest Prior Work.** Every paper in the prior-work table must pass pre-search verification via `verify_papers.py` (canonical name resolved per [`shared-references/integration-contract.md`](../shared-references/integration-contract.md) §2; 3-layer arXiv / CrossRef / Semantic Scholar fallback inside the helper itself). Policy D1 (primary + degraded-output fallback): if the helper is unresolved **or** its invocation fails, tag candidate entries `[UNVERIFIED]` and surface the uncertainty rather than dropping them. Never fabricate arXiv IDs, DOIs, or titles from memory. Full protocol in [`shared-references/citation-discipline.md`](../shared-references/citation-discipline.md) § Pre-Search Verification Protocol.
-
-## Review Tracing
-
-After each `LlmReview` reviewer call, save the trace following `shared-references/review-tracing.md` (Policy C — forensic; never silently skip). Use `save_trace.sh` (resolved per the chain in `shared-references/integration-contract.md` §2) or write files directly to `.aris/traces/<skill>/<date>_run<NN>/`. Respect the `--- trace:` parameter (default: `full`).
+Judge the idea as a whole: novelty can live in the combination or in the
+finding even when each claim alone is close to prior work. "Applying X to Y"
+earns novelty by what the application reveals. Check the experimental setting as
+well as the method, and say so when the method is known but the finding would be
+new.

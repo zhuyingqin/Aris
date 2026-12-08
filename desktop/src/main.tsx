@@ -6,6 +6,7 @@ import LanguageChoice from "./auth/LanguageChoice";
 import Login from "./auth/Login";
 import ChatCompanion, { isChatCompanionMode } from "./chat/ChatCompanion";
 import ScreenshotOverlay, { isScreenshotOverlayMode } from "./screenshot/ScreenshotOverlay";
+import PluginRender, { isPluginRenderMode } from "./extensions/PluginRender";
 import { isTauri } from "./api/tauri";
 import ErrorBoundary from "./ErrorBoundary";
 import { ImageAssistApproval } from "./remote/ImageAssistApproval";
@@ -17,6 +18,7 @@ import { useUiColors } from "./useUiColors";
 import { useAppearanceEffects } from "./useAppearance";
 import { installMathClipboard } from "./math/mathClipboard";
 import { installExternalLinkRouting } from "./externalLinks";
+import { installContextMenuGuard } from "./contextMenuGuard";
 import "./styles.css";
 import "./AppNavigationRail.css";
 import "./AppAccountMenu.css";
@@ -69,12 +71,16 @@ function AuthenticatedRoot() {
 function Root() {
   useEffect(() => installMathClipboard(), []);
   useEffect(() => installExternalLinkRouting(), []);
+  useEffect(() => installContextMenuGuard(), []);
   useUiTypography();
   useUiColors();
   useAppearanceEffects();
   // Same reasoning as the companion below: the overlay is only ever created by
   // the authenticated main process, and it must paint instantly.
   if (isScreenshotOverlayMode()) return <ScreenshotOverlay />;
+  // A draft plugin page drawn off screen for the agent's preview; only the
+  // backend opens these windows, for the project already open here.
+  if (isPluginRenderMode()) return <PluginRender />;
   // The companion can only be created by the already-authenticated main
   // process. Do not make every auxiliary WebView repeat a localStorage-based
   // login gate; it shares the same backend executor/session state.
@@ -84,7 +90,7 @@ function Root() {
 /** Auxiliary surfaces (companion, screenshot overlay) reuse the primary
  * window's backend state; only the primary window hosts the shared singletons
  * below. */
-const primaryWindow = !isChatCompanionMode() && !isScreenshotOverlayMode();
+const primaryWindow = !isChatCompanionMode() && !isScreenshotOverlayMode() && !isPluginRenderMode();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

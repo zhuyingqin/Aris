@@ -1,0 +1,44 @@
+/* ScheduleCreate / ScheduleEdit confirmation. The card frame, header, field
+   grid and buttons are the plugin approval card's; only what a schedule adds
+   is here. */
+
+.chat-schedule-approval-runs {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-schedule-approval-prompt {
+  max-height: 160px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-schedule-approval-prompt.is-before {
+  margin-top: 4px;
+  color: var(--text-dim);
+}
+
+.chat-schedule-approval-was {
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+
+.chat-schedule-approval-card .chat-plugin-approval-actions button.is-danger {
+  border-color: var(--red);
+  background: var(--red);
+  color: #fff;
+}
+
+.chat-schedule-approval-card .chat-plugin-approval-actions button.is-danger:hover:not(:disabled) {
+  filter: brightness(1.08);
+}

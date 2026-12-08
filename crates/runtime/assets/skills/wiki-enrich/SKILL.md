@@ -1,253 +1,113 @@
 ---
 name: wiki-enrich
-description: "Fill in the per-paper TODO sections (Problem/Method/Key Results/Limitations/Reusable Ingredients/...) of research-wiki/papers/<slug>.md pages that /research-lit, /arxiv, /openalex, /literature-search ingest as bare scaffolds. Implements the Karpathy LLM-wiki principle that the LLM (not the human) writes and maintains wiki bodies. Use when user says 'enrich wiki', 'fill paper TODOs', 'wiki body 補完', '把 paper 摘要寫進 wiki', 'research-wiki 自動填', or after a batch ingest that left papers/ as TODO scaffolds."
-argument-hint: [target: slug|missing|all] [--source alphaxiv|deepxiv|arxiv|auto] [--force] [--max N]
-allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, WebFetch
+description: "Fill the TODO sections of research-wiki/papers/<slug>.md pages left as scaffolds by ingest. Use for 'enrich wiki', 'fill paper TODOs', 'wiki body 補完', '把 paper 摘要寫進 wiki', 'research-wiki 自動填'."
+argument-hint: [target: slug|missing|all] [--source library|alphaxiv|deepxiv|arxiv|auto] [--force] [--max N]
+allowed-tools: read_file, edit_file, glob_search, grep_search, bash, LibraryRetrieve, WebFetch
 ---
 
-# Wiki Enrich: Fill Paper TODO Sections (Karpathy LLM-Wiki)
+# Wiki Enrich: Fill Paper Pages
 
 Target: **$ARGUMENTS**
 
-## Why this skill exists
+`ingest_paper` writes each paper page as a scaffold: frontmatter, optional
+`## Abstract (original)`, and TODO placeholders. This skill reads each scaffold,
+fetches the paper's content, and writes the TODO sections as short, faithful
+prose, so the wiki is maintained by the model rather than left empty.
 
-`ingest_paper` (called by `/research-lit`, `/arxiv`, `/openalex`, `/literature-search`) only renders the per-paper scaffold — frontmatter + abstract + **10 fillable** `_TODO._` placeholder sections (plus two protected sections: `## Connections` is graph-summary and `## Abstract (original)` is auto-populated when `--arxiv-id` is given). No downstream skill in ARIS fills those 10 sections; the wiki sits as TODO until someone reads each paper.
+## Options
 
-This contradicts the Karpathy LLM-wiki design (https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f):
-
-> "You never (or rarely) write the wiki yourself — the LLM writes and maintains all of it. … The tedious part of maintaining a knowledge base is not the reading or the thinking — it's the bookkeeping. … LLMs don't get bored, don't forget to update a cross-reference, and can touch 15 files in one pass."
-
-`/wiki-enrich` is the missing back half of `ingest_paper`: it reads each scaffolded paper page, fetches paper content from external sources via a graceful fallback chain (see Phase 2.3 for the full 5-source chain), and rewrites the 10 fillable TODO sections into 1-3 sentence prose summaries.
-
-## Constants
-
-- **WIKI_ROOT = `research-wiki/`** — Resolved relative to git root. Skill hard-fails if not a directory.
-- **TARGET_DEFAULT = `missing`** — When no target is given, enrich only papers with ≥1 TODO section. Other targets: `<slug>` (one paper) or `all` (every paper, even ones already enriched — usually combined with `--force` to overwrite).
-- **SOURCE_DEFAULT = `auto`** — Fetch order: alphaxiv overview → alphaxiv abs → deepxiv brief → arXiv API abstract → page abstract fallback. First non-empty wins (full chain documented in Phase 2.3 table). Override with `--source` to pin one source.
-- **MAX_PAPERS = 20** — Hard cap per invocation; LLMs touch many files but token budgets are real. Override with `--max N`.
-- **FORCE = false** — When `false` (default), skip sections that already have non-TODO content. When `true`, overwrite every fillable section, but **never** touch the two protected sections: `## Connections` (auto-generated from `edges.jsonl`) and `## Abstract (original)` (immutable arXiv-fetched source data).
-- **SECTIONS_TO_FILL** — 10 fillable sections + 2 protected. `ingest_paper` (`research_wiki.py:436-473`) scaffolds 11 section headers unconditionally and a 12th — `## Abstract (original)` — only when arXiv returns an abstract for the given `--arxiv-id` (`research_wiki.py:469-473`). Of these, 10 carry a `_TODO._` (or `_TODO: fill in after reading._`) marker and need filling. The other 2 — `## Connections` (position 10 in the enumeration below) and `## Abstract (original)` (position 12, conditional) — are protected by construction: `Connections` is auto-generated from `graph/edges.jsonl`, `Abstract (original)` is immutable source data from the arXiv API. This skill writes to the 10, never the 2.
-  1. `One-line thesis` (marker: `_TODO: fill in after reading._`)
-  2. `Problem / Gap` (marker: `_TODO._`)
-  3. `Method` (marker: `_TODO._`)
-  4. `Key Results` (marker: `_TODO._`)
-  5. `Assumptions` (marker: `_TODO._`)
-  6. `Limitations / Failure Modes` (marker: `_TODO._`)
-  7. `Reusable Ingredients` (marker: `_TODO._`)
-  8. `Open Questions` (marker: `_TODO._`)
-  9. `Claims` (marker: `_TODO._`) — fill with `_No claims tracked yet._` if no `claim:` edges point to this paper; otherwise list them.
-  10. `Connections` — **NEVER edit** (auto-generated from `graph/edges.jsonl`).
-  11. `Relevance to This Project` (marker: `_TODO._`) — use `RESEARCH_BRIEF.md`, `CLAUDE.md`, or `gap_map.md` for project context. If no project context exists, leave as TODO and report it.
-  12. `Abstract (original)` — leave alone (already populated by `ingest_paper` when `--arxiv-id` was used).
-
-> 💡 Examples:
-> - `/wiki-enrich` — enrich every paper with ≥1 TODO section (most common usage)
-> - `/wiki-enrich vllm` — enrich a single paper by slug
-> - `/wiki-enrich all --force` — rewrite every paper from scratch (use when you've adopted a new style)
-> - `/wiki-enrich --source alphaxiv --max 5` — only use alphaxiv, only do 5 papers
-> - `/wiki-enrich missing --max 50` — bigger batch (watch token budget)
+- **Target** (default `missing`): `missing` = pages with at least one TODO
+  marker; `<slug>` = one page; `all` = every page (usually with `--force`).
+- **`--source`** (default `auto`): pin one source from the chain below.
+- **`--max N`** (default 20): papers per run.
+- **`--force`**: overwrite sections that already have content. Protected
+  sections are never touched (see below).
 
 ## Pre-flight
 
-Resolve `$WIKI_ROOT` and `$WIKI_SCRIPT` (canonical chain — see `shared-references/wiki-helper-resolution.md`):
-
 ```bash
 [ -d research-wiki/ ] || { echo "ERROR: research-wiki/ not found. Run /research-wiki init first." >&2; exit 1; }
-
-WIKI_SCRIPT=""
-for candidate in "$HOME/.config/SomniQ/tools/research_wiki.py" "${ARIS_CACHE_DIR:-.}/tools/research_wiki.py" "tools/research_wiki.py"; do
-  [ -f "$candidate" ] && { WIKI_SCRIPT="$candidate"; break; }
-done
-[ -n "$WIKI_SCRIPT" ] || { echo "ERROR: research_wiki.py not found." >&2; exit 1; }
 ```
 
-If either fails, **hard-fail** — this skill manipulates wiki state and must not run blind.
+Resolve `$WIKI_SCRIPT` per `../shared-references/wiki-helper-resolution.md`,
+Variant A (hard-fail). This skill edits wiki state and must not run blind.
+
+## Sections
+
+Fillable (marker `_TODO._`; One-line thesis uses `_TODO: fill in after reading._`):
+
+| Section | Length | What to write |
+|---------|--------|---------------|
+| One-line thesis | 1 sentence, ≤25 words | What they built, proved or improved |
+| Problem / Gap | 1–2 sentences | The problem and why prior work fell short |
+| Method | 2–4 sentences | Named technique, key idea, difference from baselines |
+| Key Results | 1–3 bullets | Headline numbers with units verbatim |
+| Assumptions | 1–3 bullets | Workload, hardware, model class, data distribution taken for granted |
+| Limitations / Failure Modes | 1–3 bullets | What the paper admits or what is structurally absent |
+| Reusable Ingredients | 1–3 bullets | Techniques, datasets, insights portable elsewhere; the most valuable section for `/idea-creator` |
+| Open Questions | 1–2 bullets | Questions the paper raises but does not answer |
+| Claims | 1 line | Claim node IDs from `claim:` edges in `graph/edges.jsonl` pointing to this paper; if none, `_No claims tracked yet — populate via /proof-checker._` |
+| Relevance to This Project | 1–2 sentences | From `RESEARCH_BRIEF.md`, the project notes, or `gap_map.md`; if none exist, `_Project context not yet set — populate RESEARCH_BRIEF.md or gap_map.md to enable this section._` and report it |
+
+Protected, never edited: the YAML frontmatter, `## Connections` (generated from
+the graph) and `## Abstract (original)` (source data from arXiv).
 
 ## Workflow
 
-### Phase 1: Parse target + discover candidates
+1. **Candidates.**
 
-Parse `$ARGUMENTS` for the first positional (target) and flags (`--source`, `--force`, `--max`).
+   ```bash
+   case "$TARGET" in
+     all) PAPERS=( research-wiki/papers/*.md ) ;;
+     missing|"") PAPERS=( $(grep -lE "^_TODO(\._?|: fill in after reading\._?)$" research-wiki/papers/*.md 2>/dev/null) ) ;;
+     *) P="research-wiki/papers/${TARGET}.md"; [ -f "$P" ] || { echo "ERROR: paper not found: $P" >&2; exit 1; }; PAPERS=( "$P" ) ;;
+   esac
+   PAPERS=( "${PAPERS[@]:0:${MAX:-20}}" )
+   ```
 
-Build the candidate paper list:
+   An empty list prints "Nothing to enrich." and exits normally.
 
-```bash
-case "$TARGET" in
-  all)
-    PAPERS=( research-wiki/papers/*.md )
-;;
-  missing|"")
-    # only papers with at least one TODO marker line
-    PAPERS=( $(grep -lE "^_TODO(\._?|: fill in after reading\._?)$" research-wiki/papers/*.md 2>/dev/null) )
-;;
-  *)
-    P="research-wiki/papers/${TARGET}.md"
-    [ -f "$P" ] || { echo "ERROR: paper not found: $P" >&2; exit 1; }
-    PAPERS=( "$P" )
-;;
-esac
-echo "Candidate papers: ${#PAPERS[@]} (cap ${MAX_PAPERS})"
-PAPERS=( "${PAPERS[@]:0:${MAX_PAPERS}}" )
-```
+2. **Per paper, one at a time.** Read the page: `node_id`, `title`,
+   `external_ids.arxiv`, any existing abstract. On the first paper, read and
+   cache the project context (`graph/edges.jsonl`, `RESEARCH_BRIEF.md`, project
+   notes, `gap_map.md`). Mark which fillable sections still carry their marker;
+   without `--force`, sections with content are skipped. If none remain, log
+   "skip: <slug> (already enriched)".
 
-If the candidate list is empty, print `"✓ Nothing to enrich."` and exit 0. Do not error.
+3. **Fetch.** Take the first source that returns more than 200 characters of
+   usable text:
 
-### Phase 2: For each paper — read, fetch, fill
+   | Order | Source (log label) | How |
+   |-------|--------------------|-----|
+   | 1 | `library` | `LibraryRetrieve` with the title when the PDF is in the project library; cite pages as `[paperId p.PAGE]` in Key Results and Limitations |
+   | 2 | `alphaxiv-overview` | `WebFetch https://www.alphaxiv.org/overview/<arxiv_id>.md` |
+   | 3 | `alphaxiv-abs` | `WebFetch https://www.alphaxiv.org/abs/<arxiv_id>.md` |
+   | 4 | `deepxiv-brief` | `python3 "$DEEPXIV_FETCHER" paper-brief <arxiv_id>` when `deepxiv_fetch.py` resolves (same chain as the wiki helper) and the `deepxiv` CLI exists |
+   | 5 | `arxiv-api-abstract` | `WebFetch http://export.arxiv.org/api/query?id_list=<arxiv_id>` |
+   | 6 | `page-abstract-fallback` | the page's own `## Abstract (original)` |
 
-Iterate **one paper at a time**. For each `$PAPER` in `$PAPERS`:
+   A 404, "Paper not found" or a redirect to a homepage is a miss. With no arXiv
+   id, no library match and no abstract, log "skip: <slug> (no source)" and
+   continue. A rate-limited source falls through to the next one.
 
-**Step 2.1 — Read the page and project context.** Use the `Read` tool on the full paper file. Extract from the YAML frontmatter:
-- `node_id` (e.g. `paper:vllm`) — slug = part after `paper:`
-- `arxiv` from `external_ids.arxiv` — empty string if absent
-- `title`
-- existing `## Abstract (original)` blockquote (if present) — fallback content source
+4. **Write.** Replace each marker with its body using `edit_file`, matching the
+   header and marker together so each edit is unique. Write only what the source
+   says: prefer `_Not stated in source._` to a guess. Start with the substance
+   (no "This paper presents..."), keep technical terms verbatim, and use the
+   source's numbers instead of "significant". Follow the project language per
+   `../shared-references/output-language.md`.
 
-Additionally, on the FIRST paper of the batch (cache for the rest), read project-context files needed for the `Claims` and `Relevance to This Project` sections:
-- `research-wiki/graph/edges.jsonl` — scan for `claim:` edges pointing to the current paper's `node_id`
-- `RESEARCH_BRIEF.md` (project root) — if present, source for project goals
-- `CLAUDE.md` (project root) — if present, fallback for project context
-- `research-wiki/gap_map.md` — if non-empty, source for gap framing
+5. **Log provenance.**
 
-If none of the project-context files exist, the `Relevance to This Project` section will be filled with the literal "context not yet set" line (see Step 2.4 table).
+   ```bash
+   python3 "$WIKI_SCRIPT" log research-wiki/ "wiki-enrich: enriched paper:<slug> from <source> (filled N/M sections)"
+   ```
 
-**Step 2.2 — Identify which sections are TODO.**
+6. **After the batch**, run `python3 "$WIKI_SCRIPT" rebuild_query_pack research-wiki/`
+   once and report: processed, enriched (sections filled), skipped with reasons,
+   failed with reasons, and the count per source label. If 5+ papers were
+   enriched, suggest `/idea-creator "topic"`; do not run it.
 
-Match each section header against its marker:
-- A header followed by exactly `_TODO._` → fill
-- A header followed by `_TODO: fill in after reading._` → fill (One-line thesis)
-- A header followed by any other content → skip (unless `--force`)
-- `## Connections` → **always skip** (auto-generated)
-- `## Abstract (original)` → **always skip** (immutable source data)
-
-If no fillable sections remain, log `"skip: <slug> (already enriched)"` and continue.
-
-**Step 2.3 — Fetch source content.**
-
-The fetch chain runs **in order** until one returns usable content (>200 chars of text):
-
-| Order | Source | How |
-|-------|--------|-----|
-| 1 | **alphaxiv overview** (`auto` default; `--source alphaxiv` to pin) | `WebFetch https://alphaxiv.org/overview/<arxiv_id>.md` — LLM-optimized summary, often best for filling sections |
-| 2 | **alphaxiv abs** (fallback within alphaxiv) | `WebFetch https://alphaxiv.org/abs/<arxiv_id>.md` |
-| 3 | **deepxiv brief** (`--source deepxiv` to pin) | `python3 "$DEEPXIV_FETCHER" paper-brief <arxiv_id>` if helper resolves |
-| 4 | **arXiv API abstract — fresh fetch** (`--source arxiv` to pin) | `curl http://export.arxiv.org/api/query?id_list=<arxiv_id>` — log label: `arxiv-api-abstract` |
-| 5 | **Page abstract — fallback** (last resort) | Reuse the existing `## Abstract (original)` blockquote already present in the page body from a prior `ingest_paper` run — log label: `page-abstract-fallback` |
-| — | **No arxiv id + no page abstract** | Skip this paper, log `"skip: <slug> (no arxiv id, no abstract)"`, continue |
-
-When trying alphaxiv: if WebFetch returns 404 / "Paper not found" / a redirect to the homepage, treat as miss and fall through.
-
-When trying deepxiv: resolve `$DEEPXIV_FETCHER` per `shared-references/integration-contract.md`. If the helper or `deepxiv` CLI is missing, fall through silently.
-
-Save the fetched content as `$SOURCE_TEXT`. Record which source succeeded for the log entry.
-
-**Step 2.4 — Generate per-section content.**
-
-You (Claude) are the LLM doing the grunt work. Given:
-- `$SOURCE_TEXT` (the fetched overview / brief / abstract)
-- `$TITLE`
-- the list of fillable section headers
-
-Write each TODO section's body following these rules:
-
-| Section | Length | Style | What to extract |
-|---------|--------|-------|-----------------|
-| One-line thesis | 1 sentence, ≤25 words | Declarative | The paper's core contribution in one sentence — what they built / proved / improved |
-| Problem / Gap | 1-2 sentences | Declarative | What problem the field had, why prior work fell short |
-| Method | 2-4 sentences | Technical, name the technique | Core mechanism — algorithm name + key idea + how it differs from baselines |
-| Key Results | 1-3 bullets OR 2-3 sentences | Quantitative | Headline numbers from the abstract / overview (X% improvement, Yx speedup, etc.). Keep units verbatim. |
-| Assumptions | 1-3 bullets | Declarative | What the paper takes for granted (workload type, hardware, model class, distribution shape) |
-| Limitations / Failure Modes | 1-3 bullets | Honest | What the paper explicitly admits OR what's structurally absent (e.g. "no multi-node evaluation", "assumes uniform request length") |
-| Reusable Ingredients | 1-3 bullets | Concrete | Techniques / datasets / insights from this paper that could be ported elsewhere. **Highest value for `/idea-creator` — write carefully.** |
-| Open Questions | 1-2 bullets | Question form | What the paper does NOT answer but raises |
-| Claims | 1 line | Static | If no `claim:` edges in `graph/edges.jsonl` reference this paper, write the literal italic line: `_No claims tracked yet — populate via /result-to-claim._`. Else list claim node IDs. |
-| Relevance to This Project | 1-2 sentences | Project-contextual | Use `RESEARCH_BRIEF.md` / `CLAUDE.md` / `gap_map.md` to phrase the connection. If no project context, write the literal italic line: `_Project context not yet set — populate RESEARCH_BRIEF.md or gap_map.md to enable this section._` and report. |
-
-**Rules** (Karpathy fidelity):
-- **Faithful to source.** If the paper doesn't say it, don't invent it. Prefer `_Not stated in source._` over hallucination.
-- **No filler.** "This paper presents an approach to..." — don't write that. Start with the noun.
-- **Keep technical terms in English.** vLLM, KV cache, prefill, decode, TTFT, etc. stay verbatim.
-- **Quantitative when possible.** If the abstract has numbers, use them; don't paraphrase as "significant".
-- **Bilingual support.** If the project's `CLAUDE.md` declares a language preference (`language: zh` or `language: bilingual`), match it. Otherwise default to English (or follow `shared-references/output-language.md`).
-
-**Step 2.5 — Edit the file.**
-
-For each fillable section, use the `Edit` tool to replace the TODO marker with the generated body. Match the exact section header + marker pair to keep edits unique, e.g.:
-
-```
-## Problem / Gap
-_TODO._
-```
-
-→
-
-```
-## Problem / Gap
-<generated body>
-```
-
-**Never** touch the YAML frontmatter, `## Connections`, or `## Abstract (original)`.
-
-**Step 2.6 — Append log entry.**
-
-```bash
-python3 "$WIKI_SCRIPT" log research-wiki/ "wiki-enrich: enriched paper:<slug> from <source> (filled N/M sections)"
-```
-
-Record which source provided content (`alphaxiv-overview`, `alphaxiv-abs`, `deepxiv-brief`, `arxiv-api-abstract`, or `page-abstract-fallback`) so the audit trail is honest about provenance.
-
-### Phase 3: Final report
-
-After processing all candidates, print:
-
-```
-✓ wiki-enrich complete
-
-Processed:  N
-Enriched:   X (sections filled: total)
-Skipped:    Y  (reasons: already enriched / no arxiv id / fetch failed)
-Failed:     Z  (with paper + reason)
-
-Source breakdown:
-  alphaxiv-overview: A
-  alphaxiv-abs:      B
-  deepxiv-brief:     C
-  arxiv-api-abstract:     D
-  page-abstract-fallback: E
-
-Re-ideation suggestion: <if ≥5 papers were enriched, recommend `/idea-creator "topic"` so the freshly-filled `Reusable Ingredients` and `Limitations` feed brainstorming. `query_pack.md` is already rebuilt below — the user does NOT need to call `/research-wiki query` manually.>
-```
-
-Also rebuild `query_pack.md` once at the end (single `python3 "$WIKI_SCRIPT" rebuild_query_pack research-wiki/` call) so `/idea-creator` sees the new bodies on its next run.
-
-## Output Protocols
-
-> Follow the shared protocols:
-> - **No `MANIFEST.md` entry.** This skill edits existing scaffolded pages in place rather than generating new artifacts. The audit trail lives in `research-wiki/log.md` (Step 2.6), with provenance per paper. Adding a `wiki-enrich` stage to `shared-references/output-manifest.md` is out of scope for this PR.
-> - **[Output Language Protocol](../shared-references/output-language.md)** — respect the project's language setting.
-
-## Key Rules
-
-- **Idempotent by default.** Re-running without `--force` only touches still-TODO sections. Safe to invoke as a cron.
-- **Never touch frontmatter, `## Connections`, or `## Abstract (original)`.** Frontmatter is metadata, Connections is graph-generated, Abstract is immutable source data.
-- **Hard-fail on missing wiki / missing helper.** Do not silently create `research-wiki/` — if it's missing, the user is in the wrong cwd or hasn't run `/research-wiki init`.
-- **Track provenance.** Every log entry records which source actually filled the body. If a future audit shows alphaxiv hallucinated for a paper, you can find every page touched by that source.
-- **Don't auto-trigger `/idea-creator`.** This skill builds the substrate; the user decides when to brainstorm next. Only *suggest* re-ideation in the final report.
-- **Gracefully degrade.** If `WebFetch` is rate-limited, fall through to next source. If all sources miss, skip the paper and continue — don't abort the whole batch.
-- **Karpathy fidelity above completeness.** It is better to leave a section as `_Not stated in source._` than to hallucinate. The wiki's value is that it doesn't lie.
-
-## Composing with Other Skills
-
-```
-/research-lit "topic"               ← ingests papers as scaffolds (Step 6)
-/wiki-enrich                        ← THIS — fills paper bodies (you are here)
-/research-wiki lint                 ← health-check (orphans, contradictions, dead ideas)
-/idea-creator "direction"           ← reads query_pack, ideates on top of enriched wiki
-/research-wiki query "topic"        ← rebuild query_pack after big wiki changes
-```
-
-After a fresh `/research-pipeline` run leaves Stage 1 Phase 1 done but Phase 2 not started (the failure mode that prompted this skill), the recovery path is:
-
-```
-/wiki-enrich              # fill the paper TODOs ingest_paper left behind
-/idea-creator "..."        # now ideate with a wiki that actually has content
-```
+Re-running without `--force` only touches TODO sections, so the skill is safe to
+schedule. A source that later proves unreliable can be traced through the
+per-paper log entries.

@@ -642,6 +642,31 @@ pub struct LibraryNote {
     pub source: Option<String>,
     #[serde(default)]
     pub source_payload: Option<Value>,
+    /// `text` for notes written here, `html` for notes imported from Zotero.
+    /// HTML is stored verbatim so a note can travel back to Zotero unchanged;
+    /// it must be sanitized at render time and is shown as text until then.
+    #[serde(default = "default_note_format")]
+    pub format: String,
+}
+
+fn default_note_format() -> String {
+    "text".to_string()
+}
+
+/// One object of an external library (Zotero today) mapped to the local
+/// object it was imported as. `pristine` is the remote JSON as last seen, the
+/// base for a later three-way merge.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryExternalLink {
+    pub local_id: String,
+    pub object_kind: String,
+    pub provider: String,
+    pub library_ref: String,
+    pub remote_key: String,
+    pub remote_version: i64,
+    pub pristine: Value,
+    pub synced_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -893,7 +918,7 @@ pub struct LiteratureBackup {
     pub created_at: String,
 }
 
-/// A lightweight health report safe to expose to Desktop and CLI callers.
+/// A lightweight health report safe to expose to Desktop callers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiteratureHealth {
@@ -1203,7 +1228,7 @@ impl LiteratureStore {
     }
 
     /// Apply an object-level local Library patch. `expectedVersion`, when
-    /// supplied, is checked before the write; this gives Desktop and CLI a
+    /// supplied, is checked before the write; this gives every Desktop writer a
     /// deterministic conflict instead of silently replacing a newer edit.
     /// Supported patch keys are `itemType`, `parentItemId`, `key`, `trashed`,
     /// `deleted`, `fields`, `creators`, and `relations`.
@@ -1454,12 +1479,7 @@ impl LiteratureStore {
                     [id],
                 )
                 .map_err(to_error)?;
-            transaction
-                .execute(
-                    "DELETE FROM literature_full_text WHERE record_id = ?1",
-                    [id],
-                )
-                .map_err(to_error)?;
+            delete_full_text_row(&transaction, id)?;
             transaction
                 .execute("DELETE FROM screen_decisions WHERE record_id = ?1", [id])
                 .map_err(to_error)?;
@@ -1827,12 +1847,7 @@ impl LiteratureStore {
                 [duplicate_record_id],
             )
             .map_err(to_error)?;
-        transaction
-            .execute(
-                "DELETE FROM literature_full_text WHERE record_id = ?1",
-                [duplicate_record_id],
-            )
-            .map_err(to_error)?;
+        delete_full_text_row(&transaction, duplicate_record_id)?;
         upsert_record_aliases(&transaction, &primary, primary_record_id)?;
         upsert_record_aliases(&transaction, &duplicate, primary_record_id)?;
         upsert_full_text_index(&transaction, &primary)?;
@@ -1915,6 +1930,86 @@ impl LiteratureStore {
             &json!({}),
         )?;
         transaction.commit().map_err(to_error)
+    }
+
+    /// Record which local objects came from which external objects. Rows are
+    /// keyed by the remote object, so importing the same library again
+    /// refreshes the mapping instead of duplicating it.
+    pub fn upsert_external_links(&mut self, links: &[LibraryExternalLink]) -> Result<(), String> {
+        let transaction = self.connection.transaction().map_err(to_error)?;
+        {
+            let mut statement = transaction
+                .prepare(
+                    "INSERT INTO library_external_links(
+                       local_id, object_kind, provider, library_ref, remote_key,
+                       remote_version, pristine_json, synced_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(provider, library_ref, remote_key) DO UPDATE SET
+                       local_id = excluded.local_id,
+                       object_kind = excluded.object_kind,
+                       remote_version = excluded.remote_version,
+                       pristine_json = excluded.pristine_json,
+                       synced_at = excluded.synced_at",
+                )
+                .map_err(to_error)?;
+            for link in links {
+                statement
+                    .execute(params![
+                        link.local_id,
+                        link.object_kind,
+                        link.provider,
+                        link.library_ref,
+                        link.remote_key,
+                        link.remote_version,
+                        encode_payload(&link.pristine)?,
+                        link.synced_at,
+                    ])
+                    .map_err(to_error)?;
+            }
+        }
+        transaction.commit().map_err(to_error)
+    }
+
+    /// All mappings for one external library.
+    pub fn external_links(
+        &self,
+        provider: &str,
+        library_ref: &str,
+    ) -> Result<Vec<LibraryExternalLink>, String> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT local_id, object_kind, provider, library_ref, remote_key,
+                        remote_version, pristine_json, synced_at
+                 FROM library_external_links
+                 WHERE provider = ?1 AND library_ref = ?2
+                 ORDER BY remote_key",
+            )
+            .map_err(to_error)?;
+        let rows = statement
+            .query_map(params![provider, library_ref], |row| {
+                let pristine: String = row.get(6)?;
+                Ok((
+                    LibraryExternalLink {
+                        local_id: row.get(0)?,
+                        object_kind: row.get(1)?,
+                        provider: row.get(2)?,
+                        library_ref: row.get(3)?,
+                        remote_key: row.get(4)?,
+                        remote_version: row.get(5)?,
+                        pristine: Value::Null,
+                        synced_at: row.get(7)?,
+                    },
+                    pristine,
+                ))
+            })
+            .map_err(to_error)?;
+        rows.map(|row| {
+            let (mut link, pristine) = row.map_err(to_error)?;
+            link.pristine = decode_payload(&pristine)?;
+            Ok(link)
+        })
+        .collect()
     }
 
     pub fn legacy_library_projection_meta(&self) -> Result<Value, String> {
@@ -2245,12 +2340,7 @@ impl LiteratureStore {
                     [&duplicate.id],
                 )
                 .map_err(to_error)?;
-            transaction
-                .execute(
-                    "DELETE FROM literature_full_text WHERE record_id = ?1",
-                    [&duplicate.id],
-                )
-                .map_err(to_error)?;
+            delete_full_text_row(&transaction, &duplicate.id)?;
             merged_record_ids.push(duplicate.id);
         }
         let changed = merge_record_observation(&mut canonical, record);
@@ -3049,6 +3139,15 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), String> {
              -- those is a full table scan.
              CREATE INDEX IF NOT EXISTS canonical_records_normalized_title_idx
                ON canonical_records(normalized_title);
+             -- The identity probe compares identifiers case-insensitively;
+             -- these expression indexes let its OR use one index per term
+             -- (MULTI-INDEX OR) instead of scanning every record.
+             CREATE INDEX IF NOT EXISTS canonical_records_doi_lower_idx
+               ON canonical_records(lower(doi));
+             CREATE INDEX IF NOT EXISTS canonical_records_arxiv_lower_idx
+               ON canonical_records(lower(arxiv_id));
+             CREATE INDEX IF NOT EXISTS canonical_records_scopus_lower_idx
+               ON canonical_records(lower(scopus_id));
              CREATE TABLE IF NOT EXISTS canonical_record_aliases(
                alias TEXT PRIMARY KEY, record_id TEXT NOT NULL
              );
@@ -3216,6 +3315,13 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), String> {
              );
              CREATE VIRTUAL TABLE IF NOT EXISTS literature_full_text
                USING fts5(record_id UNINDEXED, title, body);
+             -- `record_id` is UNINDEXED in FTS5, so finding a record's row by
+             -- it scans the whole index (every body included). This map lets
+             -- updates and deletes go straight to the rowid.
+             CREATE TABLE IF NOT EXISTS literature_full_text_rows(
+               record_id TEXT PRIMARY KEY,
+               fts_rowid INTEGER NOT NULL
+             );
              CREATE VIRTUAL TABLE IF NOT EXISTS literature_full_text_vocab
                USING fts5vocab(literature_full_text, 'row');",
         )
@@ -3279,9 +3385,29 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), String> {
         ),
         ("library_annotations", "source_payload", "TEXT"),
         ("library_notes", "source_payload", "TEXT"),
+        ("library_notes", "format", "TEXT NOT NULL DEFAULT 'text'"),
     ] {
         ensure_column(connection, table, column, definition)?;
     }
+    // Purely additive, so older runtimes keep opening the database and the
+    // schema version stays where it is.
+    connection
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS library_external_links(
+               local_id TEXT NOT NULL,
+               object_kind TEXT NOT NULL,
+               provider TEXT NOT NULL,
+               library_ref TEXT NOT NULL,
+               remote_key TEXT NOT NULL,
+               remote_version INTEGER NOT NULL DEFAULT 0,
+               pristine_json TEXT NOT NULL,
+               synced_at TEXT NOT NULL,
+               PRIMARY KEY(provider, library_ref, remote_key)
+             );
+             CREATE INDEX IF NOT EXISTS library_external_links_local_idx
+               ON library_external_links(local_id);",
+        )
+        .map_err(to_error)?;
     // A development build briefly materialized this relationship table before
     // the composite primary key was added. Collapse any rows that such a
     // database may already contain before the v5 backfill starts. Current
@@ -3344,10 +3470,22 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), String> {
     if repair_primary_pdf_attachment_ids {
         repair_legacy_primary_pdf_attachment_ids(connection)?;
     }
-    if rebuild_full_text {
+    if rebuild_full_text || full_text_row_map_is_stale(connection)? {
         rebuild_full_text_index(connection)?;
     }
     Ok(())
+}
+
+/// Both counts are plain b-tree counts (the FTS5 content table, not the index),
+/// so this check is cheap enough to run on every open.
+fn full_text_row_map_is_stale(connection: &Connection) -> Result<bool, String> {
+    let indexed: i64 = connection
+        .query_row("SELECT count(*) FROM literature_full_text_content", [], |row| row.get(0))
+        .map_err(to_error)?;
+    let mapped: i64 = connection
+        .query_row("SELECT count(*) FROM literature_full_text_rows", [], |row| row.get(0))
+        .map_err(to_error)?;
+    Ok(indexed != mapped)
 }
 
 fn repair_library_item_creator_relations(connection: &mut Connection) -> Result<(), String> {
@@ -6030,6 +6168,14 @@ fn insert_library_annotation_in_transaction(
     Ok(())
 }
 
+/// Only `html` is recognised; anything else is stored as plain text.
+fn note_format(note: &Value) -> &'static str {
+    match relation_string_field(note, "format").as_deref() {
+        Some("html") => "html",
+        _ => "text",
+    }
+}
+
 fn insert_library_note_in_transaction(
     transaction: &Transaction<'_>,
     record_id: &str,
@@ -6058,8 +6204,8 @@ fn insert_library_note_in_transaction(
         .execute(
             "INSERT INTO library_notes(
                id, item_id, title, content, created_at, updated_at,
-               annotation_id, attachment_id, evidence_id, source, source_payload
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+               annotation_id, attachment_id, evidence_id, source, source_payload, format
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET
                item_id = excluded.item_id,
                title = excluded.title,
@@ -6070,7 +6216,8 @@ fn insert_library_note_in_transaction(
                attachment_id = excluded.attachment_id,
                evidence_id = excluded.evidence_id,
                source = excluded.source,
-               source_payload = excluded.source_payload",
+               source_payload = excluded.source_payload,
+               format = excluded.format",
             params![
                 id,
                 record_id,
@@ -6083,6 +6230,7 @@ fn insert_library_note_in_transaction(
                 relation_string_field(note, "evidenceId"),
                 relation_string_field(note, "source"),
                 source_payload,
+                note_format(note),
             ],
         )
         .map_err(to_error)?;
@@ -6858,7 +7006,7 @@ fn load_library_notes_for_sync(
     let mut statement = transaction
         .prepare(
             "SELECT id, title, content, created_at, updated_at,
-                    annotation_id, attachment_id, evidence_id, source, source_payload
+                    annotation_id, attachment_id, evidence_id, source, source_payload, format
              FROM library_notes WHERE item_id = ?1 ORDER BY updated_at DESC, id",
         )
         .map_err(to_error)?;
@@ -6876,6 +7024,7 @@ fn load_library_notes_for_sync(
                 evidence_id: row.get(7)?,
                 source: row.get(8)?,
                 source_payload: decode_optional_payload_for_row(row.get(9)?)?,
+                format: row.get(10)?,
             })
         })
         .map_err(to_error)?;
@@ -7187,7 +7336,7 @@ fn load_library_item_relations_bulk(
         let mut statement = connection
             .prepare(&format!(
                 "SELECT item_id, id, title, content, created_at, updated_at,
-                        annotation_id, attachment_id, evidence_id, source, source_payload
+                        annotation_id, attachment_id, evidence_id, source, source_payload, format
                  FROM library_notes{}
                  ORDER BY item_id, updated_at DESC, id",
                 scope_clause("item_id"),
@@ -7208,6 +7357,7 @@ fn load_library_item_relations_bulk(
                     evidence_id: row.get(8)?,
                     source: row.get(9)?,
                     source_payload: decode_optional_payload_for_row(row.get(10)?)?,
+                    format: row.get(11)?,
                 };
                 Ok((record_id, note))
             })
@@ -7399,7 +7549,7 @@ fn load_library_item_relations(
         let mut statement = connection
             .prepare(
                 "SELECT id, title, content, created_at, updated_at,
-                        annotation_id, attachment_id, evidence_id, source, source_payload
+                        annotation_id, attachment_id, evidence_id, source, source_payload, format
                  FROM library_notes WHERE item_id = ?1
                  ORDER BY updated_at DESC, id",
             )
@@ -7418,6 +7568,7 @@ fn load_library_item_relations(
                     evidence_id: row.get(7)?,
                     source: row.get(8)?,
                     source_payload: decode_optional_payload_for_row(row.get(9)?)?,
+                    format: row.get(10)?,
                 })
             })
             .map_err(to_error)?;
@@ -7527,16 +7678,56 @@ fn upsert_full_text_index(
     transaction: &Transaction<'_>,
     record: &CanonicalRecord,
 ) -> Result<(), String> {
-    transaction
-        .execute(
-            "DELETE FROM literature_full_text WHERE record_id = ?1",
-            [&record.id],
-        )
-        .map_err(to_error)?;
+    delete_full_text_row(transaction, &record.id)?;
     transaction
         .execute(
             "INSERT INTO literature_full_text(record_id, title, body) VALUES (?1, ?2, ?3)",
             params![record.id, record.title, full_text_body(record)],
+        )
+        .map_err(to_error)?;
+    transaction
+        .execute(
+            "INSERT OR REPLACE INTO literature_full_text_rows(record_id, fts_rowid) VALUES (?1, ?2)",
+            params![record.id, transaction.last_insert_rowid()],
+        )
+        .map_err(to_error)?;
+    Ok(())
+}
+
+/// Remove a record's full-text row by its mapped rowid. The rowid is only
+/// trusted together with the record id it was stored for; a stale mapping
+/// falls back to the slow scan. No mapping means no row: every open checks
+/// that the map covers the whole index and rebuilds both otherwise.
+fn delete_full_text_row(connection: &Connection, record_id: &str) -> Result<(), String> {
+    let mapped = connection
+        .query_row(
+            "SELECT fts_rowid FROM literature_full_text_rows WHERE record_id = ?1",
+            [record_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(to_error)?;
+    let removed = match mapped {
+        Some(rowid) => connection
+            .execute(
+                "DELETE FROM literature_full_text WHERE rowid = ?1 AND record_id = ?2",
+                params![rowid, record_id],
+            )
+            .map_err(to_error)?,
+        None => 0,
+    };
+    if mapped.is_some() && removed == 0 {
+        connection
+            .execute(
+                "DELETE FROM literature_full_text WHERE record_id = ?1",
+                [record_id],
+            )
+            .map_err(to_error)?;
+    }
+    connection
+        .execute(
+            "DELETE FROM literature_full_text_rows WHERE record_id = ?1",
+            [record_id],
         )
         .map_err(to_error)?;
     Ok(())
@@ -7567,6 +7758,9 @@ fn rebuild_full_text_index(connection: &Connection) -> Result<(), String> {
     let transaction = connection.unchecked_transaction().map_err(to_error)?;
     transaction
         .execute("DELETE FROM literature_full_text", [])
+        .map_err(to_error)?;
+    transaction
+        .execute("DELETE FROM literature_full_text_rows", [])
         .map_err(to_error)?;
     for record in &records {
         upsert_full_text_index(&transaction, record)?;

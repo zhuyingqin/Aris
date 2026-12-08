@@ -4691,14 +4691,6 @@ pub fn library_storage_status_with(
     })
 }
 
-/// Read the normalized Zotero-style Library graph. The compatibility paper
-/// projection remains available for older callers, while new surfaces can
-/// consume collections and item relationships without parsing nested JSON.
-pub fn library_relations_at(
-    base: &Path,
-) -> Result<runtime::literature::LibraryRelationSnapshot, String> {
-    runtime::open_literature_store_at(base)?.library_relation_snapshot()
-}
 
 /// Read the complete local Zotero-shaped data plane, including child items,
 /// field rows, creator roles, generic relations, saved-search conditions and
@@ -4841,19 +4833,6 @@ pub fn library_permanently_delete_items_at(
     store.mark_legacy_library_bootstrap()?;
     let projection = refresh_library_projection(base, &store)?;
     Ok(json!({ "deletedIds": deleted_ids, "projection": projection }))
-}
-
-pub fn library_update_saved_searches_at(base: &Path, searches: &Value) -> Result<Value, String> {
-    let mut store = runtime::open_literature_store_at(base)?;
-    if !store.has_legacy_library_bootstrap()? {
-        drop(store);
-        let _ = library_load_at(base)?;
-        store = runtime::open_literature_store_at(base)?;
-    }
-    let normalized = store.update_library_saved_searches(searches)?;
-    store.mark_legacy_library_bootstrap()?;
-    let projection = refresh_library_projection(base, &store)?;
-    Ok(json!({ "savedSearches": normalized, "projection": projection }))
 }
 
 /// Read the project's library preferences.
@@ -5540,7 +5519,94 @@ pub fn library_import_bibliography_at(
         requested
     };
     let (format, items) = standard_bibliography_items(&format, &bytes)?;
-    let zotero_collections = zotero_collection_catalog(&format, &bytes);
+    let collections = zotero_collection_catalog(&format, &bytes);
+    import_standard_items_at(
+        base,
+        StandardItemImport {
+            format,
+            items,
+            collections,
+            source_path,
+            attachments: AttachmentImportPolicy::CopyFiles,
+            cancel: None,
+            all_collections: false,
+        },
+        &mut |_| {},
+    )
+    .map(|outcome| outcome.report)
+}
+
+/// How an import treats attachment files it can find on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentImportPolicy {
+    /// Copy every resolvable file into the project (bibliography exports).
+    CopyFiles,
+    /// Copy files the source library stores itself; leave files that it only
+    /// links to where they are, as linked attachments (Zotero libraries).
+    CopyStoredKeepLinked,
+    /// Copy nothing; every file is recorded as a linked attachment.
+    LinkFiles,
+}
+
+/// Standard (Zotero/CSL-shaped) items ready to be written to the library.
+pub struct StandardItemImport<'a> {
+    pub format: String,
+    pub items: Vec<Value>,
+    /// Zotero collections by key, as produced by `zotero_collection_value`.
+    pub collections: BTreeMap<String, Value>,
+    /// The export file, or a path inside the source library's data directory;
+    /// relative attachment paths resolve against its parent.
+    pub source_path: PathBuf,
+    pub attachments: AttachmentImportPolicy,
+    pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
+    /// Import every collection in `collections`, including empty ones. A file
+    /// export lists collections only for its items; a whole library's tree
+    /// should arrive intact.
+    pub all_collections: bool,
+}
+
+/// Progress of a running import: phase, items done, items in the phase.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StandardImportProgress {
+    pub phase: &'static str,
+    pub done: usize,
+    pub total: usize,
+}
+
+/// What an import wrote, including which local object each source key became.
+pub struct StandardImportOutcome {
+    pub report: LiteratureBibliographyImportReport,
+    /// Source key of a parent item -> canonical record id.
+    pub records_by_key: BTreeMap<String, String>,
+    /// Source key of a child item -> (kind, local child id, record id).
+    pub children_by_key: BTreeMap<String, (String, String, String)>,
+    pub cancelled: bool,
+}
+
+fn import_cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Write standard items into the canonical store. Shared by file imports and
+/// Zotero imports so a library can only ever enter through one identity
+/// resolver. Cancelling stops between items and keeps what was written.
+pub fn import_standard_items_at(
+    base: &Path,
+    input: StandardItemImport<'_>,
+    progress: &mut dyn FnMut(StandardImportProgress),
+) -> Result<StandardImportOutcome, String> {
+    let StandardItemImport {
+        format,
+        items,
+        collections: zotero_collections,
+        source_path,
+        attachments: attachment_policy,
+        cancel,
+        all_collections,
+    } = input;
+    let mut cancelled = false;
+    let mut children_by_key = BTreeMap::<String, (String, String, String)>::new();
     let mut store = runtime::open_literature_store_at(base)?;
     if !store.has_legacy_library_bootstrap()? {
         drop(store);
@@ -5558,8 +5624,23 @@ pub fn library_import_bibliography_at(
     let mut record_by_zotero_key = BTreeMap::<String, String>::new();
     let mut child_record_by_zotero_key = BTreeMap::<String, String>::new();
     let mut imported_collections = BTreeMap::<String, Value>::new();
+    if all_collections {
+        for collection in zotero_collections.values() {
+            add_zotero_collection_and_parents(collection, &zotero_collections, &mut imported_collections);
+        }
+    }
     let mut child_items = Vec::new();
 
+    let parent_total = items
+        .iter()
+        .filter(|item| {
+            !matches!(
+                item["itemType"].as_str(),
+                Some("attachment" | "note" | "annotation")
+            )
+        })
+        .count();
+    let mut parents_done = 0;
     for item in items {
         if matches!(
             item["itemType"].as_str(),
@@ -5567,6 +5648,18 @@ pub fn library_import_bibliography_at(
         ) {
             child_items.push(item);
             continue;
+        }
+        if import_cancelled(cancel) {
+            cancelled = true;
+            break;
+        }
+        parents_done += 1;
+        if parents_done % 25 == 0 || parents_done == parent_total {
+            progress(StandardImportProgress {
+                phase: "items",
+                done: parents_done,
+                total: parent_total,
+            });
         }
         let Some((record, paper)) = canonical_record_from_standard_json(&item) else {
             skipped += 1;
@@ -5620,7 +5713,19 @@ pub fn library_import_bibliography_at(
         Some("annotation") => 2_u8,
         _ => 3_u8,
     });
-    for item in child_items {
+    let child_total = child_items.len();
+    for (child_index, item) in child_items.into_iter().enumerate() {
+        if cancelled || import_cancelled(cancel) {
+            cancelled = true;
+            break;
+        }
+        if (child_index + 1) % 25 == 0 || child_index + 1 == child_total {
+            progress(StandardImportProgress {
+                phase: "attachments",
+                done: child_index + 1,
+                total: child_total,
+            });
+        }
         let Some(parent_key) = zotero_parent_key(&item) else {
             skipped += 1;
             warnings.push("Skipped a Zotero child item without a parent record.".to_string());
@@ -5644,8 +5749,9 @@ pub fn library_import_bibliography_at(
             Some("attachment") => {
                 let attachment = zotero_attachment_value(
                     base,
-                    Path::new(&input.source_path),
+                    &source_path,
                     &item,
+                    attachment_policy,
                     &mut warnings,
                 );
                 if let Some(attachment) = attachment {
@@ -5656,9 +5762,14 @@ pub fn library_import_bibliography_at(
                             paper["pdf"] = json!({ "status": "downloaded", "path": path, "bytes": attachment["bytes"] });
                         }
                     }
+                    let local_id = attachment["id"].as_str().unwrap_or_default().to_string();
                     append_paper_array_item(paper, "attachments", attachment, "id");
                     if let Some(key) = zotero_item_key(&item) {
-                        child_record_by_zotero_key.insert(key, record_id.clone());
+                        child_record_by_zotero_key.insert(key.clone(), record_id.clone());
+                        children_by_key.insert(
+                            key,
+                            ("attachment".to_string(), local_id, record_id.clone()),
+                        );
                     }
                     attachments += 1;
                 } else {
@@ -5671,9 +5782,12 @@ pub fn library_import_bibliography_at(
                         note["attachmentId"] =
                             Value::String(format!("zotero-attachment:{parent_key}"));
                     }
+                    let local_id = note["id"].as_str().unwrap_or_default().to_string();
                     append_paper_array_item(paper, "notes", note, "id");
                     if let Some(key) = zotero_item_key(&item) {
-                        child_record_by_zotero_key.insert(key, record_id.clone());
+                        child_record_by_zotero_key.insert(key.clone(), record_id.clone());
+                        children_by_key
+                            .insert(key, ("note".to_string(), local_id, record_id.clone()));
                     }
                     notes += 1;
                 } else {
@@ -5687,9 +5801,14 @@ pub fn library_import_bibliography_at(
                         annotation["attachmentId"] =
                             Value::String(format!("zotero-attachment:{parent_key}"));
                     }
+                    let local_id = annotation["id"].as_str().unwrap_or_default().to_string();
                     append_paper_array_item(paper, "pdfAnnotations", annotation, "id");
                     if let Some(key) = zotero_item_key(&item) {
-                        child_record_by_zotero_key.insert(key, record_id.clone());
+                        child_record_by_zotero_key.insert(key.clone(), record_id.clone());
+                        children_by_key.insert(
+                            key,
+                            ("annotation".to_string(), local_id, record_id.clone()),
+                        );
                     }
                     annotations += 1;
                 } else {
@@ -5705,7 +5824,15 @@ pub fn library_import_bibliography_at(
     for paper in papers_by_record.values_mut() {
         resolve_imported_relation_targets(paper, &record_by_zotero_key);
     }
-    for (record_id, paper) in papers_by_record {
+    let save_total = papers_by_record.len();
+    for (save_index, (record_id, paper)) in papers_by_record.into_iter().enumerate() {
+        if (save_index + 1) % 25 == 0 || save_index + 1 == save_total {
+            progress(StandardImportProgress {
+                phase: "saving",
+                done: save_index + 1,
+                total: save_total,
+            });
+        }
         store.update_legacy_library_paper(&record_id, &paper)?;
     }
     let mut metadata = store.legacy_library_projection_meta()?;
@@ -5738,22 +5865,27 @@ pub fn library_import_bibliography_at(
         &store.list_search_runs(None)?,
     )?;
     write_library_file(&library_path_at(base), &projection)?;
-    Ok(LiteratureBibliographyImportReport {
-        format,
-        imported,
-        merged,
-        skipped,
-        attachments,
-        notes,
-        annotations,
-        collections,
-        warnings,
-        total: projection["papers"].as_array().map_or(0, Vec::len),
+    Ok(StandardImportOutcome {
+        report: LiteratureBibliographyImportReport {
+            format,
+            imported,
+            merged,
+            skipped,
+            attachments,
+            notes,
+            annotations,
+            collections,
+            warnings,
+            total: projection["papers"].as_array().map_or(0, Vec::len),
+        },
+        records_by_key: record_by_zotero_key,
+        children_by_key,
+        cancelled,
     })
 }
 
 /// Export records projected from the canonical SQLite store.  This intentionally
-/// reads the same projection used by the Desktop and CLI instead of treating
+/// reads the same projection used by Desktop instead of treating
 /// `papers/library.json` as an independently writable bibliography database.
 pub fn library_export_bibliography_at(
     base: &Path,
@@ -7096,7 +7228,7 @@ fn zotero_collection_catalog(format: &str, bytes: &[u8]) -> BTreeMap<String, Val
     entries.filter_map(zotero_collection_value).collect()
 }
 
-fn zotero_collection_value(collection: &Value) -> Option<(String, Value)> {
+pub(crate) fn zotero_collection_value(collection: &Value) -> Option<(String, Value)> {
     let id = collection["key"]
         .as_str()
         .or_else(|| collection["id"].as_str())
@@ -7201,6 +7333,7 @@ fn zotero_attachment_value(
     base: &Path,
     source_json: &Path,
     item: &Value,
+    policy: AttachmentImportPolicy,
     warnings: &mut Vec<String>,
 ) -> Option<Value> {
     let source_key =
@@ -7255,16 +7388,36 @@ fn zotero_attachment_value(
         "addedAt": added_at,
         "sourcePayload": item,
     });
-    if let Some(url) = item["url"]
+    let web_url = item["url"]
         .as_str()
         .map(str::trim)
-        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
-    {
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"));
+    if let Some(url) = web_url {
         attachment["url"] = Value::String(url.to_string());
+    }
+    let source = zotero_attachment_source(source_json, item);
+    // `imported_url` is a file Zotero downloaded and stores itself; its URL
+    // records where it came from. Only an attachment with no file behind it
+    // is a plain web link.
+    if source.is_none() && web_url.is_some() {
         attachment["kind"] = Value::String("externalLink".to_string());
         return Some(attachment);
     }
-    if let Some(source) = zotero_attachment_source(source_json, item) {
+    let linked = matches!(item["linkMode"].as_str(), Some("linked_file"));
+    let keep_in_place = match policy {
+        AttachmentImportPolicy::CopyFiles => false,
+        AttachmentImportPolicy::CopyStoredKeepLinked => linked,
+        AttachmentImportPolicy::LinkFiles => true,
+    };
+    if let (true, Some(source)) = (keep_in_place, source.as_ref()) {
+        attachment["externalPath"] = Value::String(source.to_string_lossy().to_string());
+        attachment["linkMode"] = Value::String("linked_file".to_string());
+        if let Ok(metadata) = std::fs::metadata(source) {
+            attachment["bytes"] = Value::from(metadata.len());
+        }
+        return Some(attachment);
+    }
+    if let Some(source) = source {
         let file_name = source
             .file_name()
             .and_then(|name| name.to_str())
@@ -7343,6 +7496,8 @@ fn zotero_note_value(item: &Value) -> Option<Value> {
         "updatedAt": updated_at,
         "source": "imported",
         "sourcePayload": item,
+        // Zotero notes are HTML; kept verbatim so they can go back unchanged.
+        "format": "html",
     }))
 }
 
@@ -7357,10 +7512,15 @@ fn zotero_annotation_value(item: &Value) -> Option<Value> {
         .and_then(|position| serde_json::from_str::<Value>(position).ok())
         .and_then(|position| position["pageIndex"].as_u64())
         .map(|page| page.saturating_add(1));
-    let page = item["annotationPageLabel"]
-        .as_str()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .or(position_page)
+    // The position's page index is the physical page. A page label is what
+    // the page prints ("1203" in a journal volume) and only stands in when
+    // there is no position.
+    let page = position_page
+        .or_else(|| {
+            item["annotationPageLabel"]
+                .as_str()
+                .and_then(|value| value.trim().parse::<u64>().ok())
+        })
         .unwrap_or(1);
     let id =
         zotero_item_key(item).unwrap_or_else(|| format!("annotation-{}", runtime::now_iso8601()));
@@ -7828,6 +7988,32 @@ fn standard_creator_values(item: &Value) -> Vec<Value> {
     creators
 }
 
+/// First plausible four-digit year in a free-form date ("May 2020",
+/// "2020/05/01", "15 Mar. 1999"). Zotero keeps dates as typed.
+fn year_in_date_text(value: &str) -> Option<u32> {
+    let bytes = value.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        if !bytes[start].is_ascii_digit() {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end - start == 4 {
+            if let Ok(year) = value[start..end].parse::<u32>() {
+                if (1000..=2999).contains(&year) {
+                    return Some(year);
+                }
+            }
+        }
+        start = end;
+    }
+    None
+}
+
 fn canonical_record_from_standard_json(item: &Value) -> Option<(runtime::CanonicalRecord, Value)> {
     let title = item["title"]
         .as_str()
@@ -7892,8 +8078,7 @@ fn canonical_record_from_standard_json(item: &Value) -> Option<(runtime::Canonic
     );
     let year = item["date"]
         .as_str()
-        .and_then(|value| value.get(0..4))
-        .and_then(|value| value.parse().ok())
+        .and_then(year_in_date_text)
         .or_else(|| {
             item["issued"]["date-parts"]
                 .get(0)
@@ -7905,6 +8090,9 @@ fn canonical_record_from_standard_json(item: &Value) -> Option<(runtime::Canonic
         .as_str()
         .or_else(|| item["container-title"].as_str())
         .or_else(|| item["bookTitle"].as_str())
+        .or_else(|| item["proceedingsTitle"].as_str())
+        .or_else(|| item["conferenceName"].as_str())
+        .or_else(|| item["repository"].as_str())
         .unwrap_or("")
         .trim()
         .to_string();
@@ -8562,6 +8750,7 @@ fn project_library_note(note: &runtime::LibraryNote) -> Value {
         "evidenceId": note.evidence_id,
         "source": note.source,
         "sourcePayload": note.source_payload,
+        "format": note.format,
     })
 }
 
@@ -11684,19 +11873,6 @@ fn is_doi_like(value: &str) -> bool {
         && suffix.len() >= 3
 }
 
-#[allow(dead_code)]
-fn should_quote_scopus_query(query: &str) -> bool {
-    let words = query.split_whitespace().count();
-    let booleanish = query
-        .split_whitespace()
-        .any(|word| matches!(word.to_ascii_uppercase().as_str(), "AND" | "OR" | "NOT"));
-    !booleanish
-        && (words >= 6
-            || query
-                .chars()
-                .any(|ch| matches!(ch, ':' | '"' | '\'' | '–' | '—' | '：')))
-}
-
 fn scopus_phrase(query: &str) -> String {
     collapse_whitespace(&query.replace(['"', '“', '”'], " ").replace(['–', '—'], "-"))
 }
@@ -11782,6 +11958,21 @@ fn school_route_signed_in() -> bool {
         .is_some_and(|issuer| research_account::same_origin(&issuer, SCOPUS_SCHOOL_URL))
 }
 
+/// New API groups whose tier includes `scopus-search` (`tiers.json` in the
+/// Site repository: Go, Plus, Pro and the operators' 千研 group).
+const SCOPUS_SCHOOL_GROUPS: &[&str] = &["go", "plus", "pro", "千研"];
+
+/// The group named by New API's "No available channel for model … under
+/// group <group> (…)" refusal.
+fn no_channel_group(message: &str) -> Option<String> {
+    let (_, rest) = message.split_once("under group ")?;
+    let group = rest
+        .split(|character: char| character.is_whitespace() || character == '(')
+        .next()?
+        .trim();
+    (!group.is_empty()).then(|| group.to_string())
+}
+
 /// Explains a school-route refusal. New API answers OpenAI-shaped errors for
 /// the account (tier, credits, token) and relays the research channel's own;
 /// every non-2xx answer is refunded, so none of them cost a credit.
@@ -11811,9 +12002,17 @@ fn scopus_school_refusal(response: &ProviderResponse, body: Option<&Value>) -> O
         403 => format!(
             "this SomniQ API key may not use {SCOPUS_SCHOOL_MODEL}; Scopus needs a Go, Plus, Pro or 千研 membership"
         ),
-        503 if no_channel => format!(
-            "this SomniQ API key's group has no {SCOPUS_SCHOOL_MODEL} channel; Scopus needs a Go, Plus, Pro or 千研 membership"
-        ),
+        503 if no_channel => match no_channel_group(&message) {
+            // A paying group without the channel is a gap in the server's
+            // configuration, not the member's plan. Kept free of "api key" and
+            // auth status codes so the run files it as a provider failure.
+            Some(group) if SCOPUS_SCHOOL_GROUPS.contains(&group.as_str()) => format!(
+                "the SomniQ server has not enabled the {SCOPUS_SCHOOL_MODEL} channel for the `{group}` membership group yet; this is a server configuration problem, not the account's membership, so upgrading will not help. Use other sources and report it to SomniQ support"
+            ),
+            _ => format!(
+                "this SomniQ API key's group has no {SCOPUS_SCHOOL_MODEL} channel; Scopus needs a Go, Plus, Pro or 千研 membership"
+            ),
+        },
         429 => "the school's Scopus quota is busy; retry later".to_string(),
         _ => return None,
     };
@@ -12661,6 +12860,596 @@ pub fn validate_pdf_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Downloaded-PDF identity
+//
+// `validate_pdf_file` proves the bytes are a PDF, not that they are the paper
+// the caller asked for. A landing page can link the wrong file and a mirror can
+// serve another work; before this check both were filed under the requested
+// paper and reported as success (computer-use R0 baseline, C7-MISMATCH).
+//
+// The ladder, first rule that applies wins:
+//
+// 1. An expected DOI appears in the PDF metadata or front text -> verified.
+// 2. An expected (or landing-page) title matches the front text or the
+//    metadata title -> verified.
+// 3. The PDF declares DOIs and none of them is expected -> mismatch.
+// 4. The front text is readable in a trusted title's script yet shares under
+//    half of that title's significant words -> mismatch.
+// 5. Nothing was expected -> unchecked. Otherwise -> unverified: kept, and the
+//    verdict says so, because a scanned or CID-font PDF is not evidence of a
+//    wrong paper.
+//
+// Landing-page titles only ever confirm (rule 2): a heuristic page title must
+// not be able to reject a correct PDF. The browser worker runs the same ladder
+// before it saves anything (`judgeIdentity` in
+// `desktop/src-tauri/resources/literature_playwright_download.cjs`); keep the
+// two in step.
+// ---------------------------------------------------------------------------
+
+/// Characters of first-page text the identity check reads.
+pub const PDF_IDENTITY_FRONT_TEXT_CHARS: usize = 8_000;
+
+/// What a downloaded PDF is expected to be.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedPaperIdentity {
+    /// Normalised DOIs from the caller, the library record or the landing page.
+    #[serde(default)]
+    pub dois: Vec<String>,
+    /// Bibliographic titles from the caller or the library record. Trusted:
+    /// readable text that does not mention one of these is a mismatch.
+    #[serde(default)]
+    pub titles: Vec<String>,
+    /// Titles scraped from the landing page. They can confirm, never reject.
+    #[serde(default)]
+    pub page_titles: Vec<String>,
+}
+
+impl ExpectedPaperIdentity {
+    pub fn add_doi(&mut self, raw: &str) {
+        if let Some(doi) = normalize_doi(raw) {
+            if !self.dois.contains(&doi) {
+                self.dois.push(doi);
+            }
+        }
+    }
+
+    pub fn add_title(&mut self, raw: &str) {
+        push_identity_title(&mut self.titles, raw);
+    }
+
+    pub fn add_page_title(&mut self, raw: &str) {
+        push_identity_title(&mut self.page_titles, raw);
+    }
+
+    pub fn merge(&mut self, other: &ExpectedPaperIdentity) {
+        for doi in &other.dois {
+            self.add_doi(doi);
+        }
+        for title in &other.titles {
+            self.add_title(title);
+        }
+        for title in &other.page_titles {
+            self.add_page_title(title);
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.dois.is_empty() && self.titles.is_empty() && self.page_titles.is_empty()
+    }
+}
+
+fn push_identity_title(titles: &mut Vec<String>, raw: &str) {
+    let title = collapse_whitespace(raw);
+    if title.is_empty()
+        || titles
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&title))
+    {
+        return;
+    }
+    titles.push(title);
+}
+
+/// What the PDF itself says it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PdfIdentityEvidence {
+    /// DOIs from the document information dictionary and XMP metadata.
+    pub metadata_dois: Vec<String>,
+    /// `/Title` and `dc:title` values.
+    pub metadata_titles: Vec<String>,
+    /// Text of the first page or two, in reading order as far as it is known.
+    pub front_text: String,
+}
+
+/// Ordered by strength, so the stronger of two verdicts is the larger one.
+/// `Mismatch` is never combined: it rejects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PdfIdentityStatus {
+    Mismatch,
+    Unchecked,
+    Unverified,
+    Verified,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfIdentityVerdict {
+    pub status: PdfIdentityStatus,
+    /// `doi` or `title` when verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_by: Option<String>,
+    /// DOIs the PDF declares (metadata and front text).
+    #[serde(default)]
+    pub found_dois: Vec<String>,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// Lower-cased bare DOI (`10.<registrant>/<suffix>`) from a DOI, `doi:` form
+/// or doi.org URL; `None` when `raw` is not one.
+#[must_use]
+pub fn normalize_doi(raw: &str) -> Option<String> {
+    let mut value = raw.trim().to_lowercase();
+    for prefix in [
+        "https://doi.org/",
+        "http://doi.org/",
+        "https://dx.doi.org/",
+        "http://dx.doi.org/",
+        "doi.org/",
+        "dx.doi.org/",
+        "doi:",
+        "doi ",
+    ] {
+        if let Some(rest) = value.strip_prefix(prefix) {
+            value = rest.trim_start().to_string();
+            break;
+        }
+    }
+    let value = value.replace("%2f", "/");
+    extract_dois(&value)
+        .into_iter()
+        .next()
+        .filter(|doi| value.starts_with(doi.as_str()))
+}
+
+/// Every DOI in `text`, lower-cased, trailing punctuation trimmed, in order of
+/// first appearance.
+#[must_use]
+pub fn extract_dois(text: &str) -> Vec<String> {
+    let lower = text.to_lowercase();
+    let bytes = lower.as_bytes();
+    let mut found: Vec<String> = Vec::new();
+    let mut from = 0;
+    while let Some(offset) = lower[from..].find("10.") {
+        let start = from + offset;
+        from = start + 3;
+        if start > 0 && bytes[start - 1].is_ascii_digit() {
+            continue;
+        }
+        let mut end = start + 3;
+        while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+            end += 1;
+        }
+        let registrant = lower[start + 3..end].split('.').next().map_or(0, str::len);
+        if !(4..=9).contains(&registrant) || end >= bytes.len() || bytes[end] != b'/' {
+            continue;
+        }
+        let suffix_start = end + 1;
+        end = suffix_start;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_alphanumeric() || b"-._;()/:+".contains(&bytes[end]))
+        {
+            end += 1;
+        }
+        let doi = trim_doi_tail(&lower[start..end]);
+        if doi.len() > suffix_start - start && !found.iter().any(|known| known == doi) {
+            found.push(doi.to_string());
+        }
+        from = end.max(from);
+    }
+    found
+}
+
+fn trim_doi_tail(doi: &str) -> &str {
+    let mut doi = doi;
+    loop {
+        let trimmed = doi.trim_end_matches(['.', ',', ';', ':', '/']);
+        let trimmed = if trimmed.ends_with(')')
+            && trimmed.matches('(').count() < trimmed.matches(')').count()
+        {
+            &trimmed[..trimmed.len() - 1]
+        } else {
+            trimmed
+        };
+        if trimmed.len() == doi.len() {
+            return doi;
+        }
+        doi = trimmed;
+    }
+}
+
+/// `doi` occurs in `squeezed` (lower-cased, whitespace removed) and is not just
+/// the prefix of a longer number. Removing whitespace lets a DOI broken across
+/// lines still count; text glued after it ("…0001Page 1") still counts too.
+fn doi_appears_in(doi: &str, squeezed: &str) -> bool {
+    let mut from = 0;
+    while let Some(offset) = squeezed[from..].find(doi) {
+        let end = from + offset + doi.len();
+        if !squeezed[end..].starts_with(|c: char| c.is_ascii_digit()) {
+            return true;
+        }
+        // DOIs start with the ASCII "1", so the next byte is a char boundary.
+        from += offset + 1;
+    }
+    false
+}
+
+const IDENTITY_STOPWORDS: &[&str] = &[
+    "the", "and", "for", "with", "from", "into", "via", "using", "based", "toward", "towards",
+    "its", "are", "our", "their", "this", "that", "than", "not", "but", "all", "can", "how",
+    "what", "why", "when", "does", "between", "under", "over", "through", "about", "among",
+    "within", "without",
+];
+
+const IDENTITY_FUNCTION_WORDS: &[&str] = &[
+    "the", "and", "of", "in", "to", "for", "with", "is", "are", "we", "this", "that", "on", "by",
+    "an", "as",
+];
+
+const IDENTITY_LATIN_FOLDS: &[(&str, char)] = &[
+    ("àáâãäåāăą", 'a'),
+    ("çćĉċč", 'c'),
+    ("ďđ", 'd'),
+    ("èéêëēĕėęě", 'e'),
+    ("ĝğġģ", 'g'),
+    ("ĥħ", 'h'),
+    ("ìíîïĩīĭįı", 'i'),
+    ("ĵ", 'j'),
+    ("ķ", 'k'),
+    ("ĺļľŀł", 'l'),
+    ("ñńņň", 'n'),
+    ("òóôõöøōŏő", 'o'),
+    ("ŕŗř", 'r'),
+    ("śŝşš", 's'),
+    ("ţťŧ", 't'),
+    ("ùúûüũūŭůűų", 'u'),
+    ("ŵ", 'w'),
+    ("ýÿŷ", 'y'),
+    ("źżž", 'z'),
+];
+
+/// Lower-case, fold Latin accents and ligatures, and drop the stand-alone
+/// accents PDF text extraction leaves behind ("Schro¨dinger").
+fn fold_for_identity(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        match c {
+            '\u{0300}'..='\u{036F}'
+            | '\u{00A8}'
+            | '\u{00AF}'
+            | '\u{00B4}'
+            | '\u{00B8}'
+            | '\u{02C6}'
+            | '\u{02C7}'
+            | '\u{02D8}'..='\u{02DD}' => {}
+            '\u{FB00}' => out.push_str("ff"),
+            '\u{FB01}' => out.push_str("fi"),
+            '\u{FB02}' => out.push_str("fl"),
+            '\u{FB03}' => out.push_str("ffi"),
+            '\u{FB04}' => out.push_str("ffl"),
+            '\u{FB05}' | '\u{FB06}' => out.push_str("st"),
+            c if c.is_ascii() => out.push(c),
+            c => out.push(
+                IDENTITY_LATIN_FOLDS
+                    .iter()
+                    .find(|(accented, _)| accented.contains(c))
+                    .map_or(c, |(_, base)| *base),
+            ),
+        }
+    }
+    out
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+    )
+}
+
+/// Latin/digit words and CJK character bigrams (CJK has no spaces to split on).
+fn identity_tokens(folded: &str) -> Vec<String> {
+    fn flush_cjk(run: &mut Vec<char>, tokens: &mut Vec<String>) {
+        if run.len() == 1 {
+            tokens.push(run[0].to_string());
+        }
+        for pair in run.windows(2) {
+            tokens.push(pair.iter().collect());
+        }
+        run.clear();
+    }
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    let mut cjk = Vec::new();
+    for c in folded.chars() {
+        if is_cjk_char(c) {
+            if !word.is_empty() {
+                tokens.push(std::mem::take(&mut word));
+            }
+            cjk.push(c);
+        } else if c.is_alphanumeric() {
+            flush_cjk(&mut cjk, &mut tokens);
+            word.push(c);
+        } else {
+            if !word.is_empty() {
+                tokens.push(std::mem::take(&mut word));
+            }
+            flush_cjk(&mut cjk, &mut tokens);
+        }
+    }
+    if !word.is_empty() {
+        tokens.push(word);
+    }
+    flush_cjk(&mut cjk, &mut tokens);
+    tokens
+}
+
+fn is_significant_identity_token(token: &str) -> bool {
+    token.chars().any(is_cjk_char)
+        || (token.chars().count() >= 3 && !IDENTITY_STOPWORDS.contains(&token))
+}
+
+struct IdentityHaystack {
+    tokens: BTreeSet<String>,
+    squashed: String,
+}
+
+impl IdentityHaystack {
+    fn new(text: &str) -> Self {
+        let folded = fold_for_identity(text);
+        Self {
+            tokens: identity_tokens(&folded).into_iter().collect(),
+            squashed: folded.chars().filter(|c| c.is_alphanumeric()).collect(),
+        }
+    }
+}
+
+struct TitleOverlap {
+    /// The whole title, punctuation and spacing ignored, is in the text.
+    contained: bool,
+    significant: usize,
+    fraction: f64,
+    cjk: bool,
+}
+
+fn title_overlap(title: &str, haystack: &IdentityHaystack) -> TitleOverlap {
+    let folded = fold_for_identity(title);
+    let squashed: String = folded.chars().filter(|c| c.is_alphanumeric()).collect();
+    let cjk_chars = squashed.chars().filter(|c| is_cjk_char(*c)).count();
+    let cjk = cjk_chars * 2 > squashed.chars().count();
+    let long_enough = squashed.chars().count() >= if cjk_chars > 0 { 6 } else { 12 };
+    let mut significant: Vec<String> = identity_tokens(&folded)
+        .into_iter()
+        .filter(|token| is_significant_identity_token(token))
+        .collect();
+    significant.sort();
+    significant.dedup();
+    let present = significant
+        .iter()
+        .filter(|token| haystack.tokens.contains(*token))
+        .count();
+    TitleOverlap {
+        contained: long_enough && haystack.squashed.contains(&squashed),
+        significant: significant.len(),
+        fraction: if significant.is_empty() {
+            0.0
+        } else {
+            // A title has a handful of words; neither count nears 2^52.
+            f64::from(u32::try_from(present).unwrap_or(u32::MAX))
+                / f64::from(u32::try_from(significant.len()).unwrap_or(u32::MAX))
+        },
+        cjk,
+    }
+}
+
+fn title_confirms(overlap: &TitleOverlap) -> bool {
+    overlap.contained || (overlap.significant >= 3 && overlap.fraction >= 0.8)
+}
+
+/// (Latin text readable, CJK text readable). Garbage from CID fonts without a
+/// Unicode map has neither English function words nor CJK characters.
+fn identity_text_readable(front_text: &str) -> (bool, bool) {
+    let folded = fold_for_identity(front_text);
+    let tokens = identity_tokens(&folded);
+    let function_words = tokens
+        .iter()
+        .filter(|token| IDENTITY_FUNCTION_WORDS.contains(&token.as_str()))
+        .count();
+    let words = tokens
+        .iter()
+        .filter(|token| token.chars().count() >= 3 && token.chars().all(char::is_alphabetic))
+        .count();
+    let cjk = folded.chars().filter(|c| is_cjk_char(*c)).count();
+    (function_words >= 8 && words >= 40, cjk >= 80)
+}
+
+/// Run the identity ladder (see the section comment above).
+#[must_use]
+#[allow(clippy::too_many_lines)] // one rule per block, in ladder order
+pub fn judge_pdf_identity(
+    expected: &ExpectedPaperIdentity,
+    evidence: &PdfIdentityEvidence,
+) -> PdfIdentityVerdict {
+    let front: String = evidence
+        .front_text
+        .chars()
+        .take(PDF_IDENTITY_FRONT_TEXT_CHARS)
+        .collect();
+    let mut found_dois: Vec<String> = Vec::new();
+    for doi in evidence
+        .metadata_dois
+        .iter()
+        .flat_map(|value| extract_dois(value))
+        .chain(extract_dois(&front))
+    {
+        if !found_dois.contains(&doi) {
+            found_dois.push(doi);
+        }
+    }
+    let verdict =
+        |status, matched_by: Option<&str>, reason: String, found: &[String]| PdfIdentityVerdict {
+            status,
+            matched_by: matched_by.map(str::to_string),
+            found_dois: found.to_vec(),
+            reason,
+        };
+    if expected.is_empty() {
+        return verdict(
+            PdfIdentityStatus::Unchecked,
+            None,
+            "no expected DOI or title was given".to_string(),
+            &found_dois,
+        );
+    }
+
+    let squeezed: String = format!(
+        "{front}\n{}\n{}",
+        evidence.metadata_dois.join("\n"),
+        evidence.metadata_titles.join("\n")
+    )
+    .to_lowercase()
+    .chars()
+    .filter(|c| !c.is_whitespace())
+    .collect();
+    if let Some(doi) = expected
+        .dois
+        .iter()
+        .find(|doi| doi_appears_in(doi, &squeezed))
+    {
+        return verdict(
+            PdfIdentityStatus::Verified,
+            Some("doi"),
+            format!("the PDF carries DOI {doi}"),
+            &found_dois,
+        );
+    }
+
+    let haystack =
+        IdentityHaystack::new(&format!("{front}\n{}", evidence.metadata_titles.join("\n")));
+    if let Some(title) = expected
+        .titles
+        .iter()
+        .chain(&expected.page_titles)
+        .find(|title| title_confirms(&title_overlap(title, &haystack)))
+    {
+        return verdict(
+            PdfIdentityStatus::Verified,
+            Some("title"),
+            format!("the PDF's first page carries the title \u{201c}{title}\u{201d}"),
+            &found_dois,
+        );
+    }
+
+    if !expected.dois.is_empty() && !found_dois.is_empty() {
+        let shown = found_dois.iter().take(3).cloned().collect::<Vec<_>>();
+        return verdict(
+            PdfIdentityStatus::Mismatch,
+            None,
+            format!(
+                "the PDF declares DOI {} but {} was expected, and its first page does not carry the expected title",
+                shown.join(", "),
+                expected.dois.join(" or ")
+            ),
+            &found_dois,
+        );
+    }
+
+    let (latin_readable, cjk_readable) = identity_text_readable(&front);
+    for title in &expected.titles {
+        let overlap = title_overlap(title, &haystack);
+        let readable = if overlap.cjk {
+            cjk_readable
+        } else {
+            latin_readable
+        };
+        if readable && overlap.significant >= 3 && overlap.fraction < 0.5 {
+            return verdict(
+                PdfIdentityStatus::Mismatch,
+                None,
+                format!(
+                    "the PDF's first page does not carry the expected title \u{201c}{title}\u{201d} (only {:.0}% of its words appear) and has no expected DOI",
+                    overlap.fraction * 100.0
+                ),
+                &found_dois,
+            );
+        }
+    }
+
+    verdict(
+        PdfIdentityStatus::Unverified,
+        None,
+        if latin_readable || cjk_readable {
+            "the PDF text neither confirms nor contradicts the expected DOI or title".to_string()
+        } else {
+            "the PDF has no readable text or metadata naming the paper".to_string()
+        },
+        &found_dois,
+    )
+}
+
+/// The identity gate before a downloaded PDF enters the library: `Err` on a
+/// mismatch, with a message the caller can show as is.
+pub fn validate_pdf_identity(
+    expected: &ExpectedPaperIdentity,
+    evidence: &PdfIdentityEvidence,
+) -> Result<PdfIdentityVerdict, String> {
+    let verdict = judge_pdf_identity(expected, evidence);
+    if verdict.status == PdfIdentityStatus::Mismatch {
+        return Err(pdf_identity_mismatch_message(&verdict.reason));
+    }
+    Ok(verdict)
+}
+
+#[must_use]
+pub fn pdf_identity_mismatch_message(reason: &str) -> String {
+    format!(
+        "identity_mismatch: the downloaded PDF is not the requested paper: {reason}. It was discarded and not added to the library. Resolve the paper's landing page again, or ask the user for the right file; do not retry the same link."
+    )
+}
+
+/// DOI and title of a library paper, for checking a PDF downloaded for it.
+pub fn library_paper_identity_at(
+    base: &Path,
+    paper_id: &str,
+) -> Result<ExpectedPaperIdentity, String> {
+    let library = library_load_at(base)?;
+    let mut identity = ExpectedPaperIdentity::default();
+    if let Some(doi) = paper_id.strip_prefix("doi:") {
+        identity.add_doi(doi);
+    }
+    if let Some(paper) = library["papers"].as_array().and_then(|papers| {
+        papers
+            .iter()
+            .find(|paper| paper["id"].as_str() == Some(paper_id))
+    }) {
+        if let Some(doi) = paper["doi"].as_str() {
+            identity.add_doi(doi);
+        }
+        if let Some(title) = paper["title"].as_str() {
+            identity.add_title(title);
+        }
+    }
+    Ok(identity)
+}
+
 pub fn mark_pdf_downloaded_at(
     base: &Path,
     paper_id: &str,
@@ -12739,6 +13528,8 @@ fn browser_download_task_value(
             "Open the article page before downloading: MDPI rejects many direct HTTP PDF requests.",
         ),
     };
+    // `title` and `doi` are what the browser download verifies the PDF
+    // against, so they must be bibliographic facts or empty, never a guess.
     json!({
         "title": title,
         "doi": doi.unwrap_or_default(),
@@ -12813,14 +13604,14 @@ fn publisher_browser_route_for_url(url: &str) -> Option<PublisherBrowserRoute> {
     })
 }
 
+/// A bare URL carries no bibliographic identity. The file name is the
+/// caller's label, not the paper's title, and the browser download verifies
+/// the PDF against `title`, so the task leaves it empty instead of letting a
+/// stem like `s23073762` reject the right paper.
 #[must_use]
-pub fn browser_download_task_for_url(url: &str, file_name: &str) -> Option<Value> {
+pub fn browser_download_task_for_url(url: &str, _file_name: &str) -> Option<Value> {
     let route = publisher_browser_route_for_url(url)?;
-    Some(browser_download_task_value(
-        &route,
-        file_name.trim_end_matches(".pdf"),
-        None,
-    ))
+    Some(browser_download_task_value(&route, "", None))
 }
 
 fn download_pdf_response(

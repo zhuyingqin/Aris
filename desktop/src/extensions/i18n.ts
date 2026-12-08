@@ -14,10 +14,7 @@ export const EXTENSIONS_COPY: Record<Language, {
   desktopOnlySuffix: string;
   loadingMcp: string;
   loadingSkillContent: string;
-  connectedHeading: string;
   configuredHeading: string;
-  configuredSubtitle: string;
-  configuredStep: string;
   testAll: string;
   verified: string;
   failed: string;
@@ -26,16 +23,12 @@ export const EXTENSIONS_COPY: Record<Language, {
   notTested: string;
   available: string;
   unavailable: string;
-  bundledInstallPath: string;
   noConnectedPlugins: string;
   addCustomMcp: string;
   recommended: string;
-  recommendedStep: string;
-  recommendedSubtitle: string;
   added: string;
   add: string;
   skillsHeading: string;
-  skillsSubtitle: string;
   noSkillsFound: string;
   managedSkillsHeading: string;
   managedSkillsSubtitle: string;
@@ -70,7 +63,6 @@ export const EXTENSIONS_COPY: Record<Language, {
   closeAria: string;
   mcpDetailsAria: string;
   globalStdio: string;
-  globalConfigPath: string;
   newMcpFallbackName: string;
   editable: string;
   readonly: string;
@@ -96,13 +88,6 @@ export const EXTENSIONS_COPY: Record<Language, {
   sourceLabelHeading: string;
   connectionTypeLabel: string;
   viewOnlyNote: string;
-  managedOracleNote: string;
-  managedReady: string;
-  managedUnavailable: string;
-  installOracle: string;
-  updateOracle: string;
-  installingOracle: string;
-  oracleSettings: string;
   sourceLabels: {
     project: string;
     user: string;
@@ -128,10 +113,7 @@ export const EXTENSIONS_COPY: Record<Language, {
     desktopOnlySuffix: "。",
     loadingMcp: "正在读取 MCP...",
     loadingSkillContent: "正在读取 SKILL.md…",
-    connectedHeading: "MCP 服务",
     configuredHeading: "已配置的 MCP",
-    configuredSubtitle: "查看状态，点击条目管理配置。",
-    configuredStep: "01 · 正在使用",
     testAll: "验证全部",
     verified: "已验证",
     failed: "验证失败",
@@ -140,16 +122,12 @@ export const EXTENSIONS_COPY: Record<Language, {
     notTested: "未验证",
     available: "本机可用",
     unavailable: "本机不可用",
-    bundledInstallPath: "内置路径",
     noConnectedPlugins: "还没有连接任何 MCP 插件",
     addCustomMcp: "添加自定义 MCP",
     recommended: "可添加的 MCP",
-    recommendedStep: "02 · 扩展能力",
-    recommendedSubtitle: "选择需要的能力，一键接入本机可用服务。",
     added: "已添加",
     add: "添加",
     skillsHeading: "技能",
-    skillsSubtitle: "点击一个技能查看说明、路径和完整 SKILL.md。",
     noSkillsFound: "未发现可用技能",
     managedSkillsHeading: "受管技能",
     managedSkillsSubtitle: "固定版本，手动更新。",
@@ -209,7 +187,6 @@ export const EXTENSIONS_COPY: Record<Language, {
     closeAria: "关闭",
     mcpDetailsAria: "MCP 详情",
     globalStdio: "全局配置 · STDIO",
-    globalConfigPath: "全局配置",
     newMcpFallbackName: "新 MCP",
     editable: "可编辑",
     readonly: "只读",
@@ -236,13 +213,6 @@ export const EXTENSIONS_COPY: Record<Language, {
     sourceLabelHeading: "来源",
     connectionTypeLabel: "连接类型",
     viewOnlyNote: "外部配置，请在来源文件中修改。",
-    managedOracleNote: "Oracle 提供网页咨询、图片生成和独立审稿。",
-    managedReady: "运行时可用",
-    managedUnavailable: "运行时不可用",
-    installOracle: "安装 Oracle",
-    updateOracle: "更新 Oracle",
-    installingOracle: "处理中...",
-    oracleSettings: "账号与用途设置",
     sourceLabels: {
       project: "当前项目",
       user: "用户配置",
@@ -268,10 +238,7 @@ export const EXTENSIONS_COPY: Record<Language, {
     desktopOnlySuffix: ".",
     loadingMcp: "Loading MCP…",
     loadingSkillContent: "Loading SKILL.md…",
-    connectedHeading: "MCP servers",
     configuredHeading: "Configured MCP servers",
-    configuredSubtitle: "Review status or select an item to manage it.",
-    configuredStep: "01 · In use",
     testAll: "Verify all",
     verified: "Verified",
     failed: "Failed",
@@ -280,16 +247,12 @@ export const EXTENSIONS_COPY: Record<Language, {
     notTested: "Not verified",
     available: "Available locally",
     unavailable: "Unavailable locally",
-    bundledInstallPath: "Bundled path",
     noConnectedPlugins: "No MCP plugins connected yet",
     addCustomMcp: "Add custom MCP",
     recommended: "MCP servers to add",
-    recommendedStep: "02 · Extend capabilities",
-    recommendedSubtitle: "Choose a capability and connect an available local service.",
     added: "Added",
     add: "Add",
     skillsHeading: "Skills",
-    skillsSubtitle: "Click a skill to view its description, path, and full SKILL.md.",
     noSkillsFound: "No skills found",
     managedSkillsHeading: "Managed skills",
     managedSkillsSubtitle: "Pinned versions; manual updates.",
@@ -349,7 +312,6 @@ export const EXTENSIONS_COPY: Record<Language, {
     closeAria: "Close",
     mcpDetailsAria: "MCP details",
     globalStdio: "Global configuration · STDIO",
-    globalConfigPath: "Global configuration",
     newMcpFallbackName: "New MCP",
     editable: "Editable",
     readonly: "Read-only",
@@ -376,13 +338,6 @@ export const EXTENSIONS_COPY: Record<Language, {
     sourceLabelHeading: "Source",
     connectionTypeLabel: "Connection type",
     viewOnlyNote: "Edit this external configuration in its source file.",
-    managedOracleNote: "Oracle provides web-based consultation, image generation and independent review.",
-    managedReady: "Runtime ready",
-    managedUnavailable: "Runtime unavailable",
-    installOracle: "Install Oracle",
-    updateOracle: "Update Oracle",
-    installingOracle: "Working…",
-    oracleSettings: "Accounts and capabilities",
     sourceLabels: {
       project: "Current project",
       user: "User config",
@@ -408,10 +363,7 @@ export const EXTENSIONS_COPY: Record<Language, {
     desktopOnlySuffix: ".",
     loadingMcp: "Cargando MCP…",
     loadingSkillContent: "Cargando SKILL.md…",
-    connectedHeading: "Servicios MCP",
     configuredHeading: "MCP configurados",
-    configuredSubtitle: "Revisa el estado o selecciona un elemento para gestionarlo.",
-    configuredStep: "01 · En uso",
     testAll: "Verificar todo",
     verified: "Verificado",
     failed: "Falló",
@@ -420,16 +372,12 @@ export const EXTENSIONS_COPY: Record<Language, {
     notTested: "Sin verificar",
     available: "Disponible localmente",
     unavailable: "No disponible localmente",
-    bundledInstallPath: "Ruta incluida",
     noConnectedPlugins: "Aún no hay plugins MCP conectados",
     addCustomMcp: "Añadir MCP personalizado",
     recommended: "Añadir integraciones MCP",
-    recommendedStep: "02 · Amplía capacidades",
-    recommendedSubtitle: "Elige una capacidad y conecta un servicio local disponible.",
     added: "Añadido",
     add: "Añadir",
     skillsHeading: "Skills",
-    skillsSubtitle: "Haz clic en una skill para ver su descripción, su ruta y el SKILL.md completo.",
     noSkillsFound: "No se encontraron skills",
     managedSkillsHeading: "Skills gestionadas",
     managedSkillsSubtitle: "Versiones fijadas; actualizaciones manuales.",
@@ -489,7 +437,6 @@ export const EXTENSIONS_COPY: Record<Language, {
     closeAria: "Cerrar",
     mcpDetailsAria: "Detalles del MCP",
     globalStdio: "Configuración global · STDIO",
-    globalConfigPath: "Configuración global",
     newMcpFallbackName: "Nuevo MCP",
     editable: "Editable",
     readonly: "Solo lectura",
@@ -516,13 +463,6 @@ export const EXTENSIONS_COPY: Record<Language, {
     sourceLabelHeading: "Origen",
     connectionTypeLabel: "Tipo de conexión",
     viewOnlyNote: "Edita esta configuración externa en su archivo de origen.",
-    managedOracleNote: "Oracle ofrece consultas a páginas web, generación de imágenes y revisión independiente.",
-    managedReady: "Entorno listo",
-    managedUnavailable: "Entorno no disponible",
-    installOracle: "Instalar Oracle",
-    updateOracle: "Actualizar Oracle",
-    installingOracle: "Procesando…",
-    oracleSettings: "Cuentas y capacidades",
     sourceLabels: {
       project: "Proyecto actual",
       user: "Configuración de usuario",

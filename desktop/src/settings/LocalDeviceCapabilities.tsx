@@ -25,6 +25,7 @@ const PREVIEW_CONFIG: ComputeNodeConfig = {
   acceptImageHelp: false,
   imageHelpDailyLimit: 10,
   preferImageHelp: false,
+  acceptBatchJobs: true,
 };
 
 export default function LocalDeviceCapabilities({
@@ -67,6 +68,7 @@ export default function LocalDeviceCapabilities({
           next.acceptImageHelp,
           next.imageHelpDailyLimit,
           next.preferImageHelp,
+          next.acceptBatchJobs,
         );
         const latest = latestConfigRef.current;
         if (
@@ -76,6 +78,7 @@ export default function LocalDeviceCapabilities({
           && latest.acceptImageHelp === next.acceptImageHelp
           && latest.imageHelpDailyLimit === next.imageHelpDailyLimit
           && latest.preferImageHelp === next.preferImageHelp
+          && latest.acceptBatchJobs === next.acceptBatchJobs
         ) {
           latestConfigRef.current = saved;
           setConfig(saved);
@@ -132,6 +135,16 @@ export default function LocalDeviceCapabilities({
           <button type="button" className="settings-switch" role="switch"
             aria-label={copy.acceptRemoteJobsTitle} aria-checked={config.acceptRemoteJobs}
             onClick={() => persistConfig({ ...config, acceptRemoteJobs: !config.acceptRemoteJobs })}>
+            <span />
+          </button>
+        </SettingRow>
+
+        <SettingRow title={copy.acceptBatchJobsTitle} description={copy.acceptBatchJobsDesc}>
+          <button type="button" className="settings-switch" role="switch"
+            aria-label={copy.acceptBatchJobsTitle}
+            aria-checked={config.acceptRemoteJobs && config.acceptBatchJobs}
+            disabled={!config.acceptRemoteJobs}
+            onClick={() => persistConfig({ ...config, acceptBatchJobs: !config.acceptBatchJobs })}>
             <span />
           </button>
         </SettingRow>

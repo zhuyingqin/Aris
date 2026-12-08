@@ -58,6 +58,7 @@ fn classifier(tool_name: &str) -> Option<fn(&str) -> bool> {
         "REPL" => repl_output_reports_failure,
         "NotebookExecute" | "NotebookRun" | "NotebookSweep" => notebook_output_reports_failure,
         "WebSearch" => web_search_output_reports_failure,
+        "ComputeJobSubmit" => compute_job_output_reports_failure,
         "read_files" => batch_read_output_reports_failure,
         "export_docx"
         | "format_docx"
@@ -175,6 +176,18 @@ fn repl_output_reports_failure(output: &str) -> bool {
 /// (`NotebookExecute` / `NotebookRun`), a per-run status inside a sweep, or an
 /// `error` output block on a cell that ran with `stop_on_error` disabled — that
 /// last one leaves the run's own status `ok` while cells raised.
+/// A compute job is a run of the user's code: anything but `succeeded`
+/// (failed, timed out, cancelled, lost) means the work did not happen as asked.
+fn compute_job_output_reports_failure(output: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(output) else {
+        return false;
+    };
+    value
+        .pointer("/job/status")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|status| status != "succeeded")
+}
+
 fn notebook_output_reports_failure(output: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(output) else {
         return false;

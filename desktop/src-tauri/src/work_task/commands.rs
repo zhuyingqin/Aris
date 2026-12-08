@@ -24,7 +24,7 @@ fn binding(projects: &ProjectState) -> Result<(String, PathBuf), String> {
 /// A new task id. Time-ordered so the default board order is creation order,
 /// with a random suffix so two cards created in the same millisecond do not
 /// collide on a filesystem path.
-fn new_task_id(now: u64) -> String {
+pub(crate) fn new_task_id(now: u64) -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -107,6 +107,8 @@ pub async fn work_task_create(
     Ok(created)
 }
 
+/// Test shorthand: every production caller passes an origin.
+#[cfg(test)]
 pub(crate) fn create_core(
     project_id: &str,
     title: String,
@@ -554,6 +556,9 @@ pub async fn work_task_cancel(
         cancel_core(&project_id, &project_path, &task_id)
     })
     .await?;
+    if task.status == WorkTaskStatus::Canceled {
+        engine::notify_plugin_task_event(&app, &emit_project, &task);
+    }
     engine::emit_changed(&app, &emit_project);
     Ok(task)
 }
@@ -692,6 +697,9 @@ pub async fn work_task_accept(
             repair
         }
     };
+    if task.status == WorkTaskStatus::Done {
+        engine::notify_plugin_task_event(&app, &emit_project, &task);
+    }
     engine::emit_changed(&app, &emit_project);
     Ok(task)
 }

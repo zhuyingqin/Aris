@@ -107,6 +107,7 @@ fn final_assistant_text_keeps_all_nonempty_text_iterations() {
         iterations: 2,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
     };
 
     assert_eq!(

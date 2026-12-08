@@ -1,7 +1,7 @@
 //! Read/write `~/.config/SomniQ/config.json` for the Settings page.
 //!
 //! Operates on the raw JSON object (snake_case keys) so unmodelled fields
-//! (e.g. `meta_logging`) survive a round trip,
+//! survive a round trip,
 //! and so the schema can't drift. Account keys live in the OS credential store;
 //! Desktop does not accept third-party API keys.
 
