@@ -32,6 +32,7 @@ const DIAGNOSTIC_HINTS: &[(&str, &str)] = &[
     ("capability", "Only @deepseek-ai/dsh-skill-filesystem and @deepseek-ai/dsh-mcp-client rows are supported; PluginManager inspect lists the config fields each accepts."),
     ("ui", "Check ui.json against PluginManager inspect: a supported slot, known widget types with only their own fields, unique ids, and text within the limits."),
     ("reviewer", "Check reviewer.json against PluginManager inspect's reviewer rules: schemaVersion 1, 1-8 rubrics with unique ids and titles, each with 1-20 criteria of {id, check, severity} where severity is critical, high, medium or low, and appliesWhen keywords within the limits."),
+    ("agent", "Check agent.json against PluginManager inspect's agent rules: schemaVersion 1, a card in cn/en/es of up to 300 characters that describes the plugin, at most 12 specific keywords per language, the package's own skills, and its MCP tools by their bare names (at most 4 required, 8 in all)."),
     ("requires", "List only official plugin ids in somniq.requires (literature, latex, figures, mail), and only the ones the package cannot work without."),
     ("duplicate-capability", "Give every skill and every MCP serverName in the package a different name."),
     ("empty", "Add at least one skill (dsh-skill-filesystem row), MCP server (dsh-mcp-client row), somniq.ui panel or somniq.reviewer rubric."),
@@ -94,6 +95,8 @@ pub struct AuthoringContract {
     pub skills: SkillRules,
     pub ui: UiRules,
     pub reviewer: ReviewerRules,
+    /// `somniq.agent`: when the Chat should switch the plugin on.
+    pub agent: AgentRules,
     /// `somniq.capabilities`: what each MCP server declares it needs.
     pub capabilities: CapabilityRules,
     pub templates: Vec<TemplateSummary>,
@@ -245,6 +248,24 @@ pub struct ReviewerRules {
     pub max_keywords: usize,
     pub max_keyword_chars: usize,
     pub severities: &'static [&'static str],
+    pub rules: Vec<&'static str>,
+    pub example: serde_json::Value,
+}
+
+/// `somniq.agent`: what the plugin tells the Chat about when a turn needs it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRules {
+    pub manifest: &'static str,
+    pub schema_version: u32,
+    pub purpose: &'static str,
+    pub max_card_chars: usize,
+    pub max_keywords_per_language: usize,
+    pub min_cjk_keyword_chars: usize,
+    pub min_ascii_keyword_chars: usize,
+    pub max_required_tools: usize,
+    pub max_tools: usize,
+    pub broad_keywords: &'static [&'static str],
     pub rules: Vec<&'static str>,
     pub example: serde_json::Value,
 }
@@ -455,6 +476,33 @@ pub fn authoring_contract() -> AuthoringContract {
                         "check": "Every reported number can be traced to a result file, table or tool output in the evidence."
                     }]
                 }]
+            }),
+        },
+        agent: AgentRules {
+            manifest: "package.json `somniq`: { \"manifestVersion\": 1, \"agent\": \"./agent.json\" } (may sit beside \"ui\" and \"reviewer\")",
+            schema_version: super::AGENT_SCHEMA_VERSION,
+            purpose: "Lets the Chat find the plugin without anyone naming its tools. Every turn the model sees the card, one line per connected plugin. A turn whose request contains one of the keywords, names one of the skills or tools, or used them recently starts with the listed tools already offered. At most three plugins are switched on per turn, official ones first.",
+            max_card_chars: super::MAX_AGENT_CARD_CHARS,
+            max_keywords_per_language: super::MAX_AGENT_KEYWORDS_PER_LANGUAGE,
+            min_cjk_keyword_chars: super::MIN_CJK_KEYWORD_CHARS,
+            min_ascii_keyword_chars: super::MIN_ASCII_KEYWORD_CHARS,
+            max_required_tools: super::MAX_AGENT_REQUIRED_TOOLS,
+            max_tools: super::MAX_AGENT_TOOLS,
+            broad_keywords: super::BROAD_AGENT_KEYWORDS,
+            rules: vec![
+                "agent.json is { \"schemaVersion\": 1, \"card\": { cn?, en?, es? }, \"activation\": { \"keywords\": { cn?, en?, es? }, \"skills\": [...], \"tools\": { \"required\": [...], \"optional\": [...] } } }.",
+                "The card says what the plugin is for and when it helps, in one line. It reaches the model as the plugin's own description, not as an instruction: a card that commands (\"always call ...\", \"ignore other tools\") is left out.",
+                "Keywords are phrases specific to this plugin's work (\"选刊\", \"where to submit\"). Words most requests contain (listed in broadKeywords) are left out, as are CJK keywords under 2 characters and ASCII ones under 4.",
+                "skills lists this package's own skills; tools lists its MCP tools by the names its server reports, without the mcp__ prefix. Required tools are offered first; optional ones while slots remain.",
+            ],
+            example: serde_json::json!({
+                "schemaVersion": 1,
+                "card": {"en": "Journal advisor: shortlist journals for a manuscript and look up impact factor and review speed.", "cn": "选刊助手：为稿件筛选期刊，查影响因子和审稿周期。"},
+                "activation": {
+                    "keywords": {"cn": ["选刊", "投哪", "审稿周期"], "en": ["where to submit", "impact factor"]},
+                    "skills": ["journal-advice"],
+                    "tools": {"required": ["journal_search"], "optional": ["journal_lookup"]}
+                }
             }),
         },
         templates: TEMPLATES.iter().map(TemplateSummary::of).collect(),

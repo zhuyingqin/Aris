@@ -21,5 +21,5 @@ status messages and warnings.
 - Reviewer prompts (`/auto-review-loop` reviewer calls stay English; its
   `AUTO_REVIEW.md` follows the setting)
 - Anything parsed by a tool: JSON keys, frontmatter keys (`outcome:`, `node_id:`,
-  `title:`, `type:`), research-wiki schema values (`outcome: negative`),
+  `title:`, `type:`), schema values (`outcome: negative`),
   `MANIFEST.md` columns

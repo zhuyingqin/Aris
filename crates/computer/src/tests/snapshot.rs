@@ -71,6 +71,22 @@ fn refs_are_preorder_over_the_whole_tree_regardless_of_filter() {
 }
 
 #[test]
+fn hidden_protected_children_are_announced_even_in_the_interactive_view() {
+    let mut root = sample();
+    // The pane is not interactive, but it is where the gap is.
+    root.children[0].hidden_children = 2;
+    let interactive = render(&root, &RenderOptions::default());
+    assert!(
+        interactive.text.contains("[e2] Pane \"\" (另有 2 个子元素属于受保护的程序，未读取)"),
+        "{}",
+        interactive.text
+    );
+    // Numbering is unchanged: hidden children never had numbers.
+    assert!(interactive.text.contains("[e4] Button \"保存\""));
+    assert!(!render(&sample(), &RenderOptions::default()).text.contains("受保护"));
+}
+
+#[test]
 fn password_values_are_never_rendered() {
     let mut root = sample();
     // Even if a value somehow reached the node, rendering must not print it.

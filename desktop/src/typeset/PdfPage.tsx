@@ -67,8 +67,6 @@ export interface PdfPageProps {
    *  reaching into the page's rendering state. */
   onPointConverter?: (page: number, convert: PdfPointConverter | null) => void;
   highlight?: PdfPageHighlight | null;
-  /** Find-in-PDF hits on this page, addressed by pdf.js item index. */
-  searchHighlights?: { items: readonly number[]; activeItems: readonly number[] } | null;
   /** A page that fails to render is usually a fault of the *document*, not of
    *  this page: a cross-reference table that disagrees with the file only shows
    *  up on the pages whose objects it mis-addresses. The owner of the document
@@ -106,7 +104,6 @@ export const PdfPage = memo(function PdfPage({
   onPdfLinkClick,
   onPointConverter,
   highlight,
-  searchHighlights,
   onRenderError,
 }: PdfPageProps) {
   const language = useStore((state) => state.language);
@@ -608,28 +605,6 @@ export const PdfPage = memo(function PdfPage({
               </Fragment>
             );
           })}
-        </div>
-      )}
-      {searchHighlights && searchHighlights.items.length > 0 && pageSize && (
-        <div
-          className="typeset-pdf-search-layer"
-          style={{ width: `${pageSize.width}px`, height: `${pageSize.height}px` }}
-          aria-hidden="true"
-        >
-          {textRuns
-            .filter((run) => searchHighlights.items.includes(run.itemIndex))
-            .map((run) => (
-              <div
-                key={run.id}
-                className={`typeset-pdf-search-hit${searchHighlights.activeItems.includes(run.itemIndex) ? " active" : ""}`}
-                style={{
-                  left: `${run.left}px`,
-                  top: `${run.top}px`,
-                  width: `${run.width}px`,
-                  height: `${Math.max(run.height, run.fontSize * 1.1)}px`,
-                }}
-              />
-            ))}
         </div>
       )}
       {highlight && (

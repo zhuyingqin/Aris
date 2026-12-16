@@ -9,6 +9,7 @@
 
 mod ffi;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -42,10 +43,15 @@ impl std::error::Error for ProbeError {}
 
 /// A top-level window. `title` is empty for protected windows: their titles
 /// are never read.
+///
+/// `pid`, `image_path` and `exe_name` identify the program the window shows.
+/// For a UWP frame (`ApplicationFrameHost.exe`) that is the app hosted in it,
+/// and `frame_pid` is the frame's own process.
 #[derive(Debug, Clone, Serialize)]
 pub struct WindowInfo {
     pub hwnd: isize,
     pub pid: u32,
+    pub frame_pid: Option<u32>,
     pub image_path: Option<String>,
     pub exe_name: String,
     pub class_name: String,
@@ -204,8 +210,17 @@ pub fn window_info(hwnd: isize) -> Option<WindowInfo> {
 }
 
 fn describe(raw: ffi::RawWindow, foreground: isize) -> WindowInfo {
-    let image = raw.image_path.clone().unwrap_or_default();
-    let classification = policy::classify(&image);
+    let frame_image = raw.image_path.clone().unwrap_or_default();
+    let hosted = (policy::exe_file_name(&frame_image) == "applicationframehost.exe")
+        .then(|| hosted_app(raw.hwnd, raw.pid))
+        .flatten();
+    // Unresolved, a UWP frame stays itself, which the policy protects.
+    let (pid, image_path, frame_pid) = match hosted {
+        Some((pid, image_path)) => (pid, image_path, Some(raw.pid)),
+        None => (raw.pid, raw.image_path, None),
+    };
+    let image = image_path.clone().unwrap_or_default();
+    let classification = classify_process(pid, &image, true);
     let title = if classification.tier == Tier::Protected {
         String::new()
     } else {
@@ -213,9 +228,10 @@ fn describe(raw: ffi::RawWindow, foreground: isize) -> WindowInfo {
     };
     WindowInfo {
         hwnd: raw.hwnd,
-        pid: raw.pid,
+        pid,
+        frame_pid,
         exe_name: policy::exe_file_name(&image),
-        image_path: raw.image_path,
+        image_path,
         class_name: raw.class_name,
         title,
         rect: raw.rect,
@@ -226,7 +242,53 @@ fn describe(raw: ffi::RawWindow, foreground: isize) -> WindowInfo {
     }
 }
 
-/// Reads the control tree of a non-protected window.
+/// The app a UWP frame hosts: the process of its `CoreWindow` child, else of
+/// any child window that is not the frame's own. `None` while the app is
+/// not attached (minimized and suspended, or still starting).
+fn hosted_app(hwnd: isize, frame_pid: u32) -> Option<(u32, Option<String>)> {
+    let children = ffi::child_windows(hwnd);
+    let hosted = children
+        .iter()
+        .find(|child| child.pid != frame_pid && child.class_name == "Windows.UI.Core.CoreWindow")
+        .or_else(|| children.iter().find(|child| child.pid != frame_pid))?;
+    Some((hosted.pid, ffi::process_image(hosted.pid)))
+}
+
+/// The policy tier of a process, by image name, plus one check the name
+/// cannot give: a process above the helper's integrity level (run as
+/// administrator) is protected, and so is one whose level cannot be read.
+fn classify_process(pid: u32, image: &str, top_level: bool) -> Classification {
+    let by_name = if top_level {
+        policy::classify_window(image)
+    } else {
+        policy::classify(image)
+    };
+    if by_name.tier == Tier::Protected {
+        return by_name;
+    }
+    // Medium, if the helper cannot read its own token.
+    let own = ffi::own_integrity_level().unwrap_or(0x2000);
+    match ffi::integrity_level(pid) {
+        Some(level) if level <= own => by_name,
+        _ => policy::ELEVATED,
+    }
+}
+
+/// Whether elements (or child windows) provided by `pid` may be read inside
+/// a window that is itself allowed. Called once per foreign process per walk.
+fn element_process_allowed(pid: u32) -> bool {
+    let image = ffi::process_image(pid).unwrap_or_default();
+    classify_process(pid, &image, false).tier != Tier::Protected
+}
+
+/// The processes a window was classified by: whatever else shows up inside
+/// it is judged on its own.
+fn own_processes(info: &WindowInfo) -> Vec<u32> {
+    std::iter::once(info.pid).chain(info.frame_pid).collect()
+}
+
+/// Reads the control tree of a non-protected window. Elements provided by a
+/// protected program are left out (`Node::hidden_children`).
 pub fn snapshot(
     hwnd: isize,
     strategy: Strategy,
@@ -239,7 +301,8 @@ pub fn snapshot(
             info.classification.reason.to_string(),
         ));
     }
-    run_on_worker(limits.deadline, move || ffi::walk(hwnd, strategy, limits))
+    let allowed = own_processes(&info);
+    run_on_worker(limits.deadline, move || ffi::walk(hwnd, strategy, limits, &allowed))
 }
 
 /// Performs one background UIA action on element `e<reference>` of the R0
@@ -265,8 +328,9 @@ pub fn act_on_fixture(
         ));
     }
     let expected = expected_name.to_string();
+    let allowed = own_processes(&info);
     run_on_worker(limits.deadline, move || {
-        ffi::act(hwnd, reference, limits, &action, &|node: &Node| {
+        ffi::act(hwnd, reference, limits, &allowed, &action, &|node: &Node| {
             if node.name != expected {
                 return Err(ProbeError::new(
                     "STALE_SNAPSHOT",
@@ -304,11 +368,39 @@ pub fn capture(hwnd: isize, deadline: Duration) -> Result<crate::image::Bgra, Pr
             "窗口已最小化，没有可截取的内容；请让用户还原窗口".to_string(),
         ));
     }
+    // A picture cannot leave out one embedded window the way a tree walk
+    // leaves out its elements, so any protected one refuses the capture.
+    let own = own_processes(&info);
+    let mut foreign: Vec<u32> = ffi::child_windows(hwnd)
+        .into_iter()
+        .map(|child| child.pid)
+        .filter(|pid| !own.contains(pid))
+        .collect();
+    foreign.sort_unstable();
+    foreign.dedup();
+    if foreign.into_iter().any(|pid| !element_process_allowed(pid)) {
+        return Err(ProbeError::new(
+            "PROTECTED_TARGET",
+            "窗口里嵌着受保护程序的界面，不能截图；可以改用控件树读取".to_string(),
+        ));
+    }
     run_on_worker(deadline, move || ffi::capture_window(hwnd))
 }
 
 fn gone(hwnd: isize) -> ProbeError {
     ProbeError::new("WINDOW_GONE", format!("窗口 {hwnd:#x} 已不存在"))
+}
+
+/// Workers given up on after their deadline. Each is still blocked inside
+/// a hung provider and cannot be stopped from outside; only ending the
+/// process frees it.
+static ABANDONED_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many UIA workers this process has abandoned. The helper restarts
+/// itself once this is non-zero, so stuck threads never accumulate.
+#[must_use]
+pub fn abandoned_workers() -> usize {
+    ABANDONED_WORKERS.load(Ordering::SeqCst)
 }
 
 fn run_on_worker<T, F>(deadline: Duration, work: F) -> Result<T, ProbeError>
@@ -329,6 +421,7 @@ where
     receiver
         .recv_timeout(deadline + Duration::from_secs(2))
         .unwrap_or_else(|_| {
+            ABANDONED_WORKERS.fetch_add(1, Ordering::SeqCst);
             Err(ProbeError::new(
                 "HELPER_TIMEOUT",
                 format!(

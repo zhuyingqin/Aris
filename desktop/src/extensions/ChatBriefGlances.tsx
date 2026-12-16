@@ -73,9 +73,9 @@ export default function ChatBriefGlances({ panels, all, projectPath, language, o
       return <section key={key} className={`project-brief-glance${open ? "" : " is-folded"}`} aria-label={title}>
         <header className="project-brief-glance-head">
           <button type="button" className="project-brief-glance-toggle" aria-expanded={open} title={open ? copy.collapse : copy.expand} onClick={() => toggle(key)}>
+            <SvgIcon name="chevronRight" size={11} className="project-brief-glance-chevron" />
             <PluginPanelIcon panel={page ?? panel} size={13} />
             <span>{title}</span>
-            <SvgIcon name={open ? "chevronDown" : "chevronRight"} size={11} />
           </button>
           <PluginEditButton panel={panel} language={language} compact onPrompt={(text) => onPrompt(text, false)} />
           {page && <button type="button" className="project-brief-glance-open" title={copy.openTitle(uiText(page.title, language))} onClick={() => requestPluginPage(page.pluginName, page.id)}>

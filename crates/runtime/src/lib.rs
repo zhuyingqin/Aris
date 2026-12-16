@@ -37,6 +37,7 @@ mod mcp_client;
 mod mcp_health;
 mod mcp_stdio;
 mod oauth;
+mod patch;
 mod paths;
 pub mod pdf_render;
 mod pdf_text;
@@ -215,7 +216,8 @@ pub use permissions::{
 pub use process::{hidden_command, hidden_tokio_command, hide_window};
 pub use process_registry::{
     background_service_key, configure_managed_tokio_command, configure_owned_command,
-    managed_processes_snapshot, register_owned_process,
+    limit_owned_process, managed_processes_snapshot, owned_process_peak_memory,
+    register_owned_process,
     register_managed_process, register_owned_tokio_process, reusable_background_service,
     run_managed_command, run_managed_command_with_cancel,
     run_managed_command_with_cancel_and_progress, spawn_managed_background,
@@ -243,7 +245,8 @@ pub use project_intent::{
     ProjectIntentEvidenceRole, ProjectIntentObservation, ProjectIntentState, ProjectIntentStatus,
 };
 pub use prompt::{
-    instruction_files_fingerprint, load_system_prompt, prepend_bullets, ContextFile,
+    connected_agent_packs, instruction_files_fingerprint, load_system_prompt, prepend_bullets,
+    render_pack_skill_briefs, ContextFile,
     ProjectContext, PromptBuildError, SystemPromptBuilder, SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
 };
 pub use reports::{

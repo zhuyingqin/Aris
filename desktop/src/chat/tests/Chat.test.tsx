@@ -348,7 +348,7 @@ vi.mock("../ChatSidebar", () => ({
   ),
 }));
 
-import Chat, { clampSidePanelWidth } from "../Chat";
+import Chat, { chatStarters, clampSidePanelWidth } from "../Chat";
 import { CURRENT_KEY, SESSIONS_KEY, makeSession } from "../model";
 import { useStore } from "../../store";
 
@@ -493,6 +493,16 @@ describe("Chat export action", () => {
     expect(clampSidePanelWidth(500, 1_150)).toBe(500);
     expect(clampSidePanelWidth(200, 1_150)).toBe(320);
     expect(clampSidePanelWidth(900, 600)).toBe(320);
+  });
+
+  it("offers the patent starter only while the Intellectual property plugin is on", () => {
+    for (const language of ["cn", "en", "es"] as const) {
+      const on = chatStarters(language, false).map((starter) => starter.id);
+      const off = chatStarters(language, true).map((starter) => starter.id);
+      expect(on).toEqual(["literature", "patent", "review", "writing"]);
+      expect(off).toEqual(["literature", "research", "review", "writing"]);
+      expect(chatStarters(language, true).some((starter) => starter.prompt.includes("/patent"))).toBe(false);
+    }
   });
 
   it("opens a user plugin in the existing sidebar and unloads it after disable", async () => {
@@ -1012,7 +1022,8 @@ describe("Chat export action", () => {
 
     await waitFor(() => expect(apiMocks.configSet).toHaveBeenCalledWith({ reviewEnabled: false }));
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
-    expect(screen.getByText("Future chat turns will skip the automatic Reviewer")).toBeTruthy();
+    // The switch sits in the summary header; what the state means is its tooltip.
+    expect(toggle.getAttribute("title")).toContain("Future chat turns will skip the automatic Reviewer");
   });
 
   it("keeps the main task visible beside a hideable, extensible side panel", async () => {

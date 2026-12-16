@@ -69,6 +69,3 @@ papers; say which source a count came from. Suggest follow-ups as relevant:
 `/arxiv "<id>"` for a preprint, `/research-lit "topic"` for a combined review,
 `/novelty-check "idea"`.
 
-If `research-wiki/` exists, ingest relevant papers with
-`research_wiki.py ingest_paper` using `--title/--authors/--year/--venue/--external-id-doi`
-(see `/research-wiki`; helper per `../shared-references/wiki-helper-resolution.md`, Variant B).

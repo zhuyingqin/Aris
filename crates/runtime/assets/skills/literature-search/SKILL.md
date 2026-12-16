@@ -137,7 +137,3 @@ strategy, query or explanation.
   here unless the user asks.
 - PDFs: `LiteraturePdfDownload` (never overwrite an existing file); publisher
   PDFs that block direct download: `LiteratureBrowserDownloadTask`.
-- If `research-wiki/` exists, ingest the 8–12 most relevant records with
-  `research_wiki.py ingest_paper` (commands in `/research-wiki`; resolve the
-  helper per `../shared-references/wiki-helper-resolution.md`, Variant B:
-  warn and skip, the search result is still delivered).

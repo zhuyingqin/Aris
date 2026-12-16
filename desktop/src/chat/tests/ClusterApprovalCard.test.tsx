@@ -113,6 +113,19 @@ describe("multi-machine batch card", () => {
     expect((screen.getByRole("button", { name: "Start batch" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("states what each shard needs and whether failures are rerun, only when the batch asked", () => {
+    renderTurn([approvalBlock(createCard({
+      requirements: { cpus: 4, memoryBytes: 16 * 1024 ** 3, gpus: 1, retries: 2 },
+    }))]);
+    expect(screen.getByText("Each shard needs")).toBeTruthy();
+    expect(screen.getByText(/^4 CPUs · 16\.0 GB · 1 GPU$/)).toBeTruthy();
+    expect(screen.getByText("rerun up to 2 times if it fails or times out")).toBeTruthy();
+    cleanup();
+
+    renderTurn([approvalBlock(createCard())]);
+    expect(screen.queryByText("Each shard needs")).toBeNull();
+  });
+
   it("describes a reproduction check by its replica count", () => {
     renderTurn([approvalBlock(createCard({ mode: "replicate", replicas: 2, shardCount: 2, sampleShards: [] }))]);
     expect(screen.getByText(/the same job once on each of 2 different computers/)).toBeTruthy();

@@ -1,5 +1,11 @@
 # Explanatory diagrams in LaTeX and slides
 
+> Update 2026-12-16: `paper-figure`, `figure-spec` and `mermaid-diagram` were
+> removed. SomniQ keeps only its own diagram routes: this skill (native TikZ)
+> and the `SomniImage` tool; data plots and tables come from plotting code over
+> the real results, and Mermaid stays a code block in chat answers. Mentions of
+> the removed skills below are historical.
+
 The milestone is to make explanatory TikZ diagrams a discoverable, executable
 SomniQ capability in papers and Beamer slides. Acceptance is a correctly routed
 bundled skill, editable Chinese/math examples that compile in both document

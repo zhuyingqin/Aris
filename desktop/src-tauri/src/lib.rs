@@ -11,6 +11,7 @@ mod cluster;
 mod compute;
 mod computer_control;
 mod computer_tools;
+mod owner_presence;
 mod config;
 /// Loopback HTTP host for the `AppCtx`-ported commands, used to drive the UI
 /// from a plain browser. Compiled only for the `aris-devserver` binary.
@@ -926,6 +927,7 @@ pub fn run() {
             image_assist::image_assist_consent,
             compute::compute_peers_list,
             compute::compute_peer_connect,
+            compute::compute_resources,
             compute::compute_pairing_claim,
             compute::compute_pairing_complete,
             compute::compute_peer_revoke,

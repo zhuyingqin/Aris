@@ -9,7 +9,7 @@ allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash,
 
 Improve the paper at: **$ARGUMENTS**
 
-Runs after Workflow 3 (`/paper-plan` → `/paper-figure` → `/paper-write` → `/paper-compile`). Unlike `/auto-review-loop`, which iterates on the **research** (experiments, data, narrative), this loop iterates on **paper quality**: theoretical consistency, claim calibration, missing content, presentation.
+Runs after Workflow 3 (`/paper-plan` → figures → `/paper-write` → `/paper-compile`). Unlike `/auto-review-loop`, which iterates on the **research** (experiments, data, narrative), this loop iterates on **paper quality**: theoretical consistency, claim calibration, missing content, presentation.
 
 ## Constants
 

@@ -90,11 +90,11 @@ Keep section names stable unless the user asks for a venue-specific format.
 6. **理论与数学审查** — definitions, notation, theorem validity, proof gaps, optimization/complexity/convergence claims.
 7. **实验与实证严谨性审查** — datasets, splits, baselines, metrics, statistics, sensitivity, compute, reproducibility, claim support.
 8. **写作、图表与可读性审查** — structure, language, terminology, figure/table quality, missing explanations, venue style.
-9. **外部 LLM 审查摘要** — only if `LlmReview` was used: reviewer model, strongest independent criticisms, disagreements, effect on the decision.
+9. **独立审稿人审查摘要** — only if `LlmReview` was used: reviewer model, strongest independent criticisms, disagreements, effect on the decision.
 10. **综合评价与修改清单** — strengths; major/moderate/minor issues; prioritized revisions; recommendation; review limitations.
 11. **附录 A: 文献检索记录** — queries, selected references, bib keys, verification notes.
 12. **附录 B: 证据矩阵** — each major criticism → source evidence → required author action.
-13. **附录 C: 外部审查追踪摘要** — trace path and short excerpts; no unbounded raw transcripts.
+13. **附录 C: 独立审查追踪摘要** — trace path and short excerpts; no unbounded raw transcripts.
 
 ## Issue Taxonomy
 

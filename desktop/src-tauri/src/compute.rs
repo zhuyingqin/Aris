@@ -5,7 +5,8 @@ use base64::{
 use compute::{
     ComputeJobEvent, ComputeJobEventPayload, ComputeJobId, ComputeJobRecord, ComputeJobRequest,
     ComputeJobStatus, ComputeJobStore, ComputeLogStream, ComputeNodeCapabilities,
-    ComputeResultManifest, ComputeRunner, ComputeTarget, ComputeWorkload, WorkerIdentity,
+    ComputeResultManifest, ComputeRunner, ComputeTarget, ComputeWorkload, ProcessPolicy,
+    WorkerIdentity, OWNER_BUSY,
 };
 use futures_util::{SinkExt, StreamExt};
 use keyring::{Entry as KeyringEntry, Error as KeyringError};
@@ -42,6 +43,7 @@ use tokio_tungstenite::{
     },
 };
 
+use crate::owner_presence::{self, OwnerPolicy};
 use crate::projects::{self, ProjectState};
 
 pub const COMPUTE_JOB_EVENT: &str = "compute-job-event";
@@ -89,6 +91,13 @@ pub struct ComputeNodeConfig {
     /// user take single jobs without lending this machine to whole batches.
     #[serde(default = "default_true")]
     pub accept_batch_jobs: bool,
+    /// When batch shards may run here: any time at low priority, or only
+    /// while nobody uses the computer.
+    #[serde(default)]
+    pub owner_policy: OwnerPolicy,
+    /// Take no batch shards, and hand running ones back, on battery.
+    #[serde(default = "default_true")]
+    pub pause_on_battery: bool,
 }
 
 const fn default_true() -> bool {
@@ -112,6 +121,8 @@ impl Default for ComputeNodeConfig {
             image_help_daily_limit: default_image_help_daily_limit(),
             prefer_image_help: false,
             accept_batch_jobs: true,
+            owner_policy: OwnerPolicy::default(),
+            pause_on_battery: true,
         }
     }
 }
@@ -146,6 +157,12 @@ pub struct ComputeState {
     peer_link_generation: Mutex<HashMap<String, u64>>,
     pending_agent_responses: Mutex<HashMap<String, PendingAgentResponse>>,
     active_agent_turns: Mutex<HashMap<String, ActiveRemoteAgentTurn>>,
+    /// Latest load sample per peer, with when it arrived.
+    peer_resources: Mutex<HashMap<String, (Instant, remote_protocol::ComputeResourceStatus)>>,
+    /// Batch shards running here for other computers, each with the flag
+    /// that hands it back when this computer's owner needs it.
+    batch_preempt: Mutex<HashMap<ComputeJobId, Arc<AtomicBool>>>,
+    owner_watch_running: AtomicBool,
 }
 
 impl Default for ComputeState {
@@ -168,6 +185,9 @@ impl Default for ComputeState {
             peer_link_generation: Mutex::new(HashMap::new()),
             pending_agent_responses: Mutex::new(HashMap::new()),
             active_agent_turns: Mutex::new(HashMap::new()),
+            peer_resources: Mutex::new(HashMap::new()),
+            batch_preempt: Mutex::new(HashMap::new()),
+            owner_watch_running: AtomicBool::new(false),
         }
     }
 }
@@ -864,23 +884,49 @@ pub async fn compute_pairing_claim(
         &signing_key,
     )
     .map_err(|error| format!("cannot sign compute-node pairing request: {error}"))?;
+    // The managed gateway binds a pairing to the inviting desktop's account and
+    // refuses (401) a claim that does not prove which account is joining.
+    let account_headers =
+        crate::remote::managed_gateway_account_headers(&invitation.gateway_url).await?;
     let client = reqwest::Client::new();
-    let response = client
+    let mut request = client
         .post(format!(
             "{}/v1/pairings/{}/claims",
             invitation.gateway_url.trim_end_matches('/'),
             invitation.pairing_id
         ))
+        .header(reqwest::header::USER_AGENT, runtime::client_user_agent())
         .json(&pairing_request)
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(15));
+    for (name, value) in account_headers.into_iter().flatten() {
+        request = request.header(name, value);
+    }
+    let response = request
         .send()
         .await
         .map_err(|error| format!("cannot reach compute pairing gateway: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "compute pairing gateway rejected the request ({})",
-            response.status()
-        ));
+    match response.status().as_u16() {
+        200..=299 => {}
+        401 => {
+            return Err(runtime::tr!(
+                "配对网关拒绝了账号凭据（401）：请重新登录 SomniQ 账号后再试。",
+                "The pairing gateway rejected the account credential (401): sign in to SomniQ again and retry.",
+                "La pasarela de emparejamiento rechazó la credencial de la cuenta (401): vuelve a iniciar sesión en SomniQ e inténtalo de nuevo."
+            ))
+        }
+        403 => {
+            return Err(runtime::tr!(
+                "配对网关拒绝了申请（403）：本机登录的账号需与发起配对的电脑相同，或该配对链接无效。",
+                "The pairing gateway refused the claim (403): this computer must be signed in to the same account as the inviting computer, or the pairing link is invalid.",
+                "La pasarela de emparejamiento rechazó la solicitud (403): este equipo debe usar la misma cuenta que el equipo que invita, o el enlace no es válido."
+            ))
+        }
+        _ => {
+            return Err(format!(
+                "compute pairing gateway rejected the request ({})",
+                response.status()
+            ))
+        }
     }
     let claim: GatewayClaimResponse = response
         .json()
@@ -2447,6 +2493,35 @@ pub(crate) fn handle_peer_message(
                     .map_err(|_| "compute peer disconnected".to_string())
             })
         }
+        ComputeWireMessage::ResourceStatus { request_id } => {
+            // Sampling waits out a CPU-usage interval and may spawn
+            // nvidia-smi: keep it off the transport task.
+            let disk_root = remote_worker_root(&peer_id);
+            let reply = sender.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let message = match compute::local_resource_status(Some(&disk_root)) {
+                    Some(status) => ComputeWireMessage::ResourceStatusResult { request_id, status },
+                    None => ComputeWireMessage::Error {
+                        request_id: Some(request_id),
+                        job_id: None,
+                        code: "compute_resource_unavailable".to_string(),
+                        message: "this computer could not read its resource usage".to_string(),
+                    },
+                };
+                let _ = reply.send(message);
+            });
+            Ok(())
+        }
+        ComputeWireMessage::ResourceStatusResult { request_id, status } => {
+            let _ = request_id;
+            app.state::<ComputeState>()
+                .peer_resources
+                .lock()
+                .map_err(|_| "compute resource state poisoned".to_string())
+                .map(|mut resources| {
+                    resources.insert(peer_id.clone(), (Instant::now(), status));
+                })
+        }
         ComputeWireMessage::CapabilitiesResult {
             request_id,
             capabilities,
@@ -2478,7 +2553,7 @@ pub(crate) fn handle_peer_message(
             match start_remote_worker_job(app.clone(), peer_id.clone(), request, sender.clone()) {
                 Ok(()) => Ok(()),
                 Err(error) => {
-                    let code = if error == WORKER_AT_CAPACITY {
+                    let code = if error.starts_with(WORKER_AT_CAPACITY) {
                         ERROR_CODE_CAPACITY
                     } else {
                         ERROR_CODE_REJECTED
@@ -2688,8 +2763,21 @@ fn start_remote_worker_job(
     if !config.accept_remote_jobs {
         return Err("this computer is not accepting remote compute jobs".to_string());
     }
-    if !config.accept_batch_jobs && request.environment.contains_key(BATCH_ID_ENV) {
+    let batch_job = request.environment.contains_key(BATCH_ID_ENV);
+    if !config.accept_batch_jobs && batch_job {
         return Err("this computer does not join multi-machine batches".to_string());
+    }
+    if batch_job {
+        if let Some(reason) = owner_presence::owner_busy(
+            config.owner_policy,
+            config.pause_on_battery,
+            owner_presence::current(),
+            true,
+        ) {
+            // Starts with the capacity text, so every coordinator version
+            // requeues the shard elsewhere without charging it.
+            return Err(format!("{WORKER_AT_CAPACITY} ({OWNER_BUSY}: {reason})"));
+        }
     }
     let active_jobs = state
         .cancellations
@@ -2735,6 +2823,24 @@ fn start_remote_worker_job(
         .lock()
         .map_err(|_| "compute cancellation state poisoned".to_string())?
         .insert(request.job_id, Arc::clone(&cancelled));
+    // Other computers' work never competes with this computer's owner: low
+    // priority, at most most of its memory, and batch shards are handed back
+    // when the owner needs the computer.
+    let preempt = batch_job.then(|| Arc::new(AtomicBool::new(false)));
+    if let Some(flag) = &preempt {
+        state
+            .batch_preempt
+            .lock()
+            .map_err(|_| "compute preemption state poisoned".to_string())?
+            .insert(request.job_id, Arc::clone(flag));
+        ensure_owner_watch(&app);
+    }
+    let policy = ProcessPolicy {
+        low_priority: true,
+        memory_cap_bytes: compute::physical_memory_bytes()
+            .map(|total| total / 100 * WORKER_MEMORY_CAP_PERCENT),
+        preempt,
+    };
     sender
         .send(ComputeWireMessage::Accepted {
             job_id: request.job_id,
@@ -2764,7 +2870,7 @@ fn start_remote_worker_job(
             }
             result.map(|_| ())
         } else {
-            let runner = ComputeRunner::new(store.clone(), workspace, identity);
+            let runner = ComputeRunner::new(store.clone(), workspace, identity).with_policy(policy);
             runner
                 .run(&request, cancelled.as_ref(), |event| {
                     let _ = sender.send(ComputeWireMessage::Event {
@@ -2783,8 +2889,70 @@ fn start_remote_worker_job(
         if let Ok(mut cancellations) = app.state::<ComputeState>().cancellations.lock() {
             cancellations.remove(&job_id);
         };
+        if let Ok(mut preempt) = app.state::<ComputeState>().batch_preempt.lock() {
+            preempt.remove(&job_id);
+        };
     });
     Ok(())
+}
+
+/// Share of physical memory one job from another computer may use.
+const WORKER_MEMORY_CAP_PERCENT: u64 = 80;
+/// How often running batch shards check whether the owner needs the computer.
+const OWNER_WATCH_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Watch the owner while batch shards from other computers run here, and hand
+/// them all back (they end `Lost` with the capacity text, so coordinators move
+/// them uncharged) once the owner needs the computer. Stops when none run.
+fn ensure_owner_watch(app: &AppHandle) {
+    let state = app.state::<ComputeState>();
+    if state.owner_watch_running.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let watcher = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("somniq-owner-watch".into())
+        .spawn(move || loop {
+            std::thread::sleep(OWNER_WATCH_INTERVAL);
+            let state = watcher.state::<ComputeState>();
+            let flags: Vec<Arc<AtomicBool>> = state
+                .batch_preempt
+                .lock()
+                .map(|preempt| preempt.values().cloned().collect())
+                .unwrap_or_default();
+            if flags.is_empty() {
+                state.owner_watch_running.store(false, Ordering::SeqCst);
+                // A shard registered between the read and the store would
+                // otherwise go unwatched.
+                let still_empty = state
+                    .batch_preempt
+                    .lock()
+                    .map(|preempt| preempt.is_empty())
+                    .unwrap_or(true);
+                if still_empty || state.owner_watch_running.swap(true, Ordering::SeqCst) {
+                    break;
+                }
+                continue;
+            }
+            let Ok(config) = state.config.lock().map(|config| config.clone()) else {
+                continue;
+            };
+            if owner_presence::owner_busy(
+                config.owner_policy,
+                config.pause_on_battery,
+                owner_presence::current(),
+                false,
+            )
+            .is_some()
+            {
+                for flag in flags {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+    if spawned.is_err() {
+        state.owner_watch_running.store(false, Ordering::SeqCst);
+    }
 }
 
 fn send_worker_events(
@@ -3000,7 +3168,7 @@ fn fail_coordinator_job(
     end_coordinator_job(app, job_id, ComputeJobStatus::Failed, message)
 }
 
-pub(crate) const WORKER_AT_CAPACITY: &str = "this compute worker has reached its parallel job limit";
+pub(crate) const WORKER_AT_CAPACITY: &str = compute::WORKER_AT_CAPACITY;
 const ERROR_CODE_CAPACITY: &str = "compute_job_capacity";
 const ERROR_CODE_REJECTED: &str = "compute_job_rejected";
 
@@ -3018,7 +3186,28 @@ pub(crate) fn end_coordinator_job(
         .get(&job_id)
         .cloned()
         .ok_or(message.clone())?;
-    let store = store_at(&workspace);
+    end_job_in(app, &workspace, job_id, status, message)
+}
+
+/// End a still-open remote job recorded in `workspace`'s ledger, whether or
+/// not this app run knows it as a coordinator job (it may predate a restart,
+/// or belong to a project that is not open). Asks a connected worker to stop
+/// it, since a result arriving later is ignored anyway.
+pub(crate) fn end_job_in(
+    app: &AppHandle,
+    workspace: &Path,
+    job_id: ComputeJobId,
+    status: ComputeJobStatus,
+    message: String,
+) -> Result<(), String> {
+    let store = store_at(workspace);
+    if let Ok(record) = store.get(job_id) {
+        if let ComputeTarget::Remote { node_id, .. } = &record.target {
+            if !record.status.is_terminal() && peer_is_connected(app, node_id) {
+                let _ = send_peer_message(app, node_id, ComputeWireMessage::Cancel { job_id });
+            }
+        }
+    }
     let record = store.get(job_id).map_err(|error| error.to_string())?;
     if record.status.is_terminal() {
         return Ok(());
@@ -3941,6 +4130,7 @@ pub async fn remote_agent_chat_send(
         idempotency_key: format!("desktop-agent-{}", SessionId::new()),
         stream: true,
         rich_stream: true,
+        image_jpeg_base64: None,
     };
     let request = begin_agent_request(&app, &input.node_id, command);
     let result = match request {
@@ -4054,6 +4244,8 @@ pub fn compute_node_config_set(
     image_help_daily_limit: Option<u32>,
     prefer_image_help: Option<bool>,
     accept_batch_jobs: Option<bool>,
+    owner_policy: Option<OwnerPolicy>,
+    pause_on_battery: Option<bool>,
 ) -> Result<ComputeNodeConfig, String> {
     if max_parallel_jobs == 0 || max_parallel_jobs > 64 {
         return Err("max parallel jobs must be between 1 and 64".to_string());
@@ -4082,6 +4274,12 @@ pub fn compute_node_config_set(
     }
     if let Some(accept_batch_jobs) = accept_batch_jobs {
         config.accept_batch_jobs = accept_batch_jobs;
+    }
+    if let Some(owner_policy) = owner_policy {
+        config.owner_policy = owner_policy;
+    }
+    if let Some(pause_on_battery) = pause_on_battery {
+        config.pause_on_battery = pause_on_battery;
     }
     save_node_config(&config)?;
     let saved = config.clone();
@@ -4329,7 +4527,13 @@ fn spawn_local_run(
             )
             .map(|_| ())
         } else {
-            let runner = ComputeRunner::new(store.clone(), workspace, identity);
+            // Batch shards on this computer yield to its user too; a memory
+            // limit the batch asked for applies either way.
+            let policy = ProcessPolicy {
+                low_priority: request.environment.contains_key(BATCH_ID_ENV),
+                ..ProcessPolicy::default()
+            };
+            let runner = ComputeRunner::new(store.clone(), workspace, identity).with_policy(policy);
             runner
                 .run(&request, cancelled.as_ref(), |event| {
                     let _ = app.emit(COMPUTE_JOB_EVENT, event);
@@ -5593,4 +5797,193 @@ pub(crate) fn local_job_running(app: &AppHandle, job_id: ComputeJobId) -> bool {
         .cancellations
         .lock()
         .is_ok_and(|cancellations| cancellations.contains_key(&job_id))
+}
+
+/// How long `compute_resources` waits for peers to answer before returning
+/// what it has; the page asks again a few seconds later anyway.
+const RESOURCE_REPLY_WAIT: Duration = Duration::from_millis(2500);
+/// A peer sample older than this is not shown as current.
+const RESOURCE_SAMPLE_MAX_AGE: Duration = Duration::from_secs(20);
+
+/// One computer's load as the Multi-machine page and Remote control show it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeResourceView {
+    /// `local` for this computer, else the peer's node id.
+    pub node_id: String,
+    pub status: Option<remote_protocol::ComputeResourceStatus>,
+    /// False when the peer runs a version that cannot report its load; it is
+    /// never asked, because an older worker drops a session on a frame it
+    /// does not understand.
+    pub supported: bool,
+}
+
+/// Sample this computer and ask every connected, new-enough peer for its
+/// load. Called while a page that shows load is open; nothing polls in the
+/// background.
+#[tauri::command]
+pub async fn compute_resources(
+    app: AppHandle,
+    projects_state: State<'_, ProjectState>,
+) -> Result<Vec<NodeResourceView>, String> {
+    let workspace = projects::current_project_path(&projects_state).ok();
+    let local = tauri::async_runtime::spawn_blocking(move || {
+        compute::local_resource_status(workspace.as_deref())
+    });
+
+    let state = app.state::<ComputeState>();
+    let capabilities = state
+        .peer_capabilities
+        .lock()
+        .map_err(|_| "compute capability state poisoned".to_string())?
+        .clone();
+    let peers = compute_peers_list(app.clone())?;
+    let asked_at = Instant::now();
+    let mut views = Vec::new();
+    let mut asked = Vec::new();
+    for peer in peers {
+        let supported = capabilities
+            .get(&peer.node_id)
+            .is_some_and(|value| remote_protocol::worker_supports_resource_status(&value.worker_version));
+        if peer.connected && supported {
+            let request_id = format!("resources-{}-{}", now_unix_ms(), peer.node_id);
+            if send_peer_message(&app, &peer.node_id, ComputeWireMessage::ResourceStatus { request_id }).is_ok() {
+                asked.push(peer.node_id.clone());
+            }
+        }
+        // Unknown (no handshake yet this run) is not reported as too old.
+        let not_too_old = capabilities.get(&peer.node_id).is_none_or(|value| {
+            remote_protocol::worker_supports_resource_status(&value.worker_version)
+        });
+        views.push(NodeResourceView {
+            node_id: peer.node_id,
+            status: None,
+            supported: not_too_old,
+        });
+    }
+
+    let answered = |resources: &HashMap<String, (Instant, remote_protocol::ComputeResourceStatus)>| {
+        asked
+            .iter()
+            .all(|node| resources.get(node).is_some_and(|(at, _)| *at >= asked_at))
+    };
+    let deadline = asked_at + RESOURCE_REPLY_WAIT;
+    while !asked.is_empty() && Instant::now() < deadline {
+        if state.peer_resources.lock().is_ok_and(|resources| answered(&resources)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    if let Ok(resources) = state.peer_resources.lock() {
+        for view in &mut views {
+            if let Some((at, status)) = resources.get(&view.node_id) {
+                if at.elapsed() <= RESOURCE_SAMPLE_MAX_AGE {
+                    view.status = Some(status.clone());
+                }
+            }
+        }
+    }
+    let local = local.await.map_err(|error| error.to_string())?;
+    views.insert(
+        0,
+        NodeResourceView {
+            node_id: compute::LOCAL_NODE_ID.to_string(),
+            status: local,
+            supported: true,
+        },
+    );
+    Ok(views)
+}
+
+// ── Helpers for the multi-machine scheduler (cluster.rs) ─────────────────────
+
+/// How often the scheduler may ask one peer for a fresh resource sample.
+const PEER_RESOURCE_REFRESH: Duration = Duration::from_secs(120);
+
+/// The newest resource sample a peer sent, however old: totals (memory, GPU
+/// count) do not go stale the way load does.
+pub(crate) fn peer_resource_sample(
+    app: &AppHandle,
+    node_id: &str,
+) -> Option<(Instant, remote_protocol::ComputeResourceStatus)> {
+    app.state::<ComputeState>()
+        .peer_resources
+        .lock()
+        .ok()?
+        .get(node_id)
+        .cloned()
+}
+
+/// The peer's version from its capability handshake, if one happened.
+fn peer_worker_version(app: &AppHandle, node_id: &str) -> Option<String> {
+    app.state::<ComputeState>()
+        .peer_capabilities
+        .lock()
+        .ok()?
+        .get(node_id)
+        .map(|capabilities| capabilities.worker_version.clone())
+}
+
+/// Whether a memory limit may be sent to this peer (older workers reject the
+/// field and drop the session).
+pub(crate) fn peer_enforces_memory_limit(app: &AppHandle, node_id: &str) -> bool {
+    peer_worker_version(app, node_id)
+        .is_some_and(|version| remote_protocol::worker_enforces_memory_limit(&version))
+}
+
+/// Ask a connected, new-enough peer for a resource sample when the last one
+/// is missing or older than [`PEER_RESOURCE_REFRESH`]. The answer lands in
+/// `peer_resources` like the Multi-machine page's own requests.
+pub(crate) fn refresh_peer_resources(app: &AppHandle, node_id: &str) {
+    if peer_resource_sample(app, node_id)
+        .is_some_and(|(at, _)| at.elapsed() < PEER_RESOURCE_REFRESH)
+    {
+        return;
+    }
+    static ASKED: std::sync::OnceLock<Mutex<HashMap<String, Instant>>> = std::sync::OnceLock::new();
+    let asked = ASKED.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut asked) = asked.lock() else {
+        return;
+    };
+    if asked
+        .get(node_id)
+        .is_some_and(|at| at.elapsed() < PEER_RESOURCE_REFRESH)
+    {
+        return;
+    }
+    let supported = peer_worker_version(app, node_id)
+        .is_some_and(|version| remote_protocol::worker_supports_resource_status(&version));
+    if !supported || !peer_is_connected(app, node_id) {
+        return;
+    }
+    asked.insert(node_id.to_string(), Instant::now());
+    let request_id = format!("resources-{}-{node_id}", now_unix_ms());
+    let _ = send_peer_message(app, node_id, ComputeWireMessage::ResourceStatus { request_id });
+}
+
+/// Reconnect a computer this one dials (it entered that computer's pairing
+/// code). Unlike the Settings button this does not clear remembered keychain
+/// failures, so a credential the user refused is not asked for again. Returns
+/// false for computers that dial this one instead: those reconnect on their
+/// own.
+pub(crate) fn reconnect_claimed_peer(app: &AppHandle, node_id: &str) -> bool {
+    let state = app.state::<ComputeState>();
+    let Some(peer) = state.peers.lock().ok().and_then(|peers| {
+        peers
+            .peers
+            .iter()
+            .find(|peer| peer.peer_id.to_string() == node_id)
+            .cloned()
+    }) else {
+        return false;
+    };
+    let shutdown = state
+        .transport_shutdown
+        .lock()
+        .ok()
+        .and_then(|shutdown| shutdown.as_ref().map(watch::Sender::subscribe))
+        .unwrap_or_else(|| watch::channel(false).1);
+    start_claimed_peer_transport(app.clone(), peer, shutdown);
+    true
 }

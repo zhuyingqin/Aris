@@ -1000,6 +1000,21 @@ describe("ChatMessage rendering", () => {
     expect(screen.queryByText(/Third-party webpage automation/)).toBeNull();
   });
 
+  it("shows requested and returned Somni resolution and flags a capped result", async () => {
+    render(<ChatMessage turn={{ id: "somni-image-4k", role: "assistant", blocks: [{ kind: "tool", name: "SomniImage",
+      input: JSON.stringify({ prompt: "A 4K diagram", size: "3840x2160" }),
+      output: JSON.stringify({ status: "completed", model: "gpt-image-2.6-sunburst", prompt: "A 4K diagram", size: "3840x2160", quality: "high",
+        sizeNote: "Requested 3840×2160 but the drawing service returned 1672×941",
+        images: [{ path: ".somniq/artifacts/somni-images/run/image-1.png", width: 1672, height: 941 }] }),
+    }] }} canRetry={false} onEdit={() => undefined} onRetry={() => undefined} onContinue={() => undefined} />);
+    await userEvent.click(screen.getByText("Somni drawing"));
+    const line = screen.getByText(/Resolution:/);
+    expect(line.textContent).toContain("3840×2160 → 1672×941");
+    expect(line.textContent).toContain("smaller than requested");
+    expect(line.textContent).toContain("Quality: High");
+    expect(line.className).toBe("chat-somni-image-size-short");
+  });
+
   it("previews image artifacts returned by ChatGptWebImage", async () => {
     render(
       <ChatMessage

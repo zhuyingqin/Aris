@@ -6,6 +6,10 @@
 //! calling thread inside COM: the desktop kills and restarts this process
 //! instead of freezing. Its snapshot cache dies with it, so every element
 //! number from before a restart is stale.
+//!
+//! It also ends itself after answering a request during which a UIA worker
+//! had to be abandoned (a hung provider keeps that thread blocked for good);
+//! the desktop starts a fresh helper for the next request.
 
 #[cfg(not(windows))]
 fn main() {
@@ -26,8 +30,8 @@ mod windows_helper {
 
     use computer::image::{base64, crop_permille, fit_long_edge, is_blank, to_png, trim_unrendered};
     use computer::platform::windows::{
-        capture, enable_per_monitor_dpi, list_windows, snapshot, window_info, ProbeError,
-        Strategy, WalkLimits, WalkOutcome, WindowInfo,
+        abandoned_workers, capture, enable_per_monitor_dpi, list_windows, snapshot, window_info,
+        ProbeError, Strategy, WalkLimits, WalkOutcome, WindowInfo,
     };
     use computer::policy::Tier;
     use computer::protocol::{parse_request, Op, Request, Response};
@@ -71,6 +75,9 @@ mod windows_helper {
                 || out.write_all(b"\n").is_err()
                 || out.flush().is_err()
             {
+                break;
+            }
+            if abandoned_workers() > 0 {
                 break;
             }
         }

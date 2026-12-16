@@ -185,8 +185,8 @@ Then: Simplification Opportunities (1-3, or NONE), Modernization Opportunities
   validation plan.
 - REVISE: name each specific issue and the decision or revision it calls for.
 - RETHINK: the core mechanism or framing is fundamentally off.
-If calibration anchors are provided (known-good / known-bad past proposals, e.g.
-accepted and rejected ideas from research-wiki), score them first and name the
+If calibration anchors are provided (known-good / known-bad past proposals),
+score them first and name the
 one this proposal sits closest to.
 ```
 

@@ -153,8 +153,8 @@ figure goes.
 
 **Figures.** 🚦 Offer, then make only those the user picks: (1) overview diagram
 of aims, shared resources and outputs (the most important); (2) method or
-experimental-paradigm schematic; (3) timeline Gantt. Use `/figure-spec` or
-matplotlib/SVG for diagrams and Gantt charts (`grant-proposal/figures/`);
+experimental-paradigm schematic; (3) timeline Gantt. Use `/latex-diagrams`
+(TikZ) or matplotlib/SVG for diagrams and Gantt charts (`grant-proposal/figures/`);
 `SomniImage` only for illustrative scenes, never for data.
 
 ### Phase 4: Panel review

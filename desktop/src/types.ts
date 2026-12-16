@@ -789,6 +789,12 @@ export interface ComputeNodeConfig {
    * computers. Only matters while `acceptRemoteJobs` is on; on by default so
    * turning on remote jobs is enough to join the pool. */
   acceptBatchJobs: boolean;
+  /** When batch shards may run here: any time at below-normal priority, or
+   * only while nobody uses the computer (shards are handed back when its
+   * owner returns). */
+  ownerPolicy: "low_priority" | "idle_only";
+  /** Take no batch shards, and hand running ones back, on battery. */
+  pauseOnBattery: boolean;
 }
 
 export interface ComputePeer {

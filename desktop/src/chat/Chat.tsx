@@ -67,6 +67,7 @@ import ChatComposer from "./ChatComposer";
 import { ChatHeaderControls } from "./ChatSessionControls";
 import CommandSelection from "./CommandSelection";
 import ChatSidebar from "./ChatSidebar";
+import { officialPluginEnabled } from "../extensions/officialPlugins";
 import ChatThread, { type ChatStarter } from "./ChatThread";
 import FilePathMenu from "./FilePathMenu";
 import { CHAT_COPY } from "./i18n";
@@ -244,6 +245,43 @@ const CHAT_STARTERS: Record<Language, ChatStarter[]> = {
     },
   ],
 };
+
+/**
+ * Takes the patent card's place while the official Intellectual property
+ * plugin is off: that card starts a skill the plugin gates, so offering it
+ * would only lead to a refusal.
+ */
+const RESEARCH_STARTER: Record<Language, ChatStarter> = {
+  cn: {
+    id: "research",
+    label: "资料搜集",
+    hint: "汇总资料、数据与可靠来源",
+    badge: "证据链",
+    prompt: "请搜集与当前项目相关的权威资料、数据集和公开来源，按主题整理，并标注每条资料可以支持的研究判断。",
+  },
+  en: {
+    id: "research",
+    label: "Research materials",
+    hint: "Collect sources, data, and evidence",
+    badge: "Evidence",
+    prompt: "Collect authoritative sources, datasets, and public materials related to this project, organize them by theme, and explain what each source can support.",
+  },
+  es: {
+    id: "research",
+    label: "Recopilar materiales",
+    hint: "Reúne fuentes, datos y evidencias",
+    badge: "Evidencias",
+    prompt: "Recopila fuentes autorizadas, conjuntos de datos y materiales públicos relacionados con este proyecto, organízalos por tema y explica qué afirmación de investigación puede respaldar cada uno.",
+  },
+};
+
+/** The home starter cards, with the patent card only while its plugin is on. */
+export function chatStarters(language: Language, ipOff: boolean): ChatStarter[] {
+  const starters = CHAT_STARTERS[language];
+  return ipOff
+    ? starters.map((starter) => (starter.id === "patent" ? RESEARCH_STARTER[language] : starter))
+    : starters;
+}
 
 /**
  * The right pane is a small workspace, not only a side-task chat: a tab is
@@ -1388,7 +1426,8 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     return () => window.removeEventListener("keydown", toggleSideTask);
   }, [addSideTask, sideTaskPaneOpen, sideTaskTabs]);
 
-  const starters = CHAT_STARTERS[language];
+  const ipOff = useStore((state) => officialPluginEnabled(state.officialPlugins, "ip") === false);
+  const starters = useMemo(() => chatStarters(language, ipOff), [language, ipOff]);
   const welcomeCopy = tr(language, {
       title: <>梦中<span className="chat-welcome-highlight chat-welcome-highlight-cyan">求索</span>，醒时<span className="chat-welcome-highlight chat-welcome-highlight-purple">有获</span></>,
       description: "SomniQ 在后台持续推理、检索、分析与生成，把问题推进成答案。",
@@ -1490,6 +1529,9 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     }
     return "";
   }, [turns]);
+  // In computer-use mode replies and plans can repeat what was on screen,
+  // which the user let only the chat's own model see: pages get neither.
+  const computerUseOn = computerUse.enabled;
   useEffect(() => {
     if (embedded) return;
     publishChatSession(currentSession && !currentSession.remoteAgent ? {
@@ -1497,11 +1539,11 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
       title: currentSession.title,
       projectPath: pluginProjectPath ?? null,
       running: currentChatBusy,
-      plan: workflowTodos.slice(0, MAX_SESSION_PLAN_STEPS).map((todo) => ({ content: todo.content.slice(0, 240), status: todo.status })),
-      lastReply,
+      plan: computerUseOn ? [] : workflowTodos.slice(0, MAX_SESSION_PLAN_STEPS).map((todo) => ({ content: todo.content.slice(0, 240), status: todo.status })),
+      lastReply: computerUseOn ? "" : lastReply,
       turns: currentSession.turnCount ?? turns.length,
     } : null);
-  }, [embedded, currentSession?.id, currentSession?.title, currentSession?.remoteAgent, currentSession?.turnCount, pluginProjectPath, currentChatBusy, workflowTodos, lastReply, turns.length]);
+  }, [embedded, currentSession?.id, currentSession?.title, currentSession?.remoteAgent, currentSession?.turnCount, pluginProjectPath, currentChatBusy, workflowTodos, lastReply, turns.length, computerUseOn]);
   // A plugin page's question becomes a turn in the primary Chat (see pluginChatBridge).
   const askFromPlugin = run.askFromPlugin;
   useEffect(() => {
@@ -1513,9 +1555,13 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
       if (!pluginProjectPath || !samePluginProject(request.projectPath, pluginProjectPath)) {
         return Promise.reject(new Error("The open conversation belongs to another project"));
       }
+      // Its reply would come back to the page.
+      if (computerUseOn) {
+        return Promise.reject(new Error("The open conversation is in computer-use mode"));
+      }
       return askFromPlugin(request);
     });
-  }, [embedded, askFromPlugin, pluginProjectPath, currentSessionRef]);
+  }, [embedded, askFromPlugin, pluginProjectPath, currentSessionRef, computerUseOn]);
   const workflowFileChanges = useMemo(
     () => latestFileChangesFromTurns(turns, currentProject?.path),
     [currentProject?.path, turns],
@@ -1912,11 +1958,11 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
   // A running background process is worth showing even before the first brief
   // exists — that is exactly when an unnoticed dev server is easiest to lose.
   // Context usage lives in the project summary rather than the window header.
+  // The repository alone does not open it: the header's Git menu shows that.
   const sessionContextTracked = !(currentSession?.remoteAgent || workflowSession);
   const briefContextMax = sessionContextTracked && run.contextMax != null && run.contextMax > 0 ? run.contextMax : null;
   const projectBriefAvailable = projectBrief.brief !== null
     || briefContextMax !== null
-    || projectBrief.repository !== null
     || background.processes.length > 0
     || agentTasks.agents.length > 0
     || Boolean(agentTasks.error)
@@ -2600,7 +2646,6 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
         >
           <ProjectBriefCard
             brief={projectBrief.brief}
-            repository={projectBrief.repository}
             language={language}
             onHide={() => projectBrief.setHidden(true)}
             reviewEnabled={projectBrief.reviewEnabled}

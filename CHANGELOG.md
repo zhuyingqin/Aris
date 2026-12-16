@@ -1,5 +1,65 @@
 # ARIS-Code Changelog
 
+## v0.4.98 (2026-12-16)
+
+- **Chat kernel and plugin packs** — official plugins and skill packs declare
+  when they apply instead of being hard-coded in the Chat. Each turn switches
+  on at most three packs (a named tool or skill first, then keywords, then
+  skills recent turns used); the system prompt keeps one capability card per
+  pack and the switched-on packs' skill descriptions travel with the turn.
+  The skill text sent every turn drops from 14,589 to 2,690 characters. User
+  plugins can declare the same in `agent.json`.
+  - Patent and software-copyright skills move into a new official plugin
+    `ip` (intellectual property, off by default). While it is off, its skills
+    are refused with the plugin's name and where to turn it on, and the
+    patent starter card in a new chat is replaced by a research-materials
+    card.
+  - Removed skills: research-wiki and wiki-enrich (they duplicated the
+    literature library and knowledge base), and paper-figure, figure-spec and
+    mermaid-diagram (figures go through latex-diagrams and SomniImage), with
+    their helper scripts. Skills now call cross-model checks "independent
+    review" through `LlmReview` instead of naming codex or gemini.
+- **Somni image size and quality** — Settings › Models › Somni image gets a
+  default resolution and a default quality; Figure studio panels pick their
+  own size (up to 2K) and quality, frozen in the panel manifest. Sizes are
+  checked against GPT Image rules before anything is paid for, and xhigh/max
+  quality is offered only for gpt-image-2.5 and later.
+  - When the returned image is smaller than requested, the chat card and the
+    task panel show requested → actual size.
+  - A cancel that arrives after the image was generated saves the image
+    first and says where it is.
+  - Chat reference images are scaled to a 2048 px long side before upload.
+- **Multi-machine compute** — the cluster page and Remote control show each
+  computer's CPU, memory, GPU and disk load (only peers on 0.4.98 or later
+  are asked). Leases detect a lost machine and reconnect, shards can retry,
+  and shards are placed by CPU, memory and GPU needs.
+  - Work from other computers runs at low priority under a memory cap, and
+    the owner comes first: "only while idle" and "pause on battery" hand
+    running shards back without charging them.
+  - Joining a pairing through the managed gateway proves the account; the
+    account credential is sent only to the managed gateway, never to a
+    gateway named inside a pairing link.
+- **Remote control** — a paired phone can send one JPEG (at most 60 KiB)
+  with a chat message; the image is part of the idempotent request.
+- **Computer use review fixes** — a UWP frame is judged by the app it hosts
+  (protected when that cannot be resolved); elements of protected processes
+  are skipped with their subtrees, and a window embedding a protected child
+  window cannot be captured; processes running above the helper's integrity
+  level are protected. Approvals are bound to the session and tool call, and
+  a timed-out helper is restarted. In computer-use mode plugin pages receive
+  neither the plan nor the last reply and cannot ask the chat.
+- **Project brief card** — redesigned around the current focus and goal with
+  details one click away; drift from the main line comes first, the
+  placeholder mission is hidden, the Reviewer switch sits in the header and a
+  bar shows context usage.
+- **Models and composer** — GPT-6 Astra reasoning levels start at low (it
+  requires reasoning); the composer and model menu use fills and spacing
+  instead of outlines.
+- **Cleanup** — file edits and the change ledger build patches through one
+  shared module; three-way merge of external changes and session-file
+  scanning drop their duplicated loops; the unused literature `MathText`
+  component and PDF find-highlight layer are removed.
+
 ## v0.4.97 (2026-12-07)
 
 - **Multi-machine compute (official `cluster` plugin, off by default)** — one

@@ -16,10 +16,14 @@
 //! - Every attempt carries the shard's `run_seq`. A result whose job is not the
 //!   shard's current attempt is stale and ignored, so a worker that reappears
 //!   after its shard was moved cannot overwrite the newer run.
-//! - Only `Lost` (never ran, or ran somewhere unreachable) is moved to another
-//!   node. A failure of the user's code is recorded as is: verification needs
-//!   to see real failures.
+//! - `Lost` (never ran, or ran somewhere unreachable) is moved to another
+//!   node. A failure of the user's code is recorded as is — verification needs
+//!   to see real failures — unless the batch asked for `retries`, which rerun a
+//!   failed or timed-out shard, preferably on another machine.
 //! - `replicate` places every replica on a different machine.
+//! - A shard is placed only where its declared CPUs, memory and GPUs are free;
+//!   a shard that names none takes the node's fair share of CPUs
+//!   (logical CPUs / parallel limit), so slots and CPUs agree.
 
 use remote_protocol::{
     ComputeArtifact, ComputeJobId, ComputeJobStatus, ComputeResourceLimits, ComputeResultManifest,
@@ -40,6 +44,8 @@ pub const MAX_SHARDS: usize = 256;
 pub const MAX_REPLICAS: usize = 16;
 /// How many times a shard may be moved after its node was lost.
 pub const MAX_REASSIGNMENTS: u32 = 2;
+/// Upper bound on `BatchSpec::retries`.
+pub const MAX_RETRIES: u32 = 3;
 const BATCHES_DIR: &str = "batches";
 const BATCH_FILE: &str = "batch.json";
 const SUMMARY_FILE: &str = "summary.json";
@@ -91,6 +97,30 @@ pub struct BatchSpec {
     /// Relative tolerance when `replicate` compares numeric metrics.
     #[serde(default)]
     pub metric_tolerance: Option<f64>,
+    /// What every shard needs on the machine that runs it.
+    #[serde(default)]
+    pub resources: ShardResources,
+    /// How often a failed or timed-out shard is run again (0 = never).
+    #[serde(default)]
+    pub retries: u32,
+}
+
+/// What one shard needs on the machine that runs it. Unset CPUs mean the
+/// node's fair share; GPUs are CUDA devices.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShardResources {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gpus: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,6 +193,15 @@ pub struct Attempt {
     pub finished_at_unix_ms: Option<i64>,
     #[serde(default)]
     pub result: Option<AttemptResult>,
+    /// CPUs reserved on the node while this attempt runs (0 in records from
+    /// before reservations: count the node's fair share).
+    #[serde(default)]
+    pub cpus: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
+    /// CUDA device indices given to this attempt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpu_indices: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +218,12 @@ pub struct ShardRecord {
     pub attempts: Vec<Attempt>,
     #[serde(default)]
     pub note: Option<String>,
+    /// Retries of a failed or timed-out run used so far.
+    #[serde(default)]
+    pub retries_used: u32,
+    /// The node the last failed run used; a retry prefers another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avoid_node: Option<String>,
 }
 
 impl ShardRecord {
@@ -231,6 +276,41 @@ pub struct NodeAvailability {
     pub online: bool,
     pub free_slots: usize,
     pub logical_cpus: usize,
+    /// CPUs a shard that names none is given: logical CPUs / parallel limit.
+    pub default_cpus: usize,
+    /// CPUs not reserved by running batch attempts.
+    pub free_cpus: usize,
+    /// Physical memory, when known; unknown memory is not checked.
+    pub memory_bytes: Option<u64>,
+    /// Memory not reserved by running batch attempts, when known.
+    pub free_memory_bytes: Option<u64>,
+    /// CUDA devices, when known. A shard that needs GPUs only goes where
+    /// they are known to exist.
+    pub gpu_count: Option<usize>,
+    /// CUDA device indices not given to a running attempt.
+    pub free_gpus: Vec<usize>,
+}
+
+impl NodeAvailability {
+    /// A node with `slots` free slots and nothing else known or reserved.
+    #[must_use]
+    pub fn with_slots(node_id: &str, node_name: &str, online: bool, slots: usize, logical_cpus: usize, parallel_limit: usize) -> Self {
+        let logical_cpus = logical_cpus.max(1);
+        let default_cpus = (logical_cpus / parallel_limit.max(1)).max(1);
+        Self {
+            node_id: node_id.to_string(),
+            node_name: node_name.to_string(),
+            online,
+            free_slots: slots,
+            logical_cpus,
+            default_cpus,
+            free_cpus: logical_cpus,
+            memory_bytes: None,
+            free_memory_bytes: None,
+            gpu_count: None,
+            free_gpus: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +319,12 @@ pub struct Placement {
     pub run_seq: u32,
     pub node_id: String,
     pub node_name: String,
+    /// CPUs reserved (also exported as the thread-count variables).
+    pub cpus: usize,
+    /// Memory reserved and enforced as the attempt's memory limit.
+    pub memory_bytes: Option<u64>,
+    /// CUDA devices given to the attempt (`CUDA_VISIBLE_DEVICES`).
+    pub gpu_indices: Vec<usize>,
 }
 
 /// What happened when a job's terminal result was reported.
@@ -260,6 +346,17 @@ pub enum AttemptOutcome {
 pub fn expand_shards(spec: &BatchSpec) -> Result<Vec<ShardSpec>, BatchError> {
     if spec.display_name.trim().is_empty() {
         return Err(BatchError::Invalid("displayName is empty".into()));
+    }
+    if spec.retries > MAX_RETRIES {
+        return Err(BatchError::Invalid(format!(
+            "retries must be at most {MAX_RETRIES}"
+        )));
+    }
+    if spec.resources.cpus == Some(0) {
+        return Err(BatchError::Invalid("resources.cpus must be at least 1".into()));
+    }
+    if spec.resources.memory_bytes == Some(0) {
+        return Err(BatchError::Invalid("resources.memory must be above 0".into()));
     }
     if let Some(tolerance) = spec.metric_tolerance {
         if !(0.0..=1.0).contains(&tolerance) {
@@ -423,6 +520,43 @@ pub fn shard_job(
     (workload, environment)
 }
 
+/// Thread-count variables numeric libraries read (`OpenMP`, MKL, `OpenBLAS`,
+/// `NumExpr`, Accelerate). Without them each shard would start one thread per
+/// core and shards sharing a machine would oversubscribe it.
+pub const THREAD_ENV_VARS: [&str; 5] = [
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+];
+
+/// Export what `placement` reserved: `SOMNIQ_CPUS`, the thread-count
+/// variables (unless the batch set them itself) and, for GPU shards,
+/// `CUDA_VISIBLE_DEVICES` in `nvidia-smi` (PCI bus) order.
+pub fn apply_placement_environment(
+    environment: &mut BTreeMap<String, String>,
+    placement: &Placement,
+) {
+    let cpus = placement.cpus.max(1).to_string();
+    environment.insert("SOMNIQ_CPUS".into(), cpus.clone());
+    for name in THREAD_ENV_VARS {
+        environment.entry(name.to_string()).or_insert_with(|| cpus.clone());
+    }
+    if !placement.gpu_indices.is_empty() {
+        environment.insert("CUDA_DEVICE_ORDER".into(), "PCI_BUS_ID".into());
+        environment.insert(
+            "CUDA_VISIBLE_DEVICES".into(),
+            placement
+                .gpu_indices
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Scheduling
 // ---------------------------------------------------------------------------
@@ -455,6 +589,8 @@ impl BatchRecord {
                     excluded_nodes: BTreeSet::new(),
                     attempts: Vec::new(),
                     note: None,
+                    retries_used: 0,
+                    avoid_node: None,
                 })
                 .collect(),
             session_id: None,
@@ -486,46 +622,113 @@ impl BatchRecord {
                 || !self.replica_nodes(shard.spec.index).contains(&node.node_id))
     }
 
+    /// CPUs a shard of this batch takes on `node`.
+    fn cpus_on(&self, node: &NodeAvailability) -> usize {
+        self.spec.resources.cpus.unwrap_or(node.default_cpus).max(1)
+    }
+
+    /// Whether the shard could ever run on `node` as far as its size goes.
+    /// Offline nodes are given the benefit of the doubt: what they have is
+    /// learned when they come back.
+    fn could_fit(&self, node: &NodeAvailability) -> bool {
+        if !node.online {
+            return true;
+        }
+        let needs = &self.spec.resources;
+        self.cpus_on(node) <= node.logical_cpus
+            && needs
+                .memory_bytes
+                .is_none_or(|memory| node.memory_bytes.is_none_or(|total| memory <= total))
+            && (needs.gpus == 0 || node.gpu_count.is_some_and(|count| needs.gpus <= count))
+    }
+
     /// Choose nodes for queued shards. Does not change the record: the caller
     /// submits each placement and then calls [`Self::start_attempt`].
     ///
-    /// Shards with no eligible node among `nodes` — even offline ones — can
-    /// never run; they are settled as `Lost` here.
+    /// Shards with no eligible node among `nodes` — even offline ones — that
+    /// is also big enough can never run; they are settled as `Lost` here.
+    #[allow(clippy::too_many_lines)] // one placement pass; splitting it scatters the bookkeeping
     pub fn plan(&mut self, nodes: &[NodeAvailability]) -> Vec<Placement> {
+        struct Free {
+            slots: usize,
+            cpus: usize,
+            memory: Option<u64>,
+            gpus: Vec<usize>,
+        }
         if self.status != BatchStatus::Running {
             return Vec::new();
         }
-        let mut free: BTreeMap<&str, usize> = nodes
+        let mut free: BTreeMap<&str, Free> = nodes
             .iter()
             .filter(|node| node.online)
-            .map(|node| (node.node_id.as_str(), node.free_slots))
+            .map(|node| {
+                (
+                    node.node_id.as_str(),
+                    Free {
+                        slots: node.free_slots,
+                        cpus: node.free_cpus,
+                        memory: node.free_memory_bytes,
+                        gpus: node.free_gpus.clone(),
+                    },
+                )
+            })
             .collect();
+        let needs = self.spec.resources.clone();
+        let fits_now = |node: &NodeAvailability, room: &Free| {
+            room.slots > 0
+                && self.cpus_on(node) <= room.cpus
+                && needs
+                    .memory_bytes
+                    .is_none_or(|memory| room.memory.is_none_or(|left| memory <= left))
+                && needs.gpus <= room.gpus.len()
+                && (needs.gpus == 0 || node.gpu_count.is_some())
+        };
         let mut placements = Vec::new();
         let mut claimed_by_replicas: BTreeSet<String> = BTreeSet::new();
         let mut unplaceable = Vec::new();
         for shard in self.shards.iter().filter(|s| s.state == ShardState::Queued) {
-            if !nodes.iter().any(|node| self.eligible(shard, node)) {
+            if !nodes
+                .iter()
+                .any(|node| self.eligible(shard, node) && self.could_fit(node))
+            {
                 unplaceable.push(shard.spec.index);
                 continue;
             }
             let best = nodes
                 .iter()
-                .filter(|node| node.online && free.get(node.node_id.as_str()).copied() > Some(0))
+                .filter(|node| {
+                    node.online
+                        && free
+                            .get(node.node_id.as_str())
+                            .is_some_and(|room| fits_now(node, room))
+                })
                 .filter(|node| self.eligible(shard, node))
                 .filter(|node| {
                     self.spec.mode != BatchMode::Replicate
                         || !claimed_by_replicas.contains(&node.node_id)
                 })
                 .max_by(|a, b| {
-                    free[a.node_id.as_str()]
-                        .cmp(&free[b.node_id.as_str()])
+                    let avoided = |node: &NodeAvailability| {
+                        shard.avoid_node.as_deref() == Some(node.node_id.as_str())
+                    };
+                    // A retry goes elsewhere when it can.
+                    avoided(b)
+                        .cmp(&avoided(a))
+                        .then(free[a.node_id.as_str()].slots.cmp(&free[b.node_id.as_str()].slots))
                         .then(a.logical_cpus.cmp(&b.logical_cpus))
                         // Deterministic: lower id wins a tie.
                         .then(b.node_id.cmp(&a.node_id))
                 });
             if let Some(node) = best {
-                if let Some(slots) = free.get_mut(node.node_id.as_str()) {
-                    *slots -= 1;
+                let cpus = self.cpus_on(node);
+                let mut gpu_indices = Vec::new();
+                if let Some(room) = free.get_mut(node.node_id.as_str()) {
+                    room.slots -= 1;
+                    room.cpus -= cpus;
+                    if let (Some(left), Some(memory)) = (room.memory.as_mut(), needs.memory_bytes) {
+                        *left -= memory;
+                    }
+                    gpu_indices = room.gpus.drain(..needs.gpus).collect();
                 }
                 if self.spec.mode == BatchMode::Replicate {
                     claimed_by_replicas.insert(node.node_id.clone());
@@ -535,15 +738,21 @@ impl BatchRecord {
                     run_seq: shard.run_seq + 1,
                     node_id: node.node_id.clone(),
                     node_name: node.node_name.clone(),
+                    cpus,
+                    memory_bytes: needs.memory_bytes,
+                    gpu_indices,
                 });
             }
         }
         for index in unplaceable {
             let replicate = self.spec.mode == BatchMode::Replicate;
+            let sized = needs != ShardResources::default();
             if let Some(shard) = self.shards.get_mut(index) {
                 shard.state = ShardState::Lost;
                 shard.note = Some(if replicate {
                     "no further distinct machine is available for this replica".into()
+                } else if sized {
+                    "no eligible machine has the CPUs, memory or GPUs this shard needs".into()
                 } else {
                     "no eligible machine is available for this shard".into()
                 });
@@ -571,6 +780,9 @@ impl BatchRecord {
             status: ComputeJobStatus::Queued,
             finished_at_unix_ms: None,
             result: None,
+            cpus: placement.cpus,
+            memory_bytes: placement.memory_bytes,
+            gpu_indices: placement.gpu_indices.clone(),
         });
         self.updated_at_unix_ms = now_unix_ms;
     }
@@ -622,6 +834,14 @@ impl BatchRecord {
         self.updated_at_unix_ms = now_unix_ms;
         let state = match status {
             ComputeJobStatus::Succeeded => ShardState::Succeeded,
+            ComputeJobStatus::Failed | ComputeJobStatus::TimedOut
+                if shard.retries_used < self.spec.retries =>
+            {
+                shard.retries_used += 1;
+                shard.avoid_node = Some(node_id);
+                shard.state = ShardState::Queued;
+                return AttemptOutcome::Requeued;
+            }
             ComputeJobStatus::Failed => ShardState::Failed,
             ComputeJobStatus::TimedOut => ShardState::TimedOut,
             ComputeJobStatus::Cancelled => ShardState::Cancelled,
@@ -706,6 +926,16 @@ impl BatchRecord {
             .filter(|shard| shard.state == ShardState::Running)
             .filter(|shard| shard.current_attempt().is_some_and(|a| a.node_id == node_id))
             .count()
+    }
+
+    /// Running attempts with the node they run on and what they reserve there.
+    #[must_use]
+    pub fn running_attempts(&self) -> Vec<&Attempt> {
+        self.shards
+            .iter()
+            .filter(|shard| shard.state == ShardState::Running)
+            .filter_map(ShardRecord::current_attempt)
+            .collect()
     }
 
     /// Running attempts, for reconciling against the job ledger.

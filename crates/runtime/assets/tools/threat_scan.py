@@ -8,7 +8,7 @@ This module is the cheap, deterministic FIRST layer of ARIS's two-layer defense:
 
   layer 1 (this file) — regex, fail-closed, no model. A poisoned model cannot
                         talk its way past a regex. Blocks overt injection.
-  layer 2 (the jury)  — cross-model review (codex/gemini) catches semantic
+  layer 2 (the jury)  — cross-model review (`LlmReview`) catches semantic
                         poisoning a regex can't (see injection-hygiene.md).
 
 A clean scan is NOT a safety acquittal — only the absence of known-bad strings.

@@ -54,6 +54,11 @@ export interface ComputerUseState {
   respondAccess: (toolUseId: string, hwnd: number | null) => Promise<void>;
 }
 
+/** Tool use ids are model-generated: a request is named by its session too. */
+function sameRequest(a: { sessionId: string; toolUseId: string }, b: { sessionId: string; toolUseId: string }): boolean {
+  return a.sessionId === b.sessionId && a.toolUseId === b.toolUseId;
+}
+
 async function subscribe<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
   const { listen } = await import("@tauri-apps/api/event");
   return listen<T>(event, (message) => handler(message.payload));
@@ -113,10 +118,10 @@ export function useComputerUse(
     // above still show the current state.
     subscribe<ControlStatus>("computer-control-changed", setControl).then(keep).catch(() => undefined);
     subscribe<ComputerAccessRequest>("computer-access-request", (request) =>
-      setRequests((current) => [...current.filter((item) => item.toolUseId !== request.toolUseId), request]),
+      setRequests((current) => [...current.filter((item) => !sameRequest(item, request)), request]),
     ).then(keep).catch(() => undefined);
-    subscribe<{ toolUseId: string }>("computer-access-resolved", ({ toolUseId }) =>
-      setRequests((current) => current.filter((item) => item.toolUseId !== toolUseId)),
+    subscribe<{ sessionId: string; toolUseId: string }>("computer-access-resolved", (resolved) =>
+      setRequests((current) => current.filter((item) => !sameRequest(item, resolved))),
     ).then(keep).catch(() => undefined);
     return () => {
       live = false;
@@ -151,17 +156,18 @@ export function useComputerUse(
     }
   }, [onError]);
 
+  // The card on screen is always this session's (`pendingAccess` below).
   const respondAccess = useCallback(
     async (toolUseId: string, hwnd: number | null) => {
-      setRequests((current) => current.filter((item) => item.toolUseId !== toolUseId));
+      setRequests((current) => current.filter((item) => !sameRequest(item, { sessionId, toolUseId })));
       if (!isTauri()) return;
       try {
-        await computerAccessRespond(toolUseId, hwnd);
+        await computerAccessRespond(sessionId, toolUseId, hwnd);
       } catch (error) {
         onError(String(error));
       }
     },
-    [onError],
+    [onError, sessionId],
   );
 
   const controlling = Boolean(control?.active && control.sessionIds.includes(sessionId));
@@ -275,9 +281,9 @@ export function ComputerAccessCard({
       <p className="chat-computer-access-note">
         {tr(
           language,
-          `只读：能读取所选窗口的控件文字和截图，不能点击或输入；本轮结束后失效。这些内容会发送给 ${request.model}。窗口列表只给你看，模型看不到。`,
-          `Read-only: it can read the chosen window's controls and take screenshots of it, never click or type; access ends with this turn. That content is sent to ${request.model}. Only you see this list.`,
-          `Solo lectura: puede leer los controles de la ventana elegida y capturarla, nunca hacer clic ni escribir; el acceso termina con este turno. Ese contenido se envía a ${request.model}. Solo tú ves esta lista.`,
+          `只读：能读取所选窗口的控件文字和截图，不能点击或输入；本轮结束后失效。这些内容会发送给 ${request.model}；对话过长需要压缩时，也会交给同一服务的摘要模型。窗口原文不会交给审查模型或插件页面，也不会写入项目记忆。窗口列表只给你看，模型看不到。`,
+          `Read-only: it can read the chosen window's controls and take screenshots of it, never click or type; access ends with this turn. That content is sent to ${request.model}, and to the same service's summary model if the conversation has to be compacted. The raw window content is not given to the reviewer model or plugin pages, and is not saved to project memory. Only you see this list.`,
+          `Solo lectura: puede leer los controles de la ventana elegida y capturarla, nunca hacer clic ni escribir; el acceso termina con este turno. Ese contenido se envía a ${request.model}, y al modelo de resumen del mismo servicio si hay que compactar la conversación. El contenido original de la ventana no se entrega al modelo revisor ni a las páginas de complementos, ni se guarda en la memoria del proyecto. Solo tú ves esta lista.`,
         )}
       </p>
       <ul className="chat-computer-access-list">
@@ -305,9 +311,9 @@ export function ComputerAccessCard({
         <p className="chat-computer-access-hidden">
           {tr(
             language,
-            `另有 ${request.hiddenByPolicy} 个窗口不能被查看，已隐藏（SomniQ 自身、系统与凭据界面、密码管理器、聊天邮件、远程桌面、其他 AI 客户端）。`,
-            `${request.hiddenByPolicy} more windows cannot be viewed and are hidden (SomniQ itself, system and credential screens, password managers, chat and mail, remote desktop, other AI clients).`,
-            `Otras ${request.hiddenByPolicy} ventanas no se pueden ver y están ocultas (SomniQ, pantallas del sistema y credenciales, gestores de contraseñas, chat y correo, escritorio remoto, otros clientes de IA).`,
+            `另有 ${request.hiddenByPolicy} 个窗口不能被查看，已隐藏（SomniQ 自身、系统与凭据界面、密码管理器、聊天邮件、远程桌面与虚拟机、其他 AI 客户端、以管理员身份运行的程序）。`,
+            `${request.hiddenByPolicy} more windows cannot be viewed and are hidden (SomniQ itself, system and credential screens, password managers, chat and mail, remote desktops and virtual machines, other AI clients, programs running as administrator).`,
+            `Otras ${request.hiddenByPolicy} ventanas no se pueden ver y están ocultas (SomniQ, pantallas del sistema y credenciales, gestores de contraseñas, chat y correo, escritorios remotos y máquinas virtuales, otros clientes de IA, programas ejecutados como administrador).`,
           )}
         </p>
       ) : null}

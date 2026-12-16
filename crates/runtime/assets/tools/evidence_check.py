@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic evidence pre-check for ARIS claim audits.
 
-Before spending a cross-model (codex) call to judge whether a claim is supported,
+Before spending a cross-model `LlmReview` call to judge whether a claim is supported,
 mechanically verify the claim's CITED EVIDENCE actually exists: does the source
 file exist, and does the cited number/string actually appear in it? This catches
 HALLUCINATED evidence ("claim X is supported by results/eval.json: 73.2") for
@@ -15,7 +15,8 @@ reconcile-classifier) made into a two-stage gate:
     stage 1 (this file)  deterministic. Catches HALLUCINATION — the cited path
                          is missing, or the cited value is not in the source.
                          Cheap, no model, fail-closed (favors false-negative).
-    stage 2 (the jury)   cross-model (codex/gemini). Catches WRONG-BUT-REAL — the
+    stage 2 (the jury)   cross-model (`LlmReview`, the Reviewer model chosen in
+                         Settings). Catches WRONG-BUT-REAL — the
                          number IS in the file, but it doesn't support the claim.
 
 A `verified` here means ONLY "the cited evidence exists" — NOT "the claim is

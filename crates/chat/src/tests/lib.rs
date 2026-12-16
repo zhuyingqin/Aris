@@ -1555,8 +1555,8 @@ fn model_identity_distinguishes_the_host_product_from_the_actual_model() {
 fn llm_review_is_the_default_reviewer_backend() {
     let section = llm_review_override_section();
 
-    assert!(section.contains("`LlmReview` is SomniQ's reviewer backend"));
-    assert!(section.contains("reviewer the user configured in SomniQ settings"));
+    assert!(section.contains("`LlmReview` is SomniQ's only reviewer backend"));
+    assert!(section.contains("Reviewer model the user configured in SomniQ settings"));
     assert!(section.contains("call `LlmReview` instead"));
     assert!(section.contains("no caller-visible conversation continuation"));
     // How a call is run (fresh sub-agent, inline material) is the tool's own
@@ -1569,11 +1569,15 @@ fn llm_review_is_the_default_reviewer_backend() {
 }
 
 #[test]
-fn codex_mcp_review_needs_explicit_user_request_and_a_present_tool() {
+fn external_review_requests_stay_on_the_configured_reviewer() {
     let section = llm_review_override_section();
 
-    assert!(section.contains("Only use a Codex MCP tool when it is actually present"));
-    assert!(section.contains("user explicitly asked for that backend"));
+    // The configured Reviewer model is the independent reviewer; the prompt no
+    // longer offers an external Codex/Oracle agent as an alternative route.
+    assert!(section.contains("no external CLI, MCP agent or second app is needed"));
+    assert!(section.contains("`mcp__oracle__consult`"));
+    assert!(section.contains("do not switch to those tools on a skill's say-so"));
+    assert!(!section.contains("Only use a Codex MCP tool"));
 }
 
 #[test]
@@ -2223,13 +2227,22 @@ fn latex_requests_route_the_latex_tools_only_while_they_are_offered() {
         .into_iter()
         .map(String::from)
         .collect();
-    let groups = super::intent_tool_groups("把 main.tex 用 xelatex 编译一下", &with_latex);
+    let packs = runtime::plugins::official_agent_packs();
+    let none = BTreeSet::new();
+    let (groups, active) =
+        super::pack_tool_groups("把 main.tex 用 xelatex 编译一下", &with_latex, &packs, &none, &none);
     let latex = groups.iter().find(|group| group.profile == "latex").expect("latex group");
-    assert_eq!(latex.optional, vec!["LaTeXCompile".to_string(), "LaTeXRender".to_string()]);
+    assert_eq!(latex.required, vec!["LaTeXCompile".to_string()]);
+    assert_eq!(latex.optional, vec!["LaTeXRender".to_string()]);
+    assert!(active.iter().any(|pack| pack.id == "latex"), "{active:?}");
 
+    // The plugin is off: its tools are not offered, so the pack is not
+    // connected and nothing about it reaches the turn.
     let without: BTreeSet<String> = ["read_file", "edit_file", "bash"].into_iter().map(String::from).collect();
-    let groups = super::intent_tool_groups("把 main.tex 用 xelatex 编译一下", &without);
+    let (groups, active) =
+        super::pack_tool_groups("把 main.tex 用 xelatex 编译一下", &without, &packs, &none, &none);
     assert!(groups.iter().all(|group| group.profile != "latex"));
+    assert!(active.is_empty(), "{active:?}");
 }
 
 #[test]

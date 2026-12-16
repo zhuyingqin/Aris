@@ -47,11 +47,16 @@ export interface SomniImageSettingsView {
   model: string | null;
   models: string[];
   available: boolean;
+  /** Default resolution for requests that do not name one. */
+  size: string;
+  /** Default quality tier; `auto` sends none. */
+  quality: string;
 }
 
 export const somniImageSettings = (): Promise<SomniImageSettingsView> => invoke("somni_image_settings");
-export const somniImageSettingsSet = (enabled: boolean, model: string | null): Promise<SomniImageSettingsView> =>
-  invoke("somni_image_settings_set", { enabled, model });
+/** `size`/`quality: null` keep the saved defaults. */
+export const somniImageSettingsSet = (enabled: boolean, model: string | null, size: string | null = null, quality: string | null = null): Promise<SomniImageSettingsView> =>
+  invoke("somni_image_settings_set", { enabled, model, size, quality });
 
 /** A snap target: a top-level window clipped to this monitor, device pixels. */
 export interface ScreenshotWindowRegion {
@@ -498,6 +503,8 @@ export const computeNodeConfigSet = (
   imageHelpDailyLimit?: number,
   preferImageHelp?: boolean,
   acceptBatchJobs?: boolean,
+  ownerPolicy?: ComputeNodeConfig["ownerPolicy"],
+  pauseOnBattery?: boolean,
 ) => invoke<ComputeNodeConfig>("compute_node_config_set", {
   acceptRemoteJobs,
   acceptRemoteAgentChats,
@@ -506,6 +513,8 @@ export const computeNodeConfigSet = (
   imageHelpDailyLimit,
   preferImageHelp,
   acceptBatchJobs,
+  ownerPolicy,
+  pauseOnBattery,
 });
 export const imageAssistPublish = (
   displayName?: string,
@@ -2517,8 +2526,8 @@ export const computerControlStatus = () =>
   invoke<import("../computerControl/indicatorCopy").ControlStatus>("computer_control_status");
 export const computerControlStop = () => invoke<number>("computer_control_stop");
 /** Answer a window-access card: the chosen window's handle, or null to refuse. */
-export const computerAccessRespond = (toolUseId: string, hwnd: number | null) =>
-  invoke<void>("computer_access_respond", { toolUseId, hwnd });
+export const computerAccessRespond = (sessionId: string, toolUseId: string, hwnd: number | null) =>
+  invoke<void>("computer_access_respond", { sessionId, toolUseId, hwnd });
 export const computerAccessPending = (sessionId: string) =>
   invoke<import("../chat/ComputerUseControls").ComputerAccessRequest[]>("computer_access_pending", { sessionId });
 export const chatPermissionRespond = (promptId: string, allow: boolean) =>

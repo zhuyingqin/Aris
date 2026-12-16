@@ -27,6 +27,7 @@ import { retryNoticeView } from "./modelRetryNotice";
 import { textFromTurn } from "./model";
 import { useStore, type Language } from "../store";
 import { tr } from "../language";
+import { formatImageSize, imageQualityLabel } from "../imageModels";
 import { pluginAskSource } from "./pluginChatBridge";
 import { useDisclosure } from "./disclosureState";
 import { useOpenChatFile } from "./openChatFile";
@@ -333,6 +334,13 @@ function ToolCall({ block, imagePreviews }: { block: Extract<ChatBlock, { kind: 
           {somniImage ? (
             <div className="chat-oracle-web-result">
               {somniImage.model && <p>{tr(language, "绘图模型：", "Drawing model: ", "Modelo de dibujo: ")}{somniImage.model}</p>}
+              {(somniImage.size || somniImage.actual) && <p className={somniImage.sizeNote ? "chat-somni-image-size-short" : undefined}>
+                {tr(language, "分辨率：", "Resolution: ", "Resolución: ")}
+                {somniImage.size ? (somniImage.size === "auto" ? tr(language, "自动", "Auto", "Automático") : formatImageSize(somniImage.size)) : "—"}
+                {somniImage.actual && ` → ${somniImage.actual.width}×${somniImage.actual.height}`}
+                {` · ${tr(language, "画质：", "Quality: ", "Calidad: ")}${imageQualityLabel(somniImage.quality ?? "auto", (cn, en, es) => tr(language, cn, en, es))}`}
+                {somniImage.sizeNote && ` · ${tr(language, "低于请求尺寸，当前绘图通道可能限制了分辨率", "smaller than requested; the drawing channel may cap resolution", "menor que lo pedido; el canal de dibujo puede limitar la resolución")}`}
+              </p>}
               {somniImage.prompt && <p>{somniImage.prompt}</p>}
               {block.isError && <pre>{block.output}</pre>}
             </div>

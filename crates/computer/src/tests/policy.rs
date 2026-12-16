@@ -59,10 +59,52 @@ fn everything_else_requires_an_explicit_grant() {
         r"C:\Windows\explorer.exe",
         r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad\Notepad\Notepad.exe",
         r"E:\Program Files (x86)\WPSOffice\WPS Office\12.1.0.29690\office6\wps.exe",
-        r"C:\Windows\System32\ApplicationFrameHost.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator\CalculatorApp.exe",
     ] {
         assert_eq!(classify(image).tier, Tier::RequiresGrant, "{image}");
+        assert_eq!(classify_window(image).tier, Tier::RequiresGrant, "{image}");
     }
+}
+
+#[test]
+fn an_unresolved_uwp_frame_is_protected() {
+    // The platform layer swaps a frame for the app it hosts; a frame that is
+    // still itself (app minimized and detached) shows nothing identifiable.
+    let frame = r"C:\Windows\System32\ApplicationFrameHost.exe";
+    assert_eq!(classify(frame).tier, Tier::Protected);
+    // Settings and Windows Security run inside such frames.
+    for hosted in [
+        r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe",
+        r"C:\Windows\SystemApps\Microsoft.Windows.SecHealthUI\SecHealthUI.exe",
+    ] {
+        assert_eq!(classify(hosted).tier, Tier::Protected, "{hosted}");
+    }
+}
+
+#[test]
+fn virtual_machines_and_phone_link_are_protected() {
+    for image in [
+        r"C:\Windows\System32\vmconnect.exe",
+        r"C:\Program Files (x86)\VMware\VMware Workstation\vmware.exe",
+        r"C:\Program Files (x86)\VMware\VMware Player\vmplayer.exe",
+        r"C:\Program Files\Oracle\VirtualBox\VirtualBoxVM.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.YourPhone\PhoneExperienceHost.exe",
+    ] {
+        assert_eq!(classify(image).tier, Tier::Protected, "{image}");
+    }
+}
+
+#[test]
+fn webview2_is_protected_only_as_a_window_of_its_own() {
+    let webview = r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\143.0\msedgewebview2.exe";
+    // Inside an app's window it renders that app's content.
+    assert_eq!(classify(webview).tier, Tier::RequiresGrant);
+    // A top-level popup or DevTools window cannot be traced to its app.
+    assert_eq!(classify_window(webview).tier, Tier::Protected);
+    // Everything protected by name stays protected as a window.
+    assert_eq!(classify_window(r"C:\Program Files\Tencent\QQNT\QQ.exe").tier, Tier::Protected);
+    assert_eq!(classify_window(r"C:\Program Files\Google\Chrome\Application\chrome.exe").tier, Tier::ReadOnly);
+    assert_eq!(ELEVATED.tier, Tier::Protected);
 }
 
 #[test]

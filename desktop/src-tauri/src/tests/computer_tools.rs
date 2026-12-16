@@ -40,5 +40,70 @@ fn errors_tell_the_model_what_to_do_next() {
 fn only_chat_windows_could_answer_and_unknown_requests_are_refused() {
     // The registry starts empty: an answer to a request nobody is waiting
     // for is an error, never a silent grant.
-    assert!(computer_access_pending("nobody".into()).is_empty());
+    assert!(pending_waiting_for("nobody").is_empty());
+    assert!(is_chat_window("main") && is_chat_window("chat-companion"));
+    for label in ["computer-control-indicator-0", "computer-control-indicator-border", "plugin-page", ""] {
+        assert!(!is_chat_window(label), "{label}");
+    }
+}
+
+#[test]
+fn waiting_cards_are_kept_apart_by_session_even_with_the_same_tool_use_id() {
+    let (first, second) = ("cu-test-session-a", "cu-test-session-b");
+    let mut senders = Vec::new();
+    for session in [first, second] {
+        let (sender, receiver) = mpsc::channel();
+        senders.push(receiver);
+        pending_access().lock().unwrap().insert(
+            pending_key(session, "call_0"),
+            PendingAccess { payload: json!({ "sessionId": session, "toolUseId": "call_0" }), sender },
+        );
+    }
+    assert_eq!(pending_waiting_for(first), vec![json!({ "sessionId": first, "toolUseId": "call_0" })]);
+    assert_eq!(pending_waiting_for(second), vec![json!({ "sessionId": second, "toolUseId": "call_0" })]);
+    // An answer is looked up by both ids, so it reaches only its own card.
+    let mut pending = pending_access().lock().unwrap();
+    assert!(pending.remove(&pending_key(first, "call_0")).is_some());
+    assert!(pending.contains_key(&pending_key(second, "call_0")));
+    pending.remove(&pending_key(second, "call_0"));
+}
+
+fn granted(title: &str) -> Grant {
+    Grant { hwnd: 42, pid: 7, exe: "notepad.exe".into(), title: title.into() }
+}
+
+#[test]
+fn a_new_title_is_followed_except_where_it_means_other_content() {
+    let grant = granted("draft.txt - 记事本");
+    let same = json!({ "pid": 7, "exe": "notepad.exe", "tier": "requires_grant", "title": "draft.txt - 记事本" });
+    assert_eq!(check_grant(&grant, &same), GrantCheck::Keep(grant.clone()));
+    // An ordinary app: the indicator and result headers show the new title.
+    let renamed = json!({ "pid": 7, "exe": "notepad.exe", "tier": "requires_grant", "title": "*draft.txt - 记事本" });
+    assert_eq!(check_grant(&grant, &renamed), GrantCheck::Keep(granted("*draft.txt - 记事本")));
+    // A browser, terminal or IDE that changed title switched tab or document:
+    // the grant ends, and the new title is not passed on.
+    let browser = Grant { exe: "chrome.exe".into(), ..granted("Paper - Chrome") };
+    let switched = json!({ "pid": 7, "exe": "chrome.exe", "tier": "read_only", "title": "Inbox - Mail - Chrome" });
+    match check_grant(&browser, &switched) {
+        GrantCheck::End(error) => {
+            assert_eq!(error.code, "WINDOW_CHANGED");
+            assert!(!error.message.contains("Inbox"), "{}", error.message);
+        }
+        kept => panic!("{kept:?}"),
+    }
+}
+
+#[test]
+fn another_program_or_a_protected_window_ends_the_grant() {
+    let grant = granted("draft.txt - 记事本");
+    for current in [
+        json!({ "pid": 8, "exe": "notepad.exe", "tier": "requires_grant", "title": "draft.txt - 记事本" }),
+        json!({ "pid": 7, "exe": "applicationframehost.exe", "tier": "protected", "title": null }),
+        json!({ "pid": 7, "exe": "notepad.exe", "tier": "protected", "title": null }),
+    ] {
+        match check_grant(&grant, &current) {
+            GrantCheck::End(error) => assert_eq!(error.code, "WINDOW_CHANGED", "{current}"),
+            kept => panic!("{current}: {kept:?}"),
+        }
+    }
 }

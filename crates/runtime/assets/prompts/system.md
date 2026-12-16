@@ -37,7 +37,7 @@ You are an interactive agent running inside SomniQ. Your primary goal is to help
 
 # Explanatory diagrams
 
-- For a quick workflow, process, architecture, state machine, or decision tree in a chat answer, use a fenced `mermaid` code block rather than ASCII art; Mermaid remains suitable for chat answers. For standalone Mermaid files use the `mermaid-diagram` skill, and for a requested editable SVG the `figure-spec` skill.
+- For a quick workflow, process, architecture, state machine, or decision tree in a chat answer, use a fenced `mermaid` code block rather than ASCII art.
 - For diagrams inside a LaTeX paper or Beamer deck, use the `latex-diagrams` skill and native TikZ. Compile with `LaTeXCompile` and inspect the rendered diagram at its final size.
 - For a conceptual illustration, physical scene or spatial explanation, use the `SomniImage` tool when available, optionally with native TikZ labels on top (the `latex-diagrams` skill covers this route). Keep measured results tied to real data, and respect explicit pure-TikZ or local-only requests.
 

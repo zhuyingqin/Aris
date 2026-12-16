@@ -2990,7 +2990,10 @@ where
         &mut self,
         invocations: &[ToolInvocation],
     ) -> Vec<Result<ToolOutput, ToolError>> {
-        if !self.runs_as_parallel_batch(invocations) {
+        // Restricted modes always take the one-by-one path, which checks
+        // each call against the mode's allow-list (`execution` already makes
+        // them serial; this keeps the check from depending on that).
+        if self.source_only || self.computer_use || !self.runs_as_parallel_batch(invocations) {
             return invocations
                 .iter()
                 .map(|invocation| {
@@ -3729,9 +3732,10 @@ fn somni_image_tool_spec() -> tools::ToolSpec {
                 "files": {"type": "array", "maxItems": 16, "items": {"type": "string"},
                     "description": "Optional project-relative reference image paths. With references the images/edits API is used."},
                 "model": {"type": "string", "description": "Optional drawing model ID. Omit to use the drawing model selected in Settings > Models."},
-                "size": {"type": "string", "enum": ["auto", "1024x1024", "1536x1024", "1024x1536"],
-                    "description": "Defaults to 1024x1024. Landscape is 1536x1024 and portrait is 1024x1536."},
-                "quality": {"type": "string", "enum": ["auto", "low", "medium", "high"]},
+                "size": {"type": "string", "pattern": "^(auto|[0-9]{3,4}x[0-9]{3,4})$",
+                    "description": "Omit to use the resolution the user chose in Settings. Set it only when the user asks for a specific size, aspect ratio or 2K/4K. Presets: 1024x1024, 1536x1024 (landscape), 1024x1536 (portrait), 2048x2048, 2048x1152 (16:9), 1152x2048 (9:16), 3840x2160 (4K 16:9), 2160x3840 (4K 9:16). Custom WIDTHxHEIGHT needs both edges multiples of 16, longest edge at most 3840, ratio at most 3:1 and 655,360–8,294,400 pixels; gpt-image-1 models accept only the first three presets or auto. The service can return fewer pixels than requested; report the actual dimensions from the result."},
+                "quality": {"type": "string", "enum": ["auto", "low", "medium", "high", "xhigh", "max"],
+                    "description": "Omit to use the quality the user chose in Settings. Set it only when the user asks for a quality level. xhigh and max work only with gpt-image-2.5 and newer models; higher quality spends more quota."},
                 "n": {"type": "integer", "minimum": 1, "maximum": 4, "description": "Defaults to one image."}
             },
             "required": ["prompt"], "additionalProperties": false
@@ -5971,6 +5975,7 @@ pub(crate) async fn remote_chat_send_paired(
     session_id: String,
     project_id: String,
     message: String,
+    image_jpeg_base64: Option<String>,
     cancelled: Arc<AtomicBool>,
 ) -> Result<String, String> {
     // A phone may continue only a session surfaced by the current project's
@@ -5982,12 +5987,23 @@ pub(crate) async fn remote_chat_send_paired(
     }
 
     let model_override = crate::sessions::remote_chat_session_model(&project_id, &session_id)?;
+    let input = match image_jpeg_base64 {
+        Some(data) => ConversationMessage::user_blocks(vec![
+            ContentBlock::Text { text: message },
+            image_block_from_input(ChatImageInput {
+                name: None,
+                mime_type: "image/jpeg".to_string(),
+                data,
+            })?,
+        ]),
+        None => ConversationMessage::user_text(message),
+    };
 
     run_chat_turn_with_context(
         app,
         state,
         session_id,
-        ConversationMessage::user_text(message),
+        input,
         model_override,
         Some(project_id),
         false,
@@ -8035,6 +8051,13 @@ fn review_tool_trace(summary: &runtime::TurnSummary) -> String {
                 ..
             } = block
             {
+                // Screen content was agreed for the executor's model only;
+                // the reviewer judges the answer without the raw window.
+                let output = if crate::computer_tools::is_computer_tool(tool_name) {
+                    "(window content read with the user's consent; not shown to the reviewer)"
+                } else {
+                    output.as_str()
+                };
                 lines.push(format!(
                     "TOOL RESULT {tool_name} error={is_error}\n{}",
                     truncate_for_prompt(output, 6_000)
@@ -10215,11 +10238,18 @@ async fn run_chat_turn_with_context(
                         }
                     }
                 }
-                aris_chat::route_chat_tools_with_carry_forward(
+                // The packs connected to this project, official first: an
+                // official plugin that is off is no pack here, even one with
+                // no tools for the catalog to leave out. The Chat switches
+                // them on from their declarations alone.
+                let packs = runtime::connected_agent_packs(&worker_workspace);
+                aris_chat::route_chat_tools_with_packs(
                     &worker_user_text,
                     &mcp_bundle.tool_specs,
                     aris_chat::dynamic_tool_routing_mode(),
                     &carry_forward,
+                    &packs,
+                    &aris_chat::derive_session_skill_carry_forward(&session, 4),
                 )
             });
         reset_model_request_timings(&worker_session_id);
@@ -10238,6 +10268,11 @@ async fn run_chat_turn_with_context(
                     "activeTools": &routing.active_names,
                     "pinnedTools": &routing.pinned_names,
                     "reasons": &routing.reasons,
+                    "packs": routing.packs.iter().map(|pack| json!({
+                        "id": &pack.id,
+                        "origin": pack.origin,
+                        "source": pack.source.as_str(),
+                    })).collect::<Vec<_>>(),
                 }),
             );
         }
@@ -10477,6 +10512,10 @@ async fn run_chat_turn_with_context(
         } else {
             runtime
         };
+        let active_pack_ids = tool_routing
+            .as_ref()
+            .map(|routing| routing.packs.iter().map(|pack| pack.id.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
         let runtime = if let Some(routing) = tool_routing
             .filter(|routing| routing.mode == aris_chat::ToolRoutingMode::Active)
         {
@@ -10597,7 +10636,15 @@ async fn run_chat_turn_with_context(
             };
         }
         let review_user_anchor = user_message.clone();
-        runtime.set_turn_context(user_side_recall.take());
+        // The skills of the packs this request switched on ride with it, like
+        // the recall block: on this request only, never in the session, so
+        // earlier turns keep their cached prefix.
+        let pack_skills = runtime::render_pack_skill_briefs(&active_pack_ids);
+        let turn_context = match (pack_skills, user_side_recall.take()) {
+            (Some(skills), Some(recall)) => Some(format!("{skills}\n\n{recall}")),
+            (skills, recall) => skills.or(recall),
+        };
+        runtime.set_turn_context(turn_context);
         let summary_result = runtime.run_turn_message(user_message, permission_prompter!());
         // Recorded before the error branch: a turn that failed still published
         // tool schemas and still reached for deferred tools, and re-cutting the
@@ -11076,7 +11123,9 @@ async fn run_chat_turn_with_context(
     let _turn_scope = crate::chat_events::TurnTag::new(&session_id, &audit_turn_id).enter();
     crate::chat_events::record_session_snapshot(&session_id, "turn_done", &updated);
     crate::memory::settle_delivered_lessons(&session_id, &updated);
-    if capture_research_memory && !ephemeral && !workflow_mode && !autonomous_workflow {
+    // A computer-use turn read a window the user let one model service see
+    // for this turn; none of it is kept as project memory.
+    if capture_research_memory && !ephemeral && !workflow_mode && !autonomous_workflow && !computer_use {
         // L1 lessons are independent of the v2 pipeline mode: a turn whose
         // tool failure was recovered is queued for the batched writer.
         app.state::<crate::memory::MemoryState>().enqueue_lesson_turn(

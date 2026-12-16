@@ -11312,38 +11312,6 @@
   background: #eef2f5;
 }
 
-/* Hit overlay. Sits under the text layer so selecting text still works, and
-   uses multiply blending so the glyphs stay legible through the wash. */
-.typeset-pdf-search-layer {
-  position: absolute;
-  z-index: 1;
-  top: 0;
-  left: 0;
-  pointer-events: none;
-}
-
-.typeset-pdf-search-hit {
-  position: absolute;
-  border-radius: 2px;
-  background: rgb(255 214 92 / 46%);
-  mix-blend-mode: multiply;
-}
-
-.typeset-pdf-search-hit.active {
-  background: rgb(255 152 47 / 62%);
-  box-shadow: 0 0 0 1px rgb(214 108 0 / 70%);
-}
-
-/* Inverted pages darken everything; a multiply wash would vanish there. */
-.typeset-pdf-scroll.inverted .typeset-pdf-search-hit {
-  background: rgb(88 132 255 / 44%);
-  mix-blend-mode: screen;
-}
-
-.typeset-pdf-scroll.inverted .typeset-pdf-search-hit.active {
-  background: rgb(120 176 255 / 66%);
-}
-
 /* ── Code-mode hover tooltips (math preview, reference target) ───────────── */
 .cm-tooltip .cm-latex-tooltip {
   max-width: 460px;

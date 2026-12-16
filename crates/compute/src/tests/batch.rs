@@ -25,6 +25,8 @@ fn sweep_spec() -> BatchSpec {
         replicas: 0,
         nodes: None,
         metric_tolerance: None,
+        resources: ShardResources::default(),
+        retries: 0,
     }
 }
 
@@ -50,14 +52,23 @@ fn batch(spec: BatchSpec) -> BatchRecord {
     BatchRecord::new("b-1".into(), "p".into(), spec, shards, source(), 1)
 }
 
+/// A node where only slots bind: one CPU per unsized shard, enough of them.
 fn node(id: &str, slots: usize, cpus: usize) -> NodeAvailability {
-    NodeAvailability {
-        node_id: id.into(),
-        node_name: id.to_uppercase(),
-        online: true,
-        free_slots: slots,
-        logical_cpus: cpus,
-    }
+    let mut node = NodeAvailability::with_slots(id, &id.to_uppercase(), true, slots, cpus, cpus);
+    node.free_cpus = cpus.max(slots);
+    node
+}
+
+const GB: u64 = 1024 * 1024 * 1024;
+
+/// A node with known memory and CUDA devices, nothing reserved.
+fn sized_node(id: &str, slots: usize, cpus: usize, memory_gb: u64, gpus: usize) -> NodeAvailability {
+    let mut node = NodeAvailability::with_slots(id, &id.to_uppercase(), true, slots, cpus, slots);
+    node.memory_bytes = Some(memory_gb * GB);
+    node.free_memory_bytes = Some(memory_gb * GB);
+    node.gpu_count = Some(gpus);
+    node.free_gpus = (0..gpus).collect();
+    node
 }
 
 fn start_all(batch: &mut BatchRecord, placements: &[Placement]) -> Vec<ComputeJobId> {
@@ -346,4 +357,146 @@ fn the_store_round_trips_and_writes_a_summary_once_settled() {
     assert!(store.summary_path(&record.id).exists());
     assert_eq!(store.list().expect("list").len(), 1);
     assert!(store.get("../escape").is_err());
+}
+
+#[test]
+fn a_failed_shard_is_retried_elsewhere_only_when_the_batch_asks() {
+    // Without retries a failure is evidence and stays.
+    let mut plain = batch(replicate_spec(2));
+    let placed = plain.plan(&[node("a", 1, 4), node("b", 1, 4)]);
+    let jobs = start_all(&mut plain, &placed);
+    assert_eq!(
+        plain.finish_attempt(jobs[0], ComputeJobStatus::Failed, None, true, 3),
+        AttemptOutcome::Settled(ShardState::Failed)
+    );
+
+    let mut spec = sweep_spec();
+    spec.matrix = BTreeMap::from([("seed".into(), vec![json!(0)])]);
+    spec.retries = 2;
+    let mut retried = batch(spec);
+    let placed = retried.plan(&[node("a", 1, 4), node("b", 1, 2)]);
+    let first = start_all(&mut retried, &placed);
+    assert_eq!(retried.shards[0].attempts[0].node_id, "a", "more CPUs wins first");
+    assert_eq!(
+        retried.finish_attempt(first[0], ComputeJobStatus::TimedOut, None, true, 3),
+        AttemptOutcome::Requeued
+    );
+    // The retry prefers the other machine even though `a` is bigger...
+    let second = retried.plan(&[node("a", 1, 4), node("b", 1, 2)]);
+    assert_eq!(second[0].node_id, "b");
+    let second = start_all(&mut retried, &second);
+    retried.finish_attempt(second[0], ComputeJobStatus::Failed, None, true, 4);
+    // ...but goes back to `a` when nothing else is free.
+    let third = retried.plan(&[node("a", 1, 4)]);
+    assert_eq!(third[0].node_id, "a");
+    let third = start_all(&mut retried, &third);
+    assert_eq!(
+        retried.finish_attempt(third[0], ComputeJobStatus::Failed, None, true, 5),
+        AttemptOutcome::Settled(ShardState::Failed),
+        "two retries used up"
+    );
+    assert_eq!(retried.shards[0].attempts.len(), 3);
+    assert_eq!(retried.shards[0].reassignments, 0, "retries are not reassignments");
+    assert!(expand_shards(&BatchSpec { retries: MAX_RETRIES + 1, ..sweep_spec() }).is_err());
+}
+
+#[test]
+fn shards_are_placed_only_where_their_cpus_memory_and_gpus_are_free() {
+    let mut spec = sweep_spec();
+    spec.resources = ShardResources {
+        cpus: Some(4),
+        memory_bytes: Some(10 * GB),
+        gpus: 1,
+    };
+    let mut record = batch(spec);
+    let placements = record.plan(&[
+        // Plenty of slots, but 8 CPUs, 32 GB and 2 GPUs: two shards.
+        sized_node("ws", 8, 8, 32, 2),
+        // Enough CPUs and memory, no GPU.
+        sized_node("cpu-box", 8, 64, 256, 0),
+    ]);
+    assert_eq!(placements.len(), 2);
+    assert!(placements.iter().all(|placement| placement.node_id == "ws"));
+    assert_eq!(placements[0].gpu_indices, vec![0]);
+    assert_eq!(placements[1].gpu_indices, vec![1]);
+    assert_eq!(placements[0].cpus, 4);
+    assert_eq!(placements[0].memory_bytes, Some(10 * GB));
+    start_all(&mut record, &placements);
+    assert_eq!(record.running_attempts()[1].gpu_indices, vec![1]);
+    assert_eq!(record.running_attempts()[0].cpus, 4);
+
+    // A node whose GPUs are unknown takes no GPU shard; one that is offline
+    // keeps the shards waiting instead of declaring them unplaceable.
+    let mut unknown = NodeAvailability::with_slots("old", "OLD", true, 4, 16, 4);
+    unknown.free_cpus = 16;
+    let mut offline = unknown.clone();
+    offline.node_id = "away".into();
+    offline.online = false;
+    let mut waiting = batch(BatchSpec {
+        resources: ShardResources { gpus: 1, ..ShardResources::default() },
+        ..sweep_spec()
+    });
+    assert!(waiting.plan(&[unknown.clone(), offline]).is_empty());
+    assert!(waiting.shards.iter().all(|shard| shard.state == ShardState::Queued));
+    // With only the online, GPU-less view left, nothing can ever fit.
+    assert!(waiting.plan(&[sized_node("cpu-box", 8, 64, 256, 0)]).is_empty());
+    assert!(waiting.shards.iter().all(|shard| shard.state == ShardState::Lost));
+    assert!(waiting.shards[0].note.as_deref().unwrap_or("").contains("GPUs"));
+}
+
+#[test]
+fn unsized_shards_take_the_fair_share_of_cpus() {
+    // 16 CPUs over 4 slots: each unsized shard reserves 4.
+    let mut node = NodeAvailability::with_slots("a", "A", true, 4, 16, 4);
+    assert_eq!(node.default_cpus, 4);
+    node.free_cpus = 8; // two shards of another batch already reserve 8
+    let mut record = batch(sweep_spec());
+    let placements = record.plan(&[node]);
+    assert_eq!(placements.len(), 2);
+    assert!(placements.iter().all(|placement| placement.cpus == 4));
+}
+
+#[test]
+fn the_placement_exports_thread_counts_and_cuda_devices() {
+    let placement = Placement {
+        shard_index: 0,
+        run_seq: 1,
+        node_id: "ws".into(),
+        node_name: "WS".into(),
+        cpus: 4,
+        memory_bytes: None,
+        gpu_indices: vec![1, 3],
+    };
+    let mut environment = BTreeMap::from([("OMP_NUM_THREADS".to_string(), "2".to_string())]);
+    apply_placement_environment(&mut environment, &placement);
+    assert_eq!(environment["SOMNIQ_CPUS"], "4");
+    assert_eq!(environment["OMP_NUM_THREADS"], "2", "the batch's own setting wins");
+    assert_eq!(environment["MKL_NUM_THREADS"], "4");
+    assert_eq!(environment["CUDA_VISIBLE_DEVICES"], "1,3");
+    assert_eq!(environment["CUDA_DEVICE_ORDER"], "PCI_BUS_ID");
+
+    let mut cpu_only = BTreeMap::new();
+    apply_placement_environment(&mut cpu_only, &Placement { gpu_indices: Vec::new(), ..placement });
+    assert!(!cpu_only.contains_key("CUDA_VISIBLE_DEVICES"), "CPU shards see the GPUs untouched");
+}
+
+#[test]
+fn records_from_before_reservations_still_load() {
+    let mut record = batch(sweep_spec());
+    let placed = record.plan(&[node("a", 1, 4)]);
+    let jobs = start_all(&mut record, &placed);
+    let mut value = serde_json::to_value(&record).expect("json");
+    for shard in value["shards"].as_array_mut().expect("shards") {
+        let shard = shard.as_object_mut().expect("shard");
+        shard.remove("retriesUsed");
+        for attempt in shard["attempts"].as_array_mut().expect("attempts") {
+            attempt.as_object_mut().expect("attempt").remove("cpus");
+        }
+    }
+    value["spec"].as_object_mut().expect("spec").remove("retries");
+    value["spec"].as_object_mut().expect("spec").remove("resources");
+    let old: BatchRecord = serde_json::from_value(value).expect("old record loads");
+    assert_eq!(old.spec.retries, 0);
+    assert_eq!(old.running_attempts()[0].job_id, jobs[0]);
+    assert_eq!(old.running_attempts()[0].cpus, 0);
 }

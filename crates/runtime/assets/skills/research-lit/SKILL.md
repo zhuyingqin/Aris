@@ -18,7 +18,6 @@ this file only maps the stages. Each stage's mechanics live in its own skill.
 | Find | `/literature-search` | Library-first lookup (`LibraryRetrieve`, `KnowledgeSearch`), bounded `LiteratureSearch` / `LiteratureCitations`, related-work table + landscape, systematic protocol with preview and known-paper recall, composed mode |
 | Screen | `/literature-screen` | Title/abstract or full-text screening of a saved SearchRun in 40-paper Reviewer batches |
 | Ground | `/literature-evidence` | Page-quoted briefs, evidence notes and answer chains from confirmed screening |
-| Remember | `/research-wiki`, `/wiki-enrich` | Persistent paper/idea/claim graph and filled paper pages |
 | Single source | `/arxiv`, `/openalex` | Source-specific lookups and helpers |
 
 Callers such as `/idea-discovery` and `/idea-creator` invoke `/research-lit`

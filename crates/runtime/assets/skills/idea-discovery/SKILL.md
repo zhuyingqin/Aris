@@ -120,7 +120,7 @@ paper; PROCEED WITH CAUTION continues with its named risk.
 
 Ask for the strongest case, the named risks and the cheapest discriminating
 next experiment; the core hypothesis is not up for rewriting. Include negative
-and failed pilots. The conclusions go into an "External Critical Review"
+and failed pilots. The conclusions go into an "Independent Critical Review"
 section.
 
 ## Phase 4.5: Refine and plan
@@ -154,7 +154,7 @@ Finalize `idea-stage/IDEA_REPORT.md`:
 ## Literature Landscape
 ## Ranked Ideas
 ## Novelty Verification
-## External Critical Review
+## Independent Critical Review
 
 ### Idea 1: [title] — RECOMMENDED
 - Pilot: ...
@@ -175,7 +175,7 @@ Finalize `idea-stage/IDEA_REPORT.md`:
 ```
 
 The workflow is complete only when the landscape, ranked ideas, novelty
-verification and external review sections each have content and the
+verification and independent review sections each have content and the
 `refine-logs/` files exist. Otherwise mark the missing stage `BLOCKED: <stage>`
 in the report and say so; do not present it as complete.
 

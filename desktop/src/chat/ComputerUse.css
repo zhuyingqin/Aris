@@ -128,10 +128,14 @@
   border-top: 1px solid var(--border);
 }
 
+/* The title is what the user picks by: it keeps at least ~12em, and the
+   program name and tags wrap onto a second line in a narrow Chat window
+   rather than squeezing the title to one character. */
 .chat-computer-access-list label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 2px 8px;
   padding: 6px 8px;
   cursor: pointer;
   min-width: 0;
@@ -142,7 +146,7 @@
 }
 
 .chat-computer-access-title {
-  flex: 1;
+  flex: 1 1 12em;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

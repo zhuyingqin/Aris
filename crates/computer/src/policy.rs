@@ -84,10 +84,14 @@ const MESSAGING: &[&str] = &[
     "olk.exe",
     "foxmail.exe",
     "mailmaster.exe",
+    // Phone Link: the phone's text messages and notifications.
+    "phoneexperiencehost.exe",
+    "yourphone.exe",
 ];
 
-/// Remote-desktop clients drive another machine; other AI agents' clients
-/// have their own approval surfaces `SomniQ` must never answer.
+/// Remote-desktop clients and virtual-machine consoles show another
+/// machine's whole screen; other AI agents' clients have their own approval
+/// surfaces `SomniQ` must never answer.
 const REMOTE_AND_AGENTS: &[&str] = &[
     "rustdesk.exe",
     "teamviewer.exe",
@@ -96,6 +100,10 @@ const REMOTE_AND_AGENTS: &[&str] = &[
     "sunloginclient.exe",
     "mstsc.exe",
     "parsecd.exe",
+    "vmconnect.exe",
+    "vmware.exe",
+    "vmplayer.exe",
+    "virtualboxvm.exe",
     "claude.exe",
     "chatgpt.exe",
     "doubao.exe",
@@ -186,7 +194,7 @@ pub fn classify(image_path: &str) -> Classification {
     if REMOTE_AND_AGENTS.contains(&name) {
         return Classification {
             tier: Tier::Protected,
-            reason: "远程桌面或其他 AI Agent 客户端",
+            reason: "远程桌面、虚拟机控制台或其他 AI Agent 客户端",
         };
     }
     if BROWSERS.contains(&name) {
@@ -202,9 +210,13 @@ pub fn classify(image_path: &str) -> Classification {
         };
     }
     if name == "applicationframehost.exe" {
+        // The platform layer classifies a UWP frame by the app hosted in it
+        // (Settings, Windows Security, Phone Link run this way). Reaching
+        // here means that app could not be found, e.g. while it is
+        // minimized and suspended, so nothing says what the frame shows.
         return Classification {
-            tier: Tier::RequiresGrant,
-            reason: "UWP 外框进程：真实应用在子窗口里，身份要按子窗口的进程判定",
+            tier: Tier::Protected,
+            reason: "UWP 应用外框：确定不了里面是哪个程序（常见于最小化时），按禁区处理",
         };
     }
     Classification {
@@ -212,6 +224,29 @@ pub fn classify(image_path: &str) -> Classification {
         reason: "未在内置清单中：看需要同意，操作需要先加入允许清单",
     }
 }
+
+/// A top-level window's tier. Stricter than [`classify`], which also judges
+/// the processes behind individual elements: a `WebView2` browser process
+/// renders the content of many apps (`SomniQ` included), so inside a window
+/// it is that app's content, but a top-level window of its own (a popup or
+/// `DevTools`) cannot be traced to the app that opened it.
+#[must_use]
+pub fn classify_window(image_path: &str) -> Classification {
+    if exe_file_name(image_path) == "msedgewebview2.exe" {
+        return Classification {
+            tier: Tier::Protected,
+            reason: "独立的 WebView2 窗口：看不出属于哪个应用（可能是 SomniQ 自己的弹窗或开发者工具）",
+        };
+    }
+    classify(image_path)
+}
+
+/// A process running at a higher integrity level than the helper, i.e. as
+/// administrator while `SomniQ` is not.
+pub const ELEVATED: Classification = Classification {
+    tier: Tier::Protected,
+    reason: "以管理员身份运行（或权限级别读不到）的程序",
+};
 
 /// The only windows the R0 action probe may act on: the PowerShell-hosted
 /// fixture window. Both the title prefix and the host process must match, so

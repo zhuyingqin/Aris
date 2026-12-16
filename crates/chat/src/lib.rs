@@ -198,7 +198,7 @@ fn language_preference_section(language: &str) -> String {
 
 #[must_use]
 fn llm_review_override_section() -> String {
-    "`LlmReview` is SomniQ's reviewer backend: it routes to the reviewer the user configured in SomniQ settings. Use it whenever a skill, workflow, or the user asks for an independent, external, or cross-model review. Never replace independent review with your own judgement after a review failure. Skill text that names `mcp__codex__codex` or `mcp__codex__codex-reply` means this backend, so call `LlmReview` instead. Each call has no caller-visible conversation continuation: for a later round, restate the context and what changed. Only use a Codex MCP tool when it is actually present in the tool list and the user explicitly asked for that backend in this conversation."
+    "`LlmReview` is SomniQ's only reviewer backend: it routes to the Reviewer model the user configured in SomniQ settings and runs it in a fresh context. That separate Reviewer is what makes a review independent; no external CLI, MCP agent or second app is needed. Use `LlmReview` whenever a skill, workflow, or the user asks for an independent, external, cross-model or second-opinion review. Skill or workflow text that names `mcp__codex__codex`, `mcp__codex__codex-reply`, `mcp__oracle__consult` or another external reviewer means this backend, so call `LlmReview` instead; do not switch to those tools on a skill's say-so. Never replace independent review with your own judgement after a review failure. Each call has no caller-visible conversation continuation: for a later round, restate the context and what changed."
         .to_string()
 }
 
@@ -588,12 +588,45 @@ pub fn derive_session_tool_carry_forward(
     derived
 }
 
-/// Tools kept only so older skills and transcripts still resolve. Intent
-/// routing never offers them — `LiteratureSearch` runs the same protocol in one
-/// call and `LiteratureSearchPreview` plans it — so they stay deferred, reachable
-/// through ToolSearch or by naming them.
-const COMPATIBILITY_ALIAS_TOOLS: &[&str] =
-    &["LiteratureSearchProtocolCreate", "LiteratureSearchExecute"];
+/// Skills the last `max_recent_turns` real user turns invoked. A pack whose
+/// skill was in use stays switched on, so a follow-up ("the lines are too
+/// busy") still sees the skills it was working with.
+#[must_use]
+pub fn derive_session_skill_carry_forward(
+    session: &Session,
+    max_recent_turns: usize,
+) -> BTreeSet<String> {
+    let mut derived = BTreeSet::new();
+    if max_recent_turns == 0 {
+        return derived;
+    }
+    let mut user_turns_seen = 0usize;
+    for message in session.messages.iter().rev() {
+        if message.role == runtime::MessageRole::Assistant {
+            for block in &message.blocks {
+                if let runtime::ContentBlock::ToolUse { name, input, .. } = block {
+                    if name != "Skill" {
+                        continue;
+                    }
+                    if let Some(skill) = serde_json::from_str::<Value>(input)
+                        .ok()
+                        .and_then(|input| input.get("skill").and_then(Value::as_str).map(str::to_string))
+                    {
+                        derived.insert(skill.trim_start_matches('/').to_string());
+                    }
+                }
+            }
+        } else if message.role == runtime::MessageRole::User
+            && !is_internal_session_user_message(message)
+        {
+            user_turns_seen += 1;
+            if user_turns_seen >= max_recent_turns {
+                break;
+            }
+        }
+    }
+    derived
+}
 
 /// Upper bound on pins, so the LRU always keeps rotating slots for whatever the
 /// turn turns out to need.
@@ -627,6 +660,8 @@ pub struct ToolRoutingPlan {
     pub pinned_names: BTreeSet<String>,
     pub deferred_names: BTreeSet<String>,
     pub reasons: Vec<String>,
+    /// Packs switched on for this turn, strongest source first.
+    pub packs: Vec<ActivePack>,
 }
 
 impl ToolRoutingPlan {
@@ -646,11 +681,51 @@ impl ToolRoutingPlan {
 /// without and is allocated before any group's `optional` extras, so a prompt
 /// that triggers several intents does not let the first one exhaust the budget.
 struct ToolGroup {
-    profile: &'static str,
-    reason: &'static str,
+    profile: String,
+    reason: String,
     required: Vec<String>,
     optional: Vec<String>,
 }
+
+/// How a pack came to be switched on for a turn, strongest first. This order
+/// is also the order packs claim slots in, and what yields when more packs
+/// match than [`MAX_ACTIVE_PACKS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PackSource {
+    /// The request names one of its tools or skills.
+    Named,
+    /// The request contains one of its keywords.
+    Keyword,
+    /// A recent turn used one of its tools or skills. Such a pack brings no
+    /// new tools: what it used is carried already, and adding more would
+    /// re-cut the cached tool array.
+    Carried,
+}
+
+impl PackSource {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Named => "named",
+            Self::Keyword => "keyword",
+            Self::Carried => "carried",
+        }
+    }
+}
+
+/// A pack switched on for this turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivePack {
+    pub id: String,
+    pub origin: runtime::plugins::PackOrigin,
+    pub source: PackSource,
+}
+
+/// At most this many packs are switched on per turn
+/// (`docs/development-logic/chat-kernel-plugin-packs.md`, D6). Each brings
+/// tools and descriptions; a request matching more is rare and the weakest
+/// signal yields.
+pub const MAX_ACTIVE_PACKS: usize = 3;
 
 /// Resolve the rollout mode once per process. Dynamic routing is enabled by
 /// default for ordinary desktop chat; operators can use `shadow` to audit the
@@ -708,10 +783,38 @@ pub fn route_chat_tools_with_carry_forward(
     mode: ToolRoutingMode,
     carry_forward: &BTreeSet<String>,
 ) -> ToolRoutingPlan {
+    route_chat_tools_with_packs(
+        user_text,
+        tool_specs,
+        mode,
+        carry_forward,
+        &runtime::plugins::official_agent_packs(),
+        &BTreeSet::new(),
+    )
+}
+
+/// Route this turn's tools and decide which connected packs it switches on.
+///
+/// `packs` are the packs connected to this project, official first; the
+/// Chat knows them only through these declarations. `carried_skills` are the
+/// skills recent turns invoked. A pack switched on brings its tools as one
+/// more intent group, after the Chat's own.
+#[must_use]
+pub fn route_chat_tools_with_packs(
+    user_text: &str,
+    tool_specs: &[ChatToolSpec],
+    mode: ToolRoutingMode,
+    carry_forward: &BTreeSet<String>,
+    packs: &[runtime::plugins::AgentPack],
+    carried_skills: &BTreeSet<String>,
+) -> ToolRoutingPlan {
     let catalog_names = tool_specs
         .iter()
         .map(|spec| spec.name.clone())
         .collect::<BTreeSet<_>>();
+    let lowered = routing_text(&user_text.to_lowercase());
+    let (pack_groups, active_packs) =
+        pack_tool_groups(&lowered, &catalog_names, packs, carry_forward, carried_skills);
     if mode == ToolRoutingMode::Off
         || catalog_names.len() <= MAX_ROUTED_TOOLS
         || !catalog_names.contains("ToolSearch")
@@ -735,11 +838,11 @@ pub fn route_chat_tools_with_carry_forward(
             pinned_names: catalog_names,
             deferred_names: BTreeSet::new(),
             reasons: vec![reason.to_string()],
+            packs: active_packs,
         };
     }
 
-    let lowered = routing_text(&user_text.to_lowercase());
-    let mut profiles = vec!["core"];
+    let mut profiles = vec!["core".to_string()];
     let mut reasons = Vec::new();
     let mut active_names = BTreeSet::new();
     let mut pinned_names = BTreeSet::new();
@@ -774,12 +877,21 @@ pub fn route_chat_tools_with_carry_forward(
         }
     }
 
-    let groups = intent_tool_groups(&lowered, &catalog_names);
+    let claimed = pack_groups
+        .iter()
+        .flat_map(|group| group.required.iter().chain(&group.optional))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut groups = intent_tool_groups(&lowered, &catalog_names, &claimed);
+    groups.extend(pack_groups);
     for group in &groups {
         if !profiles.contains(&group.profile) {
-            profiles.push(group.profile);
+            profiles.push(group.profile.clone());
         }
-        reasons.push(group.reason.to_string());
+        reasons.push(group.reason.clone());
+    }
+    for pack in active_packs.iter().filter(|pack| pack.source == PackSource::Carried) {
+        reasons.push(format!("{} pack carried from a recent turn", pack.id));
     }
 
     // Every matched intent gets its must-have tools before any intent gets its
@@ -863,7 +975,99 @@ pub fn route_chat_tools_with_carry_forward(
         pinned_names,
         deferred_names,
         reasons,
+        packs: active_packs,
     }
+}
+
+/// Which connected packs this request switches on, and the tool group each
+/// brings.
+///
+/// A pack declaring tools of which the catalog has none is not connected this
+/// turn (its plugin is off). A pack named or matched by keyword brings its
+/// declared tools; one only carried from a recent turn brings none.
+fn pack_tool_groups(
+    lowered: &str,
+    catalog: &BTreeSet<String>,
+    packs: &[runtime::plugins::AgentPack],
+    carry_forward: &BTreeSet<String>,
+    carried_skills: &BTreeSet<String>,
+) -> (Vec<ToolGroup>, Vec<ActivePack>) {
+    let mut matched = Vec::new();
+    for (index, pack) in packs.iter().enumerate() {
+        let required = resolve_pack_tools(catalog, &pack.required);
+        let optional = resolve_pack_tools(catalog, &pack.optional);
+        if pack.tools().next().is_some() && required.is_empty() && optional.is_empty() {
+            continue;
+        }
+        let names_tool = required
+            .iter()
+            .chain(&optional)
+            .any(|name| mentions_tool(lowered, name));
+        let names_skill = pack
+            .skills
+            .iter()
+            .any(|skill| skill.len() >= 4 && contains_term(lowered, &skill.to_lowercase()));
+        let source = if names_tool || names_skill {
+            PackSource::Named
+        } else if pack
+            .keywords
+            .iter()
+            .any(|keyword| contains_term(lowered, &keyword.to_lowercase()))
+        {
+            PackSource::Keyword
+        } else if required.iter().chain(&optional).any(|name| carry_forward.contains(name))
+            || pack.skills.iter().any(|skill| {
+                carried_skills
+                    .iter()
+                    .any(|carried| carried.eq_ignore_ascii_case(skill))
+            })
+        {
+            PackSource::Carried
+        } else {
+            continue;
+        };
+        matched.push((source, index, required, optional));
+    }
+    // Stable: within one source, connected order (official first) decides.
+    matched.sort_by_key(|(source, index, ..)| (*source, *index));
+    matched.truncate(MAX_ACTIVE_PACKS);
+    // Groups claim slots in connected order, as the Chat's own groups do.
+    matched.sort_by_key(|(_, index, ..)| *index);
+    let mut groups = Vec::new();
+    let mut active = Vec::new();
+    for (source, index, required, optional) in matched {
+        let pack = &packs[index];
+        active.push(ActivePack {
+            id: pack.id.clone(),
+            origin: pack.origin,
+            source,
+        });
+        if source != PackSource::Carried && !(required.is_empty() && optional.is_empty()) {
+            groups.push(ToolGroup {
+                profile: pack.id.clone(),
+                reason: pack.reason.clone(),
+                required,
+                optional,
+            });
+        }
+    }
+    active.sort_by_key(|pack| pack.source);
+    (groups, active)
+}
+
+/// A pack's tool names as this catalog spells them, in declared order. A pack
+/// spells its tools exactly (a user plugin's are qualified as
+/// `mcp__<server>__<tool>` by the plugin store), so another server's tool of
+/// the same bare name is never picked up.
+fn resolve_pack_tools(catalog: &BTreeSet<String>, names: &[String]) -> Vec<String> {
+    let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut resolved: Vec<String> = Vec::new();
+    for name in resolve_named(catalog, &names) {
+        if !resolved.contains(&name) {
+            resolved.push(name);
+        }
+    }
+    resolved
 }
 
 const RESUME_PREAMBLE: &str = "this session is being continued from a previous conversation";
@@ -954,15 +1158,21 @@ fn strip_attachment_boilerplate(text: &str) -> String {
 
 /// Tool bundles for every intent the prompt matches, in allocation priority
 /// order.
-fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGroup> {
+/// The Chat's own intents. `claimed` are the tools this turn's packs route in
+/// their declared order; the evidence extras leave those to them.
+fn intent_tool_groups(
+    lowered: &str,
+    catalog: &BTreeSet<String>,
+    claimed: &BTreeSet<String>,
+) -> Vec<ToolGroup> {
     let mut groups = Vec::new();
     let terms = lowered
         .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
         .collect::<Vec<_>>();
     if terms.contains(&"odt") {
         groups.push(ToolGroup {
-            profile: "documents",
-            reason: "ODT document intent",
+            profile: "documents".into(),
+            reason: "ODT document intent".into(),
             required: resolve_named(catalog, &["read_odt", "remove_odt_highlight"]),
             optional: resolve_named(catalog, &["change_get", "change_list", "change_revert"]),
         });
@@ -971,8 +1181,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
     // page view must be at hand before read_file reports an unreadable layer.
     if terms.contains(&"pdf") || contains_any(lowered, &["扫描件", "扫描版", "scanned"]) {
         groups.push(ToolGroup {
-            profile: "documents",
-            reason: "PDF reading intent",
+            profile: "documents".into(),
+            reason: "PDF reading intent".into(),
             required: resolve_named(catalog, &["read_pdf_pages"]),
             optional: vec![],
         });
@@ -998,8 +1208,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
             ));
     if word_document {
         groups.push(ToolGroup {
-            profile: "documents",
-            reason: "Word document intent",
+            profile: "documents".into(),
+            reason: "Word document intent".into(),
             required: resolve_named(
                 catalog,
                 &[
@@ -1047,8 +1257,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
             resolve_named(catalog, &["SomniImage"])
         };
         groups.push(ToolGroup {
-            profile: "drawing",
-            reason: "image intent with configured drawing tool",
+            profile: "drawing".into(),
+            reason: "image intent with configured drawing tool".into(),
             required: preferred,
             optional: resolve_named(catalog, &["ReadMediaFile"]),
         });
@@ -1058,8 +1268,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
     // 数据", "daily returns") is data, not a request, so it needs an action too.
     if schedule_intent(lowered) {
         groups.push(ToolGroup {
-            profile: "schedule",
-            reason: "scheduled task intent",
+            profile: "schedule".into(),
+            reason: "scheduled task intent".into(),
             required: resolve_named(catalog, &["ScheduleCreate", "ScheduleList", "ScheduleEdit"]),
             optional: resolve_named(catalog, &["ScheduleView"]),
         });
@@ -1081,8 +1291,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "plugins",
-            reason: "plugin authoring intent",
+            profile: "plugins".into(),
+            reason: "plugin authoring intent".into(),
             required: resolve_named(catalog, &["PluginManager", "write_file"]),
             optional: resolve_named(catalog, &["read_file", "edit_file", "PluginPanel"]),
         });
@@ -1105,8 +1315,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "plugin-panels",
-            reason: "plugin panel data intent",
+            profile: "plugin-panels".into(),
+            reason: "plugin panel data intent".into(),
             required: resolve_named(catalog, &["PluginPanel"]),
             optional: vec![],
         });
@@ -1132,8 +1342,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "code",
-            reason: "create-file intent",
+            profile: "code".into(),
+            reason: "create-file intent".into(),
             required: resolve_named(catalog, &["write_file", "write_files"]),
             optional: resolve_named(
                 catalog,
@@ -1184,8 +1394,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
             // routed a complexity question to the editors), and because a
             // group's `required` is allocated before any group's `optional`, a
             // stray match does not merely add tools — it takes them. One
-            // incidental `加` in a literature request cost that turn
-            // `LiteraturePdfDownload` and `LiteratureSearchExecute`.
+            // incidental `加` in a literature request cost that turn two of
+            // the literature tools it had asked for.
             "加上",
             "加个",
             "增加",
@@ -1205,8 +1415,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "code",
-            reason: "modify-file intent",
+            profile: "code".into(),
+            reason: "modify-file intent".into(),
             // Editing an existing file is read-then-edit; `multi_edit` is the
             // form two or more known replacements must take.
             required: resolve_named(catalog, &["read_file", "edit_file", "multi_edit"]),
@@ -1244,8 +1454,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "investigate",
-            reason: "multi-file investigation intent",
+            profile: "investigate".into(),
+            reason: "multi-file investigation intent".into(),
             required: resolve_named(catalog, &["read_files", "glob_search", "grep_search"]),
             optional: resolve_named(catalog, &["session_search", "WorkspaceLayout", "bash"]),
         });
@@ -1271,8 +1481,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         // extra. `bash` and the readers are already core; the point of this
         // group is to pin the confirmation path.
         groups.push(ToolGroup {
-            profile: "deploy",
-            reason: "deployment intent",
+            profile: "deploy".into(),
+            reason: "deployment intent".into(),
             required: resolve_named(catalog, &["AskUserQuestion"]),
             optional: resolve_named(catalog, &["bash", "read_file", "change_list"]),
         });
@@ -1316,8 +1526,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
             "browser or UI intent"
         };
         groups.push(ToolGroup {
-            profile: "browser",
-            reason,
+            profile: "browser".into(),
+            reason: reason.into(),
             required,
             optional: resolve_suffixes(
                 catalog,
@@ -1337,6 +1547,11 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
             ),
         });
     }
+    // Local evidence is core (`ProjectEvidenceSearch`, `Retrieval*`), and so
+    // are scholarly MCP servers a user connected. External literature search
+    // belongs to a pack declaring the same words; when one is on it routes the
+    // evidence tools it also lists, in its own order, and this group adds only
+    // what it left.
     if contains_any(
         lowered,
         &[
@@ -1355,23 +1570,13 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "research",
-            reason: "research intent",
-            required: resolve_named(catalog, &["LiteratureSearch"]),
-            optional: resolve_contains(
-                catalog,
-                &[
-                    "literature",
-                    "arxiv",
-                    "scopus",
-                    "evidence",
-                    "retrieval",
-                    "zotero",
-                ],
-            )
-            .into_iter()
-            .filter(|name| !COMPATIBILITY_ALIAS_TOOLS.contains(&name.as_str()))
-            .collect(),
+            profile: "research".into(),
+            reason: "research evidence intent".into(),
+            required: Vec::new(),
+            optional: resolve_contains(catalog, &["arxiv", "scopus", "evidence", "retrieval", "zotero"])
+                .into_iter()
+                .filter(|name| !claimed.contains(name))
+                .collect(),
         });
     }
     // The system prompt makes `LlmReview` the only route to an independent,
@@ -1383,6 +1588,7 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         &[
             "independent review",
             "external review",
+            "llm review",
             "cross-model",
             "second opinion",
             "peer review",
@@ -1398,8 +1604,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "review",
-            reason: "independent review intent",
+            profile: "review".into(),
+            reason: "independent review intent".into(),
             required: resolve_named(catalog, &["LlmReview"]),
             optional: Vec::new(),
         });
@@ -1424,8 +1630,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "web",
-            reason: "web intent",
+            profile: "web".into(),
+            reason: "web intent".into(),
             required: resolve_named(catalog, &["WebSearch", "WebFetch"]),
             optional: Vec::new(),
         });
@@ -1446,8 +1652,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "compute",
-            reason: "compute intent",
+            profile: "compute".into(),
+            reason: "compute intent".into(),
             required: Vec::new(),
             optional: resolve_contains(catalog, &["compute", "repl", "notebook", "experiment"]),
         });
@@ -1459,8 +1665,8 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "media",
-            reason: "media intent",
+            profile: "media".into(),
+            reason: "media intent".into(),
             required: Vec::new(),
             optional: resolve_contains(catalog, &["image", "media", "audio", "video", "pdf"]),
         });
@@ -1485,124 +1691,24 @@ fn intent_tool_groups(lowered: &str, catalog: &BTreeSet<String>) -> Vec<ToolGrou
         ],
     ) {
         groups.push(ToolGroup {
-            profile: "delegation",
-            reason: "independent investigation or child continuation intent",
+            profile: "delegation".into(),
+            reason: "independent investigation or child continuation intent".into(),
             required: resolve_named(catalog, &tools::collaboration::ACTIONS),
             optional: resolve_named(catalog, &["Skill"]),
         });
     }
     if contains_any(lowered, &["skill", "技能"]) {
         groups.push(ToolGroup {
-            profile: "skills",
-            reason: "skill intent",
+            profile: "skills".into(),
+            reason: "skill intent".into(),
             required: Vec::new(),
             optional: resolve_named(catalog, &["Skill"]),
         });
     }
-    if contains_any(
-        lowered,
-        &["email", "mail", "inbox", "邮件", "邮箱", "收件箱"],
-    ) {
-        groups.push(ToolGroup {
-            profile: "mail",
-            reason: "mail intent",
-            required: Vec::new(),
-            optional: catalog
-                .iter()
-                .filter(|name| name.to_lowercase().starts_with("mail_"))
-                .cloned()
-                .collect(),
-        });
-    }
-    // The research team (official plugin, off by default): delegation and its
-    // ledger travel together, so a receipt can be checked and closed in the
-    // turn that dispatched the work. Absent from the catalog when it is off.
-    if contains_any(
-        lowered,
-        &[
-            "team_",
-            "research team",
-            "teammate",
-            "engineer",
-            "superaris",
-            "研究团队",
-            "团队",
-            "派给",
-            "派工",
-            "工程师",
-            "写作角色",
-            "研究与写作",
-            "official team",
-        ],
-    ) {
-        let team = resolve_named(
-            catalog,
-            &["team_status", "team_assign", "team_check", "team_acknowledge", "team_report", "team_remember"],
-        );
-        if !team.is_empty() {
-            groups.push(ToolGroup {
-                profile: "team",
-                reason: "research team intent",
-                required: team,
-                optional: Vec::new(),
-            });
-        }
-    }
-    // Multi-machine batches (official `cluster` plugin). Off by default: when
-    // it is off the tools are not in the catalog and no group forms.
-    if contains_any(
-        lowered,
-        &[
-            "cluster_",
-            "multi-machine",
-            "other computer",
-            "paired computer",
-            "replicate on",
-            "cross-machine",
-            "多机",
-            "多台电脑",
-            "多台机器",
-            "其他电脑",
-            "配对电脑",
-            "分布式",
-            "跨机",
-            "复现验证",
-            "算力",
-        ],
-    ) {
-        let cluster = resolve_named(
-            catalog,
-            &["cluster_status", "cluster_run", "cluster_wait", "cluster_cancel"],
-        );
-        if !cluster.is_empty() {
-            groups.push(ToolGroup {
-                profile: "cluster",
-                reason: "multi-machine compute intent",
-                required: cluster,
-                optional: Vec::new(),
-            });
-        }
-    }
-    // LaTeX work: the compile and render tools of the official LaTeX plugin.
-    // When the plugin is off they are not in the catalog and no group forms.
-    if contains_any(
-        lowered,
-        &["latex", "tikz", "beamer", "overleaf", "xelatex", "pdflatex", ".tex", "编译论文", "论文编译", "排版"],
-    ) {
-        let latex = resolve_named(catalog, &["LaTeXCompile", "LaTeXRender"]);
-        if !latex.is_empty() {
-            groups.push(ToolGroup {
-                profile: "latex",
-                reason: "LaTeX intent",
-                required: Vec::new(),
-                optional: latex,
-            });
-        }
-    }
     if contains_any(lowered, &["chatgpt", "oracle", "咨询", "网页账号"]) {
         groups.push(ToolGroup {
-            profile: "oracle",
-            reason: "configured consultation intent",
+            profile: "oracle".into(),
+            reason: "configured consultation intent".into(),
             required: Vec::new(),
             optional: catalog
                 .iter()
@@ -3229,3 +3335,7 @@ pub fn final_assistant_text(summary: &TurnSummary) -> String {
 #[cfg(test)]
 #[path = "tests/lib.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/pack_routing.rs"]
+mod pack_routing_tests;

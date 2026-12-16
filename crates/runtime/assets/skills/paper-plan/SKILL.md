@@ -93,12 +93,12 @@ Theory papers also plan proof-sketch locations, which proofs go to the appendix,
 ```markdown
 | ID | Type | Description | Data Source / Route | Priority |
 |----|------|-------------|---------------------|----------|
-| Fig 1 | Hero / architecture | System overview + comparison | method description → /figure-spec | HIGH |
+| Fig 1 | Hero / architecture | System overview + comparison | method description → /latex-diagrams | HIGH |
 | Fig 2 | Line plot | Training curves | figures/exp_A.json | HIGH |
 | Table 1 | Comparison table | Main results vs. baselines | figures/main_results.json | HIGH |
 ```
 
-Name the generator for each non-data figure using the routing table in `/paper-figure`. Describe the hero figure in detail: which methods it compares, what visual difference it should show, a draft caption stating the comparison, and why it lets a skim reader understand the paper before the method.
+Name the generator for each non-data figure: `/latex-diagrams` (TikZ) for flows, architectures and method explanations, `SomniImage` for a physical scene or conceptual illustration, or a real asset the user supplies. Describe the hero figure in detail: which methods it compares, what visual difference it should show, a draft caption stating the comparison, and why it lets a skim reader understand the paper before the method.
 
 ### Step 5: Citation plan
 
@@ -143,7 +143,7 @@ Write `PAPER_PLAN.md` in the project root:
 ## Citation Plan
 ## Reviewer Feedback
 ## Next Steps
-- [ ] /paper-figure  - [ ] /paper-write  - [ ] /paper-compile
+- [ ] figures  - [ ] /paper-write  - [ ] /paper-compile
 ```
 
 Leave the author block anonymous or as a placeholder. If content exceeds the page budget, say what moves to the appendix.

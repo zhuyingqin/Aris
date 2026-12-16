@@ -9,8 +9,9 @@ allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash,
 Produce an explanation whose logic can be read from the diagram, as editable
 TikZ source integrated into the user's document. A diagram can show how a
 problem is posed, what is known or unknown, where a decision is made, or how a
-method transforms its inputs — not only an algorithm pipeline. For other figure
-kinds see the routing table in `/paper-figure`. When revising a document, keep
+method transforms its inputs — not only an algorithm pipeline. Data plots and
+tables come from plotting code over the real results, never from this skill.
+When revising a document, keep
 its notation, paths and visual style.
 
 ## Choose the medium

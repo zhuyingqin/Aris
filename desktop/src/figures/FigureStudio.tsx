@@ -175,6 +175,8 @@ export default function FigureStudio({ visible = true }: { visible?: boolean }) 
         projectId: owner, id: crypto.randomUUID().replace(/-/g, ""), title: titleFromDescription(draft.description) || t("科研绘图", "Scientific figure", "Figura científica"),
         method: draft.description.trim(), style: draft.style, sourceMode: generate ? "generate" : "import", sourceBase64: draft.image?.base64 ?? null,
         model: connections?.executor?.model ?? null, reviewerModel: connections?.reviewer?.model ?? null, imageModel: generate ? models.image || null : null,
+        imageSize: generate ? models.imageSize : null,
+        imageQuality: generate ? models.imageQuality : null,
       });
       if (projectRef.current === owner) { upsert(prepared); setSelected(prepared.run.id); setPanel("canvas"); }
       const started = await figureStart(owner, prepared.run.id);
@@ -280,6 +282,8 @@ export default function FigureStudio({ visible = true }: { visible?: boolean }) 
     setDraft({
       description: run.method, style: run.style,
       executorModel: run.executor.model, reviewerModel: run.reviewer.model, imageModel: run.imageIdentity?.model ?? null,
+      imageSize: run.imageSize ?? null,
+      imageQuality: run.imageQuality ?? null,
       image: source ? { base64: source.split(",")[1], url: source, name: t("原任务参考图", "Reference from the original task", "Referencia de la tarea original") } : null,
     });
     select(null);

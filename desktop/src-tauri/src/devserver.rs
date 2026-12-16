@@ -336,6 +336,8 @@ async fn dispatch(ctx: &ServerCtx, command: &str, args: Value) -> Result<Value, 
         "somni_image_settings" => encode(crate::image_api::somni_image_settings()),
         "somni_image_settings_set" => encode(crate::image_api::somni_image_settings_set(
             parse(&args, "enabled")?, args.get("model").and_then(Value::as_str).map(ToString::to_string),
+            args.get("size").and_then(Value::as_str).map(ToString::to_string),
+            args.get("quality").and_then(Value::as_str).map(ToString::to_string),
         )?),
         "profile_stats" => encode(crate::profile::profile_stats().await?),
         "review_workflows_list" => encode(crate::workflow::list_workflows(ctx)?),

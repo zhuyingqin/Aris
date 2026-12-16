@@ -283,6 +283,77 @@ fn validates_models_payloads_and_real_image_content() {
 }
 
 #[test]
+fn image_sizes_follow_the_documented_gpt_image_rules() {
+    for size in ["auto", "1024x1024", "1536x1024", "2048x2048", "2048x1152", "1152x2048", "3840x2160", "2160x3840", "2880x2880", "3072x1024"] {
+        assert!(validate_image_size("gpt-image-2.5-sunburst", size).is_ok(), "{size}");
+    }
+    // Not multiples of 16, over the edge/pixel cap, beyond 3:1, below the floor, malformed.
+    for size in ["1920x1080", "4000x4000", "3840x1024", "640x640", "1024x", "x1024", "+1024x1024", "1024X1024", "big", ""] {
+        assert!(validate_image_size("gpt-image-2", size).is_err(), "{size}");
+    }
+    // Earlier models only accept their presets, so a 4K request is refused before paying.
+    assert!(!supports_custom_image_size("gpt-image-1.5"));
+    assert!(validate_image_size("gpt-image-1", "1536x1024").is_ok());
+    assert!(validate_image_size("gpt-image-1", "2048x2048").is_err());
+    let mut input = request();
+    input.size = "3840x2160".into();
+    assert!(input.validate().is_ok());
+    input.size = "1920x1080".into();
+    assert!(input.validate().is_err());
+}
+
+#[test]
+fn extended_quality_is_only_sent_to_models_that_document_it() {
+    for model in ["gpt-image-2.5-flare", "gpt-image-2.6-sunburst", "gpt-image-3"] {
+        assert!(supports_extended_image_quality(model), "{model}");
+        assert!(validate_image_quality(model, "max").is_ok());
+    }
+    for model in ["gpt-image-2", "gpt-image-1.5", "gpt-image-2-2026-04-21", "gpt-6.1-sol"] {
+        assert!(!supports_extended_image_quality(model), "{model}");
+    }
+    assert!(validate_image_quality("gpt-image-2", "xhigh").is_err());
+    assert!(validate_image_quality("gpt-image-2", "medium").is_ok());
+    assert!(validate_image_quality("gpt-image-2.6-flare", "hd").is_err());
+    let mut input = request();
+    input.quality = Some("xhigh".into());
+    assert!(input.validate().is_err());
+    input.model = "gpt-image-2.6-sunburst".into();
+    assert!(input.validate().is_ok());
+}
+
+#[test]
+fn large_references_are_downscaled_keeping_ratio_and_format() {
+    let encode = |format, width, height| {
+        let mut cursor = Cursor::new(Vec::new());
+        ::image::DynamicImage::new_rgb8(width, height).write_to(&mut cursor, format).unwrap();
+        validate_image_bytes(cursor.into_inner()).unwrap()
+    };
+    let (png, resized) = downscale_reference(encode(::image::ImageFormat::Png, 3000, 1000), REFERENCE_MAX_EDGE).unwrap();
+    assert!(resized);
+    assert_eq!((png.width, png.height, png.mime_type), (2048, 683, "image/png"));
+    let (jpeg, resized) = downscale_reference(encode(::image::ImageFormat::Jpeg, 1000, 2600), 2048).unwrap();
+    assert!(resized);
+    assert_eq!((jpeg.width, jpeg.mime_type), (788, "image/jpeg"));
+    assert_eq!(jpeg.height, 2048);
+    let small = encode(::image::ImageFormat::Png, 2048, 1024);
+    let bytes = small.bytes.clone();
+    let (kept, resized) = downscale_reference(small, 2048).unwrap();
+    assert!(!resized);
+    assert_eq!(kept.bytes, bytes, "small references are uploaded byte-for-byte");
+}
+
+#[test]
+fn reports_when_the_service_returns_less_than_requested() {
+    // Measured on the Plus channel: every result was about 1.57 MP.
+    assert!(resolution_shortfall("3840x2160", (1672, 941)));
+    assert!(resolution_shortfall("1024x1024", (1536, 1024)), "square request returned landscape");
+    assert!(!resolution_shortfall("1024x1024", (1254, 1254)), "larger at the same ratio is fine");
+    assert!(!resolution_shortfall("1536x1024", (1536, 1024)));
+    assert!(!resolution_shortfall("auto", (1, 1)));
+    assert_eq!(parse_image_size("2048x1152"), Some((2048, 1152)));
+}
+
+#[test]
 fn public_downloads_reject_internal_ip_ranges() {
     for ip in [
         "127.0.0.1",

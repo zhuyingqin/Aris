@@ -17,9 +17,9 @@ Markdown/JSON is the canonical, auditable source; the HTML is a generated view f
 | `review-stage/AUTO_REVIEW.md` (+ `--state REVIEW_STATE.json`) | `academic` | `--no-review` per round (the loop is the review) |
 | `paper/KILL_ARGUMENT.md`, `PAPER_CLAIM_AUDIT.md`, `CITATION_AUDIT.md`, `PROOF_AUDIT.md` (+ `--json` sidecar) | `academic` | full gate (audit-class) |
 | `PAPER_PLAN.md`, rebuttal drafts | `academic` | full gate (reader-facing deliverable) |
-| `research-wiki/SUMMARY.md`, `RESUBMIT_REPORT`, multi-project overviews | `dashboard` | none unless `--review` |
+| `RESUBMIT_REPORT`, multi-project overviews | `dashboard` | none unless `--review` |
 
-Not for: LaTeX papers (the reader artifact is the PDF), `SKILL.md` files, `.aris/traces/*`, or every Markdown file in a project. For figures and diagrams use the figure skills (routing table in `/paper-figure`).
+Not for: LaTeX papers (the reader artifact is the PDF), `SKILL.md` files, `.aris/traces/*`, or every Markdown file in a project. For diagrams use `/latex-diagrams` or the `SomniImage` tool.
 
 ## Helper
 
@@ -38,7 +38,6 @@ done
 
 ```bash
 python3 "$RENDER_HTML" idea-stage/IDEA_REPORT.md                       # academic → <input>.html
-python3 "$RENDER_HTML" research-wiki/SUMMARY.md --template dashboard
 python3 "$RENDER_HTML" review-stage/AUTO_REVIEW.md --state review-stage/REVIEW_STATE.json \
   --title "Auto Review — overnight run" --eyebrow "Workflow 2"
 python3 "$RENDER_HTML" paper/KILL_ARGUMENT.md --json paper/KILL_ARGUMENT.json

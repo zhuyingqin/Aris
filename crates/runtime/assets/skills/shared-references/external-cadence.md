@@ -59,7 +59,7 @@ python3 "$ITER_LOG" note <root> <run_id> <phase> <new_findings> [--direction "..
 It returns `stale_count` and `pivot`. At 2 consecutive zero-finding iterations,
 change a **structural** constraint (frame, objective, data, representation), not a
 tactical parameter, and pick a direction unlike every one already tried (check
-research-wiki Failed Ideas and the ledger). At 4, flag the human and stop nudging.
+the ledger). At 4, flag the human and stop nudging.
 
 ## Restart instead of patching
 

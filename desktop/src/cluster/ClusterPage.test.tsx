@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   clusterBatchCancel: vi.fn(),
   computePeerConnect: vi.fn(),
   computeReadLog: vi.fn(),
+  computeResources: vi.fn(),
 }));
 
 vi.mock("../api/cluster", () => ({
@@ -19,6 +20,7 @@ vi.mock("../api/cluster", () => ({
   clusterSnapshot: mocks.clusterSnapshot,
   clusterBatchCancel: mocks.clusterBatchCancel,
   clusterApprovalRespond: vi.fn(),
+  computeResources: mocks.computeResources,
 }));
 
 vi.mock("../api/tauri", async (importOriginal) => ({
@@ -123,6 +125,7 @@ beforeEach(() => {
   mocks.clusterBatchCancel.mockResolvedValue(undefined);
   mocks.computePeerConnect.mockResolvedValue(undefined);
   mocks.computeReadLog.mockResolvedValue({ text: "line 1\nRuntimeError: boom\n", nextOffset: 30 });
+  mocks.computeResources.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -221,6 +224,43 @@ describe("multi-machine page", () => {
     expect(screen.getByText("Add computers")).toBeTruthy();
     expect(screen.getByText(/Multi-machine plugin is off/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open Plugins" })).toBeTruthy();
+  });
+
+  it("shows each computer's CPU, memory, GPU and disk, and says when a peer is too old to report", async () => {
+    const GB = 1024 ** 3;
+    mocks.computeResources.mockResolvedValue([
+      {
+        nodeId: "local",
+        supported: true,
+        status: {
+          sampledAtUnixMs: NOW,
+          cpuModel: "AMD Ryzen 7 5800H",
+          physicalCores: 8,
+          logicalCpus: 16,
+          cpuUsagePercent: 67.6,
+          memoryTotalBytes: 32 * GB,
+          memoryUsedBytes: 21 * GB,
+          diskTotalBytes: 900 * GB,
+          diskAvailableBytes: 12 * GB,
+          gpus: [{ name: "NVIDIA GeForce RTX 3060 Laptop GPU", utilizationPercent: 29, memoryTotalBytes: 6 * GB, memoryUsedBytes: 2.5 * GB, temperatureCelsius: 59 }],
+        },
+      },
+      { nodeId: "peer-a", supported: false, status: null },
+    ]);
+    render(<ClusterPage language="en" />);
+
+    const local = await screen.findByRole("article", { name: "This computer" });
+    await waitFor(() => expect(within(local).getByText("68%")).toBeTruthy());
+    expect(within(local).getByText("21.0/32.0 GB")).toBeTruthy();
+    expect(within(local).getByText("29% · VRAM 2.5/6.0 GB · 59°C")).toBeTruthy();
+    expect(within(local).getByText("NVIDIA GeForce RTX 3060 Laptop GPU")).toBeTruthy();
+    // 12 of 900 GB free is under a tenth: shown as a warning.
+    const disk = within(local).getByText("Disk 12.0 GB free of 900 GB");
+    expect(disk.className).toContain("is-warning");
+    expect(within(local).getByRole("meter", { name: "CPU" }).getAttribute("aria-valuenow")).toBe("68");
+
+    const peer = screen.getByRole("article", { name: "Workstation" });
+    expect(within(peer).getByText(/version can't report its load/)).toBeTruthy();
   });
 
   it("prints each workload the way a user would type it", () => {

@@ -455,6 +455,9 @@ struct UiManifest {
     /// Review criteria for the independent Reviewer ([`super::reviewer`]).
     #[serde(default)]
     reviewer: Option<String>,
+    /// What the package tells the Chat about when to use it ([`super::agent`]).
+    #[serde(default)]
+    agent: Option<String>,
     /// The oldest SomniQ that can run this package, when it uses something
     /// an older one lacks. Read before anything else in the manifest, so an
     /// older SomniQ that knows the field says plainly what to update.
@@ -1014,6 +1017,7 @@ pub(super) fn inspect_ui(
         capabilities,
         diagnostics,
     );
+    super::agent::inspect_agent(files, header.agent.as_deref(), capabilities, diagnostics);
     let Some(ui) = header.ui else {
         return;
     };

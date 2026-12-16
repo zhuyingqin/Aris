@@ -39,5 +39,3 @@ not from raw search results or unreviewed metadata.
 
 - `--profile review`: paper-by-paper grounded reading.
 - `--profile domain-map`: aggregate only human-confirmed evidence cards.
-- `--profile wiki`: publish confirmed summaries to `research-wiki/` without
-  severing provenance.

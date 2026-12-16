@@ -64,15 +64,8 @@ Per paper: title, arXiv ID with abs URL, full author list, date, categories,
 abstract, 2–3 key contributions taken from the abstract, local PDF path if
 downloaded. Show the arXiv ID prominently.
 
-## Wiki and follow-ups
+## Follow-ups
 
-If `research-wiki/` exists, ingest each returned paper with
-`research_wiki.py ingest_paper research-wiki/ --arxiv-id <id>` (see
-`/research-wiki`; helper resolution per
-`../shared-references/wiki-helper-resolution.md`, Variant B). Backfill misses
-later with `sync --arxiv-ids <id1>,<id2>`.
-
-End with: papers found, files downloaded, SearchRun recorded, papers
-wiki-ingested, warnings (rate limit, small file, already exists). Suggest
+End with: papers found, files downloaded, SearchRun recorded, warnings (rate limit, small file, already exists). Suggest
 `/research-lit "topic"` for a multi-source review and `/novelty-check "idea"`.
 If arXiv is unreachable, say so and suggest `/research-lit` instead.

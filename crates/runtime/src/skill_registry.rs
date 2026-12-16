@@ -58,7 +58,7 @@ pub const SKILL_REGISTRY: &[SkillRegistryEntry] = &[
     SkillRegistryEntry {
         canonical_name: "literature-evidence",
         aliases: &[],
-        profiles: &["review", "domain-map", "wiki"],
+        profiles: &["review", "domain-map"],
         lifecycle: SkillLifecycle::Active,
     },
     SkillRegistryEntry {

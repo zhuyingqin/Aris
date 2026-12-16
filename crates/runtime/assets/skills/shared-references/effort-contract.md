@@ -41,11 +41,9 @@ orthogonal to effort. The reviewer model is set in Settings, not by effort.
 | research-review | passes | 1 | 1 + follow-up | 1 + 2 follow-ups | 2 independent + compare |
 | experiment-audit | depth | skip | basic 4 checks | full 6 checks | line-by-line + reproduce |
 | paper-plan | outline reviews / cites per section | 0 / 2-3 | 1 / 4-5 | 2 / 5-8 | 3 / 8+ |
-| paper-figure | caption reviews | 1 | 1 | 2 | 3 |
 | paper-write | abstract variants / related-work depth | 1 / shallow | 1 / standard | 2 / deep | 3 / exhaustive |
 | paper-compile | fix attempts | 2 | 3 | 4 | 5 |
 | auto-paper-improvement-loop | rounds | 1 | 2 | 3 | 5 |
-| paper-illustration | render iterations | 2 | 3 | 5 | 7 |
 | rebuttal | draft rounds / stress tests | 1 / 0-1 | 2 / 1 | 3 / 2 | 5 / 3 |
 
 ## In a skill

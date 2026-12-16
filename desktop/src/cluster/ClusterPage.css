@@ -217,6 +217,71 @@
 .cluster-slots span.is-busy { background: var(--accent); }
 .cluster-slots.is-full span.is-busy { background: var(--amber); }
 
+/* Live load (compute_resources): one row per meter, label | bar | figure. */
+.cluster-resources {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.cluster-meter {
+  display: grid;
+  grid-template-columns: 30px minmax(40px, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cluster-meter-label {
+  color: var(--text-dim);
+}
+
+.cluster-meter-bar {
+  overflow: hidden;
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.cluster-meter-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+
+.cluster-meter-bar.is-mid span { background: var(--amber); }
+.cluster-meter-bar.is-high span { background: var(--red); }
+
+@media (prefers-reduced-motion: reduce) {
+  .cluster-meter-bar span { transition: none; }
+}
+
+.cluster-meter-detail {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cluster-resource-gpu-names,
+.cluster-resource-disk,
+.cluster-resource-note {
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cluster-resource-disk.is-warning {
+  color: var(--amber);
+}
+
 .cluster-node-connect {
   justify-content: center;
   margin-top: auto;

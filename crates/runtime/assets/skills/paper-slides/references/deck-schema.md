@@ -87,8 +87,8 @@ reports an error if even the minimum overflows — then split the slide.
 
 `image` is a path relative to `slides.json`: PNG/JPG, or **SVG**. SVG is embedded
 as vector (crisp at any size, "Convert to Shape" editable in PowerPoint 2016+)
-with an automatic PNG fallback — prefer SVG for diagrams (`/figure-spec`,
-hand-written SVG, matplotlib `savefig('x.svg')`). Convert PDF figures to PNG
+with an automatic PNG fallback — prefer SVG for diagrams (hand-written SVG,
+matplotlib `savefig('x.svg')`). Convert PDF figures to PNG
 at ≥ 200 dpi (`pdftoppm -png -r 220 fig.pdf out`, or PyMuPDF).
 In `figure`/`figure_text`/`equation` images keep their aspect ratio; in `title`,
 `section`, `hero` and card bands they fill the box and the overflow is cropped

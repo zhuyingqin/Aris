@@ -49,6 +49,11 @@ pub struct ComputeResourceLimits {
     pub max_output_bytes: Option<u64>,
     #[serde(default)]
     pub max_artifact_bytes: Option<u64>,
+    /// Memory the job's whole process tree may use. Only sent to workers
+    /// that pass [`worker_enforces_memory_limit`]: older ones reject unknown
+    /// fields here, so the field is omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_memory_bytes: Option<u64>,
 }
 
 impl Default for ComputeResourceLimits {
@@ -57,6 +62,7 @@ impl Default for ComputeResourceLimits {
             timeout_secs: default_timeout_secs(),
             max_output_bytes: Some(64 * 1024 * 1024),
             max_artifact_bytes: Some(512 * 1024 * 1024),
+            max_memory_bytes: None,
         }
     }
 }
@@ -224,6 +230,91 @@ pub struct ComputeNodeCapabilities {
     pub worker_version: String,
 }
 
+/// First worker version that answers [`ComputeWireMessage::ResourceStatus`].
+///
+/// A frame that does not decode ends the receiving session, so a coordinator
+/// must never send the request to an older worker: an older peer would read
+/// it as a corrupt frame and drop the whole connection.
+pub const RESOURCE_STATUS_MIN_WORKER_VERSION: &str = "0.4.98";
+
+/// Whether a worker reporting `worker_version` answers resource requests.
+/// Unparseable versions are treated as too old.
+#[must_use]
+pub fn worker_supports_resource_status(worker_version: &str) -> bool {
+    match (
+        parse_version(worker_version),
+        parse_version(RESOURCE_STATUS_MIN_WORKER_VERSION),
+    ) {
+        (Some(version), Some(minimum)) => version >= minimum,
+        _ => false,
+    }
+}
+
+/// First worker version that applies [`ComputeResourceLimits::max_memory_bytes`],
+/// runs batch jobs at low priority and yields to its owner.
+pub const MEMORY_LIMIT_MIN_WORKER_VERSION: &str = "0.4.98";
+
+/// Whether a worker reporting `worker_version` accepts and enforces a memory
+/// limit. Unparseable versions are treated as too old.
+#[must_use]
+pub fn worker_enforces_memory_limit(worker_version: &str) -> bool {
+    match (
+        parse_version(worker_version),
+        parse_version(MEMORY_LIMIT_MIN_WORKER_VERSION),
+    ) {
+        (Some(version), Some(minimum)) => version >= minimum,
+        _ => false,
+    }
+}
+
+fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
+    let core = value.trim().split(['-', '+']).next()?;
+    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
+    Some((parts.next()??, parts.next()??, parts.next().unwrap_or(Some(0))?))
+}
+
+/// A live sample of one computer's load, for the people choosing where work
+/// runs. Deliberately *not* `deny_unknown_fields`: later versions may add
+/// fields without breaking older coordinators.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputeResourceStatus {
+    pub sampled_at_unix_ms: i64,
+    #[serde(default)]
+    pub cpu_model: Option<String>,
+    #[serde(default)]
+    pub physical_cores: Option<usize>,
+    pub logical_cpus: usize,
+    /// Whole-machine CPU use, 0–100.
+    #[serde(default)]
+    pub cpu_usage_percent: Option<f32>,
+    pub memory_total_bytes: u64,
+    pub memory_used_bytes: u64,
+    /// The disk holding the worker's project, when it can be identified.
+    #[serde(default)]
+    pub disk_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub disk_available_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpus: Vec<ComputeGpuStatus>,
+}
+
+/// One graphics adapter. Load figures are present only where the vendor tool
+/// reports them (today: NVIDIA through `nvidia-smi`); otherwise just the name.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputeGpuStatus {
+    pub name: String,
+    #[serde(default)]
+    pub utilization_percent: Option<f32>,
+    #[serde(default)]
+    pub memory_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub memory_used_bytes: Option<u64>,
+    #[serde(default)]
+    pub temperature_celsius: Option<f32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ComputeWireMessage {
@@ -242,6 +333,15 @@ pub enum ComputeWireMessage {
     CapabilitiesResult {
         request_id: String,
         capabilities: ComputeNodeCapabilities,
+    },
+    /// Ask for a [`ComputeResourceStatus`]. Only sent to workers for which
+    /// [`worker_supports_resource_status`] holds.
+    ResourceStatus {
+        request_id: String,
+    },
+    ResourceStatusResult {
+        request_id: String,
+        status: ComputeResourceStatus,
     },
     InputBundleStart {
         job_id: ComputeJobId,
@@ -310,6 +410,43 @@ mod tests {
         let encoded = serde_json::to_string(&request).expect("serialize");
         let decoded: ComputeJobRequest = serde_json::from_str(&encoded).expect("deserialize");
         assert_eq!(decoded, request);
+    }
+
+    #[test]
+    fn resource_status_round_trips_and_tolerates_newer_fields() {
+        let message = ComputeWireMessage::ResourceStatusResult {
+            request_id: "r-1".to_string(),
+            status: ComputeResourceStatus {
+                sampled_at_unix_ms: 1,
+                logical_cpus: 16,
+                cpu_usage_percent: Some(37.5),
+                memory_total_bytes: 32,
+                memory_used_bytes: 8,
+                gpus: vec![ComputeGpuStatus {
+                    name: "RTX".to_string(),
+                    utilization_percent: Some(12.0),
+                    ..ComputeGpuStatus::default()
+                }],
+                ..ComputeResourceStatus::default()
+            },
+        };
+        let encoded = serde_json::to_string(&message).expect("serialize");
+        let decoded: ComputeWireMessage = serde_json::from_str(&encoded).expect("deserialize");
+        assert_eq!(decoded, message);
+
+        let newer = r#"{"type":"resource_status_result","request_id":"r","status":{"sampledAtUnixMs":1,"logicalCpus":4,"memoryTotalBytes":2,"memoryUsedBytes":1,"npuCount":2}}"#;
+        assert!(serde_json::from_str::<ComputeWireMessage>(newer).is_ok());
+    }
+
+    #[test]
+    fn only_new_enough_workers_are_asked_for_resources() {
+        assert!(!worker_supports_resource_status("0.4.97"));
+        assert!(!worker_supports_resource_status("0.4.9"));
+        assert!(!worker_supports_resource_status("garbage"));
+        assert!(worker_supports_resource_status("0.4.98"));
+        assert!(worker_supports_resource_status("0.4.100"));
+        assert!(worker_supports_resource_status("0.5.0-beta.1"));
+        assert!(worker_supports_resource_status("1.0"));
     }
 
     #[test]

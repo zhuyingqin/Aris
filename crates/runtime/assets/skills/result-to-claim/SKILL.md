@@ -83,20 +83,4 @@ Write `CLAIMS_FROM_RESULTS.md` (read by `/paper-plan`): first line `verdict: yes
 - **`partial`** — narrow the working claim to what is supported, record the gap, run supplementary experiments, and re-run this gate. After repeated `partial` on the same claim, decide between narrowing the scope and switching ideas.
 - **`yes`** — record the confirmed claim; if ablations are incomplete, run `/ablation-planner`; otherwise ready for writing.
 
-### Step 5: Research wiki (only if `research-wiki/` exists)
-
-Resolve the helper per `../shared-references/wiki-helper-resolution.md` (Variant B — warn and skip):
-
-```bash
-WIKI_SCRIPT=""
-for candidate in "$HOME/.config/SomniQ/tools/research_wiki.py" "${ARIS_CACHE_DIR:-.}/tools/research_wiki.py" "tools/research_wiki.py"; do
-  [ -f "$candidate" ] && { WIKI_SCRIPT="$candidate"; break; }
-done
-[ -n "$WIKI_SCRIPT" ] || echo "WARN: research_wiki.py not found; wiki edges/query-pack/log skipped." >&2
-```
-
-1. Record the experiment node via `python3 "$WIKI_SCRIPT" add_experiment research-wiki/ ...` (or write `research-wiki/experiments/<exp_id>.md` with `node_id: exp:<id>`, `idea_id`, date, hardware, duration, metrics, verdict, confidence, one-line reasoning) first. Add edges only once this page exists, so none dangle.
-2. Per claim: update the claim page status (`supported` / `partial` / `invalidated`) and, with the helper, `python3 "$WIKI_SCRIPT" add_edge research-wiki/ --from "exp:<id>" --to "claim:<cid>" --type supports|invalidates --evidence "<metric or why>"`.
-3. Update `research-wiki/ideas/<idea_id>.md`: outcome positive | mixed | negative; fill "Failure / Risk Notes" and "Lessons Learned" when negative, "Actual Outcome" and "Reusable Components" when positive.
-4. With the helper: `rebuild_query_pack research-wiki/` and `log research-wiki/ "result-to-claim: exp:<id> verdict=<v> for idea:<idea_id>"`.
-5. If 3 or more ideas have failed or been partial since the last `/idea-creator` run, suggest re-running it.
+If 3 or more ideas have failed or been partial since the last `/idea-creator` run, suggest re-running it.

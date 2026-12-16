@@ -52,8 +52,7 @@ export function clampNumber(value: number, min: number, max: number): number {
 export type PdfPointConverter = (clientX: number, clientY: number) => SyncTexPoint | null;
 export type PdfTextRun = {
   id: string;
-  /** Index in pdf.js's own `textContent.items`, which is what find-in-PDF
-   * addresses its matches by (see `pdfSearch.ts`). */
+  /** Index in pdf.js's own `textContent.items`. */
   itemIndex: number;
   /** Trimmed, for matching and for picking the word under the pointer. */
   text: string;

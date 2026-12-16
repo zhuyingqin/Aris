@@ -145,6 +145,7 @@ const REMOTE_WORKSPACE_CAPABILITIES: &[RemoteCapability] = &[
     RemoteCapability::RichChatProgress,
     RemoteCapability::ChatEventSync,
     RemoteCapability::AnswerChatQuestion,
+    RemoteCapability::ChatImageJpeg,
 ];
 
 /// Shared, protocol-versioned capabilities a paired device may receive. The
@@ -1638,6 +1639,53 @@ async fn announce_account_ownership(gateway_url: &str, display_name: Option<Stri
             eprintln!("SomniQ remote: cannot announce account ownership: {error}")
         }
     }
+}
+
+/// Whether `gateway_url` is the managed SomniQ gateway.
+///
+/// Compared as parsed origins (scheme, lower-cased host, port) so a trailing
+/// slash or host casing in a pairing link cannot change the answer.
+fn is_managed_gateway_url(gateway_url: &str) -> bool {
+    let origin = |value: &str| {
+        reqwest::Url::parse(value.trim())
+            .ok()
+            .map(|url| (url.scheme().to_string(), url.host_str().map(str::to_string), url.port_or_known_default()))
+    };
+    matches!(
+        (origin(gateway_url), origin(MANAGED_REMOTE_GATEWAY_URL)),
+        (Some(candidate), Some(managed)) if candidate == managed
+    )
+}
+
+/// Account headers the managed gateway requires before it accepts a pairing
+/// claim from another computer.
+///
+/// `Ok(None)` for any other gateway: a pairing link carries its own gateway
+/// URL, and the account token must never be handed to an address that arrived
+/// inside a link. For the managed gateway a missing sign-in is an error the
+/// user can act on, rather than the gateway's bare 401.
+pub(crate) async fn managed_gateway_account_headers(
+    gateway_url: &str,
+) -> Result<Option<[(&'static str, String); 2]>, String> {
+    if !is_managed_gateway_url(gateway_url) {
+        return Ok(None);
+    }
+    let credential = crate::newapi::account_ownership_credential()
+        .await?
+        .ok_or_else(|| {
+            runtime::tr!(
+                "加入算力配对需要先登录 SomniQ 账号（与发起配对的电脑同一账号）。",
+                "Sign in to your SomniQ account (the same account as the inviting computer) before joining a compute pairing.",
+                "Inicia sesión en tu cuenta de SomniQ (la misma que el equipo que invita) antes de unirte al emparejamiento de cómputo."
+            )
+        })?;
+    Ok(Some([
+        (
+            "X-Somniq-Account-Authorization",
+            format!("Bearer {}", credential.access_token),
+        ),
+        ("X-Somniq-Account-User", credential.user_id.to_string()),
+    ]))
 }
 
 /// Sentinel returned instead of resetting the identity on the user's behalf.
@@ -5284,7 +5332,7 @@ fn control_response_from_result(
     }
 }
 
-fn remote_chat_request_digest(session_id: &str, message: &str) -> String {
+fn remote_chat_request_digest(session_id: &str, message: &str, jpeg: Option<&str>) -> String {
     // Bind a retry key to its chosen desktop conversation as well as its
     // message body. Reusing an idempotency key for a different conversation
     // must be a conflict, never an accidental reply replay into that chat.
@@ -5292,6 +5340,10 @@ fn remote_chat_request_digest(session_id: &str, message: &str) -> String {
     digest.update(session_id.as_bytes());
     digest.update([0]);
     digest.update(message.as_bytes());
+    if let Some(image) = jpeg {
+        digest.update([0xff]); // impossible in a UTF-8 text-only message
+        digest.update(image.as_bytes());
+    }
     URL_SAFE_NO_PAD.encode(digest.finalize())
 }
 
@@ -6169,6 +6221,7 @@ async fn execute_remote_chat_message(
     project_id: String,
     session_id: String,
     message: String,
+    image_jpeg_base64: Option<String>,
     idempotency_key: String,
     rich_stream: bool,
     stream_sink: Option<ControlResponseSink>,
@@ -6176,7 +6229,7 @@ async fn execute_remote_chat_message(
     ensure_remote_chat_project(app, &project_id)?;
     crate::engine::remote_chat_session_validate(&project_id, &session_id)
         .map_err(|_| ControlError::NotFound)?;
-    let request_digest = remote_chat_request_digest(&session_id, &message);
+    let request_digest = remote_chat_request_digest(&session_id, &message, image_jpeg_base64.as_deref());
     let (message_id, cancelled) = match reserve_remote_chat_idempotency(
         state,
         device_id,
@@ -6405,6 +6458,7 @@ async fn execute_remote_chat_message(
         session_id.clone(),
         project_id.clone(),
         message.clone(),
+        image_jpeg_base64,
         cancelled.clone(),
     )
     .await;
@@ -6756,6 +6810,7 @@ pub(crate) async fn execute_control_request(
                 idempotency_key,
                 stream,
                 rich_stream,
+                image_jpeg_base64,
             } => {
                 execute_remote_chat_message(
                     &app,
@@ -6766,6 +6821,7 @@ pub(crate) async fn execute_control_request(
                     project_id,
                     session_id,
                     message,
+                    image_jpeg_base64,
                     idempotency_key,
                     rich_stream,
                     if stream { stream_sink.clone() } else { None },

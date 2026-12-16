@@ -20,8 +20,7 @@ Never delete timestamped files; they are the history.
 `FINAL_PROPOSAL.md`, `PIPELINE_SUMMARY.md`, `AUTO_REVIEW.md` (new loop only),
 `paper/main.tex`, `REFINE_STATE.json`, `REVIEW_STATE.json`.
 
-**Do not timestamp:** append-only files (`findings.md`, `research-wiki/log.md`,
-`MANIFEST.md`), per-round files (`refine-logs/round_N_*.md`), the `CLAUDE.md`
+**Do not timestamp:** append-only files (`findings.md`, `MANIFEST.md`), per-round files (`refine-logs/round_N_*.md`), the `CLAUDE.md`
 dashboard.
 
 ## Directory layout
@@ -34,8 +33,7 @@ project/
 ├── refine-logs/         # W1.5: EXPERIMENT_PLAN.md, EXPERIMENT_TRACKER.md, EXPERIMENT_RESULTS.md,
 │                        #       FINAL_PROPOSAL.md, PIPELINE_SUMMARY.md, REFINE_STATE.json, round_N_*.md
 ├── review-stage/        # W2: AUTO_REVIEW.md, REVIEW_STATE.json
-├── paper/               # W3: main.tex, roundN/
-└── research-wiki/       # persistent knowledge base
+└── paper/               # W3: main.tex, roundN/
 ```
 
 ## Path fallback

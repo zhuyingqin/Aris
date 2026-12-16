@@ -8,9 +8,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
-  CLUSTER_CHANGED_EVENT, clusterBatchCancel, clusterSnapshot,
+  CLUSTER_CHANGED_EVENT, clusterBatchCancel, clusterSnapshot, computeResources,
   type ClusterAttempt, type ClusterBatch, type ClusterNode, type ClusterShard, type ClusterShardState,
-  type ClusterSnapshot, type ClusterSummary, type ClusterWorkload,
+  type ClusterSnapshot, type ClusterSummary, type ClusterWorkload, type ComputeGpuStatus, type NodeResources,
 } from "../api/cluster";
 import { computePeerConnect, computeReadLog, onComputePeerEvent } from "../api/tauri";
 import { hasNativeBackend, listen } from "../api/transport";
@@ -127,9 +127,115 @@ function SlotMeter({ node }: { node: ClusterNode }) {
   );
 }
 
-function NodeCard({ node, shards, language, connecting, onConnect }: {
+/** How often the page asks for load while it is open and visible. */
+const RESOURCE_POLL_MS = 5000;
+/** Below this share of free space the disk line turns amber. */
+const LOW_DISK_SHARE = 0.1;
+
+function formatGigabytes(bytes: number): string {
+  const gb = bytes / 1024 ** 3;
+  return gb >= 100 ? `${Math.round(gb)} GB` : `${gb.toFixed(1)} GB`;
+}
+
+const percent = (value: number) => `${Math.round(value)}%`;
+
+function Meter({ label, value, detail, title, warn }: {
+  label: string;
+  value: number | null;
+  detail: string;
+  title?: string;
+  warn?: boolean;
+}) {
+  const share = value == null ? 0 : Math.max(0, Math.min(100, value));
+  const level = warn || share >= 90 ? "is-high" : share >= 70 ? "is-mid" : "";
+  return (
+    <div className="cluster-meter" title={title}>
+      <span className="cluster-meter-label">{label}</span>
+      <span className={`cluster-meter-bar ${level}`} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value == null ? undefined : Math.round(share)}>
+        <span style={{ width: `${share}%` }} />
+      </span>
+      <span className="cluster-meter-detail">{detail}</span>
+    </div>
+  );
+}
+
+function gpuLine(gpu: ComputeGpuStatus, language: Language): string {
+  return [
+    gpu.utilizationPercent != null ? percent(gpu.utilizationPercent) : null,
+    gpu.memoryTotalBytes
+      ? tr(
+        language,
+        `显存 ${gpu.memoryUsedBytes != null ? formatGigabytes(gpu.memoryUsedBytes).replace(" GB", "") + "/" : ""}${formatGigabytes(gpu.memoryTotalBytes)}`,
+        `VRAM ${gpu.memoryUsedBytes != null ? formatGigabytes(gpu.memoryUsedBytes).replace(" GB", "") + "/" : ""}${formatGigabytes(gpu.memoryTotalBytes)}`,
+        `VRAM ${gpu.memoryUsedBytes != null ? formatGigabytes(gpu.memoryUsedBytes).replace(" GB", "") + "/" : ""}${formatGigabytes(gpu.memoryTotalBytes)}`,
+      )
+      : null,
+    gpu.temperatureCelsius != null ? `${Math.round(gpu.temperatureCelsius)}°C` : null,
+  ].filter(Boolean).join(" · ");
+}
+
+/** CPU, memory, disk and GPU of one computer, from `compute_resources`. */
+export function ResourceMeters({ resources, language }: { resources?: NodeResources; language: Language }) {
+  if (!resources) return null;
+  if (!resources.supported) {
+    return <p className="cluster-resource-note">{tr(language, "对方版本较旧，看不到负载；升级后显示。", "This computer's version can't report its load yet; update it to see CPU, memory and GPU.", "La versión de este equipo aún no informa de su carga; actualízalo para verla.")}</p>;
+  }
+  const status = resources.status;
+  if (!status) {
+    return <p className="cluster-resource-note">{tr(language, "读取负载…", "Reading load…", "Leyendo carga…")}</p>;
+  }
+  const memoryShare = status.memoryTotalBytes > 0 ? (status.memoryUsedBytes / status.memoryTotalBytes) * 100 : null;
+  const diskLow = status.diskTotalBytes && status.diskAvailableBytes != null
+    ? status.diskAvailableBytes / status.diskTotalBytes < LOW_DISK_SHARE
+    : false;
+  const cores = status.physicalCores
+    ? tr(language, `${status.physicalCores} 核 ${status.logicalCpus} 线程`, `${status.physicalCores} cores, ${status.logicalCpus} threads`, `${status.physicalCores} núcleos, ${status.logicalCpus} hilos`)
+    : tr(language, `${status.logicalCpus} 线程`, `${status.logicalCpus} threads`, `${status.logicalCpus} hilos`);
+  return (
+    <div className="cluster-resources">
+      <Meter
+        label="CPU"
+        value={status.cpuUsagePercent ?? null}
+        detail={status.cpuUsagePercent != null ? percent(status.cpuUsagePercent) : "—"}
+        title={[status.cpuModel, cores].filter(Boolean).join(" · ")}
+      />
+      <Meter
+        label={tr(language, "内存", "RAM", "RAM")}
+        value={memoryShare}
+        detail={`${formatGigabytes(status.memoryUsedBytes).replace(" GB", "")}/${formatGigabytes(status.memoryTotalBytes)}`}
+      />
+      {status.gpus.map((gpu, index) => (
+        <Meter
+          key={`${gpu.name}-${index}`}
+          label="GPU"
+          value={gpu.utilizationPercent ?? null}
+          detail={gpuLine(gpu, language) || tr(language, "无负载数据", "no load data", "sin datos")}
+          title={gpu.name}
+        />
+      ))}
+      {status.gpus.length > 0 && (
+        <div className="cluster-resource-gpu-names" title={status.gpus.map((gpu) => gpu.name).join("\n")}>
+          {status.gpus.map((gpu) => gpu.name).join(" · ")}
+        </div>
+      )}
+      {status.diskAvailableBytes != null && (
+        <div className={`cluster-resource-disk${diskLow ? " is-warning" : ""}`}>
+          {tr(
+            language,
+            `磁盘剩余 ${formatGigabytes(status.diskAvailableBytes)}${status.diskTotalBytes ? ` / ${formatGigabytes(status.diskTotalBytes)}` : ""}`,
+            `Disk ${formatGigabytes(status.diskAvailableBytes)} free${status.diskTotalBytes ? ` of ${formatGigabytes(status.diskTotalBytes)}` : ""}`,
+            `Disco ${formatGigabytes(status.diskAvailableBytes)} libres${status.diskTotalBytes ? ` de ${formatGigabytes(status.diskTotalBytes)}` : ""}`,
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NodeCard({ node, shards, resources, language, connecting, onConnect }: {
   node: ClusterNode;
   shards: string[];
+  resources?: NodeResources;
   language: Language;
   connecting: boolean;
   onConnect: (node: ClusterNode) => void;
@@ -160,6 +266,7 @@ function NodeCard({ node, shards, language, connecting, onConnect }: {
               : tr(language, `${node.running}/${node.parallelLimit} 槽位`, `${node.running}/${node.parallelLimit} slots`, `${node.running}/${node.parallelLimit} huecos`)}
             {shards.length > 0 && <span className="cluster-node-shards" title={shards.join(", ")}> · {shards.slice(0, 3).join(", ")}{shards.length > 3 ? " …" : ""}</span>}
           </div>
+          <ResourceMeters resources={resources} language={language} />
         </>
       ) : (
         <button type="button" className="cluster-button cluster-node-connect" disabled={connecting} onClick={() => onConnect(node)}>
@@ -558,6 +665,7 @@ export default function ClusterPage({ language, onOpenSession }: {
   const [connecting, setConnecting] = useState<Set<string>>(() => new Set());
   const [selectedBatch, setSelectedBatch] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [resources, setResources] = useState<Map<string, NodeResources>>(() => new Map());
 
   const refresh = useCallback(async () => {
     if (!hasNativeBackend()) return;
@@ -590,6 +698,30 @@ export default function ClusterPage({ language, onOpenSession }: {
     return [...list].sort((a, b) => Number(isActive(b)) - Number(isActive(a)) || b.createdAtUnixMs - a.createdAtUnixMs);
   }, [snapshot]);
   const anyActive = batches.some(isActive);
+
+  // Load is asked for only while this page is open and the window visible;
+  // a slow round (peers answer within ~2.5 s) never overlaps the next one.
+  useEffect(() => {
+    if (!hasNativeBackend()) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      if (document.visibilityState === "visible") {
+        try {
+          const views = await computeResources();
+          if (!stopped) setResources(new Map(views.map((view) => [view.nodeId, view])));
+        } catch {
+          // Load is a nicety: keep the last reading rather than an error banner.
+        }
+      }
+      if (!stopped) timer = window.setTimeout(() => { void poll(); }, RESOURCE_POLL_MS);
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   // Elapsed times tick only while something runs.
   useEffect(() => {
@@ -703,6 +835,7 @@ export default function ClusterPage({ language, onOpenSession }: {
               shards={shardsByNode.get(node.nodeId) ?? []}
               language={language}
               connecting={connecting.has(node.nodeId)}
+              resources={resources.get(node.nodeId)}
               onConnect={(item) => void connect([item])}
             />
           ))}

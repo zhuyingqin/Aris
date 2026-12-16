@@ -16,8 +16,8 @@ pub use client::{
 };
 pub use error::ApiError;
 pub use image::{
-    composite_masked_edit, image_as_png, image_dimensions_match_with_rounding, resize_image_exact, is_image_generation_model, validate_edit_mask, validate_image_bytes, GeneratedImage, ImageApiClient, ImageEditMask,
-    ImageGenerationRequest, ImageGenerationResult, ImageReference, MAX_IMAGE_BYTES,
+    composite_masked_edit, image_as_png, image_dimensions_match_with_rounding, resize_image_exact, downscale_reference, is_image_generation_model, parse_image_size, resolution_shortfall, supports_custom_image_size, supports_extended_image_quality, validate_edit_mask, validate_image_bytes, validate_image_quality, validate_image_size, GeneratedImage, ImageApiClient, ImageEditMask,
+    ImageGenerationRequest, ImageGenerationResult, ImageReference, DEFAULT_IMAGE_SIZE, EXTENDED_IMAGE_QUALITIES, IMAGE_QUALITIES, LEGACY_IMAGE_SIZES, MAX_IMAGE_BYTES, REFERENCE_MAX_EDGE,
 };
 pub use sse::{parse_frame, ParsedSseEvent, SseParser};
 pub use types::{

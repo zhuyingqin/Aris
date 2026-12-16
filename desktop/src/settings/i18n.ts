@@ -395,6 +395,12 @@ export interface SettingsLocalCapabilitiesCopy {
   acceptRemoteAgentChatsDesc: string;
   acceptBatchJobsTitle: string;
   acceptBatchJobsDesc: string;
+  ownerPolicyTitle: string;
+  ownerPolicyDesc: string;
+  ownerPolicyLowPriority: string;
+  ownerPolicyIdleOnly: string;
+  pauseOnBatteryTitle: string;
+  pauseOnBatteryDesc: string;
   acceptImageHelpTitle: string;
   acceptImageHelpDesc: string;
   imageAssistRosterTitle: string;
@@ -903,6 +909,12 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       acceptRemoteJobsDesc: "仅限可信设备；关闭后只运行本机任务。",
       acceptBatchJobsTitle: "加入多机算力池",
       acceptBatchJobsDesc: "配对电脑开启“多机算力”插件后，可把批次里的分片派到本机运行。需先开启上一项；关闭后只接单个远程任务。",
+      ownerPolicyTitle: "什么时候借出这台电脑",
+      ownerPolicyDesc: "别人的分片始终以低优先级运行，最多用本机八成内存。选“仅空闲时”则 5 分钟无键鼠操作才接分片，你一回来就把正在跑的分片交还给对方改派（Linux 读不到空闲时间，按随时处理）。",
+      ownerPolicyLowPriority: "随时（低优先级）",
+      ownerPolicyIdleOnly: "仅空闲时",
+      pauseOnBatteryTitle: "用电池时暂停",
+      pauseOnBatteryDesc: "笔记本拔掉电源时不接新分片，并交还正在跑的分片。",
       acceptRemoteAgentChatsTitle: "允许可信设备与本机 Agent 对话",
       acceptRemoteAgentChatsDesc: "可信设备可使用本机项目、模型和工具，遵守本机权限。",
       acceptImageHelpTitle: "为其他用户生成图片",
@@ -1404,6 +1416,12 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       acceptRemoteJobsDesc: "Trusted devices only; when off, only local jobs can run.",
       acceptBatchJobsTitle: "Join the multi-machine pool",
       acceptBatchJobsDesc: "Paired computers using the Multi-machine plugin can send shards of their batches here. Needs the switch above; when off, only single remote jobs are accepted.",
+      ownerPolicyTitle: "When to lend this computer",
+      ownerPolicyDesc: "Other computers' shards always run at low priority and use at most 80% of this computer's memory. With “Only when idle”, shards start after 5 minutes without keyboard or mouse input and are handed back as soon as you return (Linux cannot tell idle time, so it counts as any time).",
+      ownerPolicyLowPriority: "Any time (low priority)",
+      ownerPolicyIdleOnly: "Only when idle",
+      pauseOnBatteryTitle: "Pause on battery",
+      pauseOnBatteryDesc: "While a laptop is unplugged, take no new shards and hand running ones back.",
       acceptRemoteAgentChatsTitle: "Allow trusted devices to chat with this device's agent",
       acceptRemoteAgentChatsDesc: "Trusted devices use local projects, models, and tools under this device's permissions.",
       acceptImageHelpTitle: "Generate images for other users",
@@ -1905,6 +1923,12 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       acceptRemoteJobsDesc: "Solo dispositivos de confianza; si está desactivado, solo se ejecutan trabajos locales.",
       acceptBatchJobsTitle: "Unirse al grupo multimáquina",
       acceptBatchJobsDesc: "Los equipos emparejados con el complemento Multimáquina pueden enviar aquí fragmentos de sus lotes. Requiere el interruptor anterior; si está desactivado, solo se aceptan trabajos remotos sueltos.",
+      ownerPolicyTitle: "Cuándo prestar este equipo",
+      ownerPolicyDesc: "Los fragmentos de otros equipos siempre se ejecutan con prioridad baja y usan como máximo el 80 % de la memoria. Con «Solo en reposo», empiezan tras 5 minutos sin teclado ni ratón y se devuelven en cuanto vuelves (en Linux no se puede saber el tiempo de reposo, así que cuenta como «en cualquier momento»).",
+      ownerPolicyLowPriority: "En cualquier momento (prioridad baja)",
+      ownerPolicyIdleOnly: "Solo en reposo",
+      pauseOnBatteryTitle: "Pausar con batería",
+      pauseOnBatteryDesc: "Con el portátil desenchufado no acepta fragmentos nuevos y devuelve los que estén en curso.",
       acceptRemoteAgentChatsTitle: "Permitir que dispositivos de confianza conversen con el agente de este dispositivo",
       acceptRemoteAgentChatsDesc: "Los dispositivos de confianza usan proyectos, modelos y herramientas locales con los permisos de este dispositivo.",
       acceptImageHelpTitle: "Generar imágenes para otros usuarios",

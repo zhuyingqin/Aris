@@ -1466,7 +1466,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                     },
                     "model": {
                         "type": "string",
-                        "description": "Optional model override. Prefer omitting this — SomniQ will use the user's configured reviewer (`ARIS_REVIEWER_MODEL`). Only specify a model if you have a specific reason and know the corresponding API key is set. Examples: gpt-5.5, gemini-3.8-flash, glm-5.3, MiniMax-M3, kimi-k3.1-pro, claude-sonnet-4-6. If the specified model's API key is missing, SomniQ falls back to the configured reviewer."
+                        "description": "Optional Reviewer model override. Omit it: SomniQ uses the Reviewer model the user chose in Settings, which is what keeps the review independent of you. Pass a model only when the user named a Reviewer model in this conversation, and never pass your own model."
                     }
                 },
                 "required": ["prompt"],
@@ -3389,7 +3389,7 @@ struct SkillHelperReport {
 
 #[derive(Debug, Serialize)]
 struct HelperEntry {
-    /// Bundle key (e.g., "tools/arxiv_fetch.py", "skills/research-wiki/research_wiki.py").
+    /// Bundle key (e.g., "tools/arxiv_fetch.py", "skills/render-html/scripts/render_html.py").
     key: String,
     /// Absolute path where the helper lives, or where it would have lived if missing.
     path: String,
@@ -3583,8 +3583,10 @@ fn execute_skill(input: SkillInput) -> Result<SkillOutput, String> {
                 .filter(|plugin| !bundled_skill_plugin_enabled(plugin))
             {
                 return Err(format!(
-                    "Skill `{name}` belongs to the official `{plugin}` plugin, which is turned off \
-                     for this turn. The user can turn it on in Plugins."
+                    "Skill `{name}` belongs to the official {} plugin (`{plugin}`), which the user \
+                     has turned off. Tell the user they can turn it on in Settings > Plugins; do not \
+                     rebuild the skill from copies, earlier tool output or other files.",
+                    runtime::plugins::builtin_title(plugin)
                 ));
             }
             let content = with_activated_skill_profile((*content).to_string(), resolution.as_ref());
@@ -3592,6 +3594,7 @@ fn execute_skill(input: SkillInput) -> Result<SkillOutput, String> {
             let helper_report = build_helper_report(name);
             // Bundled skills have no on-disk skill dir; Layer 1 doesn't apply.
             let prompt = inject_resolver_preamble(&content, helper_report.as_ref(), None);
+            let prompt = with_pack_tools_note(prompt, name);
             return Ok(SkillOutput {
                 skill: input.skill,
                 path: format!("<bundled:{name}>"),
@@ -3604,6 +3607,33 @@ fn execute_skill(input: SkillInput) -> Result<SkillOutput, String> {
     }
 
     Err(format!("unknown skill: {requested}"))
+}
+
+/// A skill of an official plugin pack works through that pack's tools. The
+/// pack may be on standby this turn (the request did not call for it), so its
+/// tools may be missing from the tool list: name them, so the model loads them
+/// instead of improvising without them.
+fn with_pack_tools_note(prompt: String, skill: &str) -> String {
+    let Some(activation) = runtime::plugins::bundled_skill_plugin(skill)
+        .and_then(runtime::plugins::builtin_manifest)
+        .and_then(|manifest| manifest.activation)
+    else {
+        return prompt;
+    };
+    let tools = activation
+        .required
+        .iter()
+        .chain(activation.optional)
+        .copied()
+        .collect::<Vec<_>>();
+    if tools.is_empty() {
+        return prompt;
+    }
+    format!(
+        "{prompt}\n\n> SomniQ: this skill works through these tools: {}. Load any that is not in your tool list with one ToolSearch call (`select:{}`) before using it.",
+        tools.join(", "),
+        tools.join(",")
+    )
 }
 
 /// Normalise a path string to forward slashes. The cache and active-skill paths

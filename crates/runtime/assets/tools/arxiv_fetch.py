@@ -53,7 +53,7 @@ def _arxiv_user_agent() -> str:
     aggressively than a named client; sending a descriptive UA (with an
     optional contact address) lands requests in arXiv's more lenient pool.
     The contact is read from ``ARIS_VERIFY_EMAIL`` — the same env var
-    ``tools/research_wiki.py`` and ``tools/verify_papers.py`` already use —
+    ``tools/verify_papers.py`` already uses —
     so no address is hard-coded. Falls back to a contactless UA when unset.
     """
     contact = os.environ.get("ARIS_VERIFY_EMAIL", "").strip()

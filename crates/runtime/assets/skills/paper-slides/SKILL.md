@@ -156,7 +156,7 @@ Visual source per slide:
 | Content | Picture source | Layout |
 |---|---|---|
 | Measured results, data | Real source figures (cropped to the panel) or native `chart`/`table` from source numbers. Never AI images. | `figure`, `figure_text`, `chart`, `table`, `metrics` |
-| Method, architecture, pipeline | SVG via `/figure-spec`, hand-written SVG or matplotlib `.svg`; simple flows as `process` | `figure`, `figure_text`, `process` |
+| Method, architecture, pipeline | Hand-written SVG or matplotlib `.svg`; simple flows as `process` | `figure`, `figure_text`, `process` |
 | Cover, section dividers, hook, motivation, application scene | `SomniImage` illustration when available | `title` / `section` / `hero` with `image`, `cards`, `figure_text` |
 
 SomniImage spends the user's gateway quota: 3–5 images per deck, ask before more

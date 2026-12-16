@@ -25,6 +25,7 @@ import { NO_QUEUED_MESSAGES, type QueuedMessage } from "./useMessageQueue";
 import "../modelPricing.css";
 import "./ChatComposerModel.css";
 import "./ChatComposerLayout.css";
+import "./ChatComposerControls.css";
 import "./ChatComposerQueue.css";
 import { chatImageMimeType } from "../imageFiles";
 

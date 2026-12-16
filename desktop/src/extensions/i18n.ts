@@ -223,7 +223,7 @@ export const EXTENSIONS_COPY: Record<Language, {
     skillSourceBundled: "内置",
     skillSourceLocal: "本地",
     catalog: {
-      codexDescription: "外部推理与独立审稿",
+      codexDescription: "使用 Codex CLI 工具",
       claudeDescription: "使用 Claude Code 工具",
       playwrightDescription: "浏览器自动化",
     },
@@ -348,7 +348,7 @@ export const EXTENSIONS_COPY: Record<Language, {
     skillSourceBundled: "Bundled",
     skillSourceLocal: "Local",
     catalog: {
-      codexDescription: "External reasoning and independent review",
+      codexDescription: "Use Codex CLI tools",
       claudeDescription: "Use Claude Code tools",
       playwrightDescription: "Browser automation",
     },
@@ -473,7 +473,7 @@ export const EXTENSIONS_COPY: Record<Language, {
     skillSourceBundled: "Incluida",
     skillSourceLocal: "Local",
     catalog: {
-      codexDescription: "Razonamiento externo y revisión independiente",
+      codexDescription: "Usar las herramientas de Codex CLI",
       claudeDescription: "Usa las herramientas de Claude Code",
       playwrightDescription: "Automatización del navegador",
     },

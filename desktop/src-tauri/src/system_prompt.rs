@@ -42,6 +42,10 @@ pub(crate) struct SystemPromptCacheKey {
     /// Official plugins switched off for this turn (`PluginSet::builtin_disabled`).
     /// Their prompt sections leave with their tools; empty keeps every section.
     builtin_disabled: Vec<String>,
+    /// The frozen plugin set of this turn's run. Its packages' skills and
+    /// pack cards are part of the prompt, so a package enabled, disabled or
+    /// upgraded since the last turn must rebuild it.
+    plugin_set: String,
 }
 
 #[derive(Clone)]
@@ -163,6 +167,14 @@ pub(crate) fn build_system_prompt_inner_with_memory(
         instruction_fingerprint,
         review_enabled: crate::config::review_enabled_readonly(),
         builtin_disabled: crate::official_plugins::disabled_in_current_execution(),
+        plugin_set: runtime::execution_current_dir()
+            .ok()
+            .and_then(|cwd| {
+                runtime::plugins::PluginStore::for_execution(cwd)
+                    .frozen_fingerprint()
+                    .map(str::to_string)
+            })
+            .unwrap_or_default(),
     };
 
     if let Ok(cache) = system_prompt_cache().lock() {

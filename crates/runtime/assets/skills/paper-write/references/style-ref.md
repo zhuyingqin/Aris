@@ -28,7 +28,7 @@ Sources: a local TeX directory or file, a local PDF, an arXiv id (`2501.12345` o
 ## Rules
 
 - `style_profile.md` is structural guidance only. Never copy prose, claims, examples, section names, terminology, author names or numbers from anything reachable through the cache; the user's narrative is the only source of substance.
-- Forward `— style-ref` only to writer-side steps (`/paper-plan`, `/paper-figure`, `/paper-write`, the fix phase of `/auto-paper-improvement-loop`). Never pass it, the cache, or `GAP_REPORT.md` to reviewers or auditors (`/proof-checker`, `/paper-claim-audit`, `/citation-audit`, `/kill-argument`, review calls) — see `../../shared-references/reviewer-independence.md`.
+- Forward `— style-ref` only to writer-side steps (`/paper-plan`, `/paper-write`, the fix phase of `/auto-paper-improvement-loop`). Never pass it, the cache, or `GAP_REPORT.md` to reviewers or auditors (`/proof-checker`, `/paper-claim-audit`, `/citation-audit`, `/kill-argument`, review calls) — see `../../shared-references/reviewer-independence.md`.
 
 ## GAP_REPORT.md (written by `/paper-plan`)
 

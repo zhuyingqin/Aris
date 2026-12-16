@@ -95,6 +95,9 @@ pub struct Node {
     /// Why the walker stopped listing this node's children, if it did
     /// (an HRESULT label such as `UIA_E_TIMEOUT`, or a limit name).
     pub children_error: Option<String>,
+    /// Children left out, with their subtrees, because a protected program
+    /// provides them (a window can host another program's UI).
+    pub hidden_children: usize,
 }
 
 /// Human-readable name for a `UIA_*ControlTypeId`.
@@ -277,8 +280,13 @@ impl RenderState<'_> {
     fn shows(&self, node: &Node) -> bool {
         match self.options.filter {
             Filter::All => true,
+            // A node with hidden children is shown so the gap is visible.
             Filter::Interactive => {
-                node.actions.any_direct() || node.actions.text || node.focusable || node.password
+                node.actions.any_direct()
+                    || node.actions.text
+                    || node.focusable
+                    || node.password
+                    || node.hidden_children > 0
             }
         }
     }
@@ -347,6 +355,9 @@ fn format_line(node: &Node, reference: usize, depth: usize, options: &RenderOpti
     }
     if let Some(error) = &node.children_error {
         let _ = write!(line, " (子元素读取中断: {error})");
+    }
+    if node.hidden_children > 0 {
+        let _ = write!(line, " (另有 {} 个子元素属于受保护的程序，未读取)", node.hidden_children);
     }
     line.push('\n');
     line

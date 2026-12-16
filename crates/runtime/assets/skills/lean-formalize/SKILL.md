@@ -135,4 +135,4 @@ A/B/C reviews — scope, reviewer, raw record, open issue:
 Next action:
 ```
 
-On resume, determine state from the actual artifacts rather than an old narrative, and check what changed before repeating work. If a `research-wiki/` is active, update the affected claim through the `/research-wiki` workflow with precise scope and evidence. For delivery, provide the statement, proof sources, pinned toolchain and Lake configuration, the audit entry point, logs with exit codes, and the known trust boundary; use `/render-html` if a single-file reading edition helps. A theorem or hypothesis changed in any prose edition is a claim change and needs alignment and affected review again.
+On resume, determine state from the actual artifacts rather than an old narrative, and check what changed before repeating work. For delivery, provide the statement, proof sources, pinned toolchain and Lake configuration, the audit entry point, logs with exit codes, and the known trust boundary; use `/render-html` if a single-file reading edition helps. A theorem or hypothesis changed in any prose edition is a claim change and needs alignment and affected review again.

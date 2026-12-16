@@ -13,18 +13,24 @@
 //!   any UIA object is created; UIA objects never leave that thread.
 #![allow(unsafe_code)]
 
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use ::windows::core::{Interface, BOOL, BSTR, HRESULT, PWSTR};
-use ::windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use ::windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use ::windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
 use ::windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use ::windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use ::windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4};
 use ::windows::Win32::UI::Accessibility::{
@@ -40,7 +46,8 @@ use ::windows::Win32::UI::Accessibility::{
     UIA_IsPasswordPropertyId, UIA_IsScrollPatternAvailablePropertyId,
     UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsTextPatternAvailablePropertyId,
     UIA_IsTogglePatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId,
-    UIA_NamePropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_TogglePatternId,
+    UIA_NamePropertyId, UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId,
+    UIA_TogglePatternId,
     UIA_ToggleToggleStatePropertyId, UIA_ValueIsReadOnlyPropertyId, UIA_ValuePatternId,
     UIA_NativeWindowHandlePropertyId, UIA_ValueValuePropertyId, UIA_E_ELEMENTNOTAVAILABLE,
     UIA_E_TIMEOUT, UIA_PROPERTY_ID,
@@ -49,7 +56,7 @@ use ::windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, GWL_EXSTYLE, GWL_STYLE, WS_EX_TOOLWINDOW,
 };
@@ -225,7 +232,109 @@ pub(super) fn window_title(hwnd: isize) -> String {
     utf16(&title, len)
 }
 
-fn process_image(pid: u32) -> Option<String> {
+/// One descendant window: the process that owns it, and its class.
+pub(super) struct ChildWindow {
+    pub pid: u32,
+    pub class_name: String,
+}
+
+unsafe extern "system" fn collect_child(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: as `collect_window`: `lparam` is the address of the vector
+    // `child_windows` passes to the synchronous `EnumChildWindows` call.
+    let handles = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
+    handles.push(hwnd);
+    // A pathological window tree must not grow this without bound.
+    BOOL::from(handles.len() < 4_096)
+}
+
+/// Every descendant window of `hwnd` (children of children included), with
+/// the process that owns it.
+pub(super) fn child_windows(hwnd: isize) -> Vec<ChildWindow> {
+    let mut handles: Vec<HWND> = Vec::new();
+    // SAFETY: see `collect_child`; `handles` outlives this synchronous call,
+    // and any HWND value is accepted as the parent.
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(to_hwnd(hwnd)),
+            Some(collect_child),
+            LPARAM(&raw mut handles as isize),
+        )
+    };
+    handles
+        .into_iter()
+        .filter_map(|child| {
+            let mut pid = 0u32;
+            // SAFETY: `pid` is a local that outlives the call.
+            let thread = unsafe { GetWindowThreadProcessId(child, Some(&raw mut pid)) };
+            if thread == 0 {
+                return None;
+            }
+            let mut class = [0u16; 256];
+            // SAFETY: `class` is a local buffer; the wrapper passes its length.
+            let class_len = unsafe { GetClassNameW(child, &mut class) };
+            Some(ChildWindow {
+                pid,
+                class_name: utf16(&class, class_len),
+            })
+        })
+        .collect()
+}
+
+/// The mandatory integrity level of a process (the last sub-authority of its
+/// token's label SID: 0x2000 medium, 0x3000 high), or `None` when its token
+/// cannot be read.
+pub(super) fn integrity_level(pid: u32) -> Option<u32> {
+    // SAFETY: plain handle request; failure is an error, not a bad handle.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let level = token_integrity_level(process);
+    // SAFETY: `process` was opened above and is closed exactly once here.
+    let _ = unsafe { CloseHandle(process) };
+    level
+}
+
+/// The helper's own integrity level, read once.
+pub(super) fn own_integrity_level() -> Option<u32> {
+    static OWN: OnceLock<Option<u32>> = OnceLock::new();
+    // SAFETY: the pseudo-handle of the current process needs no closing.
+    *OWN.get_or_init(|| token_integrity_level(unsafe { GetCurrentProcess() }))
+}
+
+fn token_integrity_level(process: HANDLE) -> Option<u32> {
+    let mut token = HANDLE::default();
+    // SAFETY: `token` is a local that outlives the call; `process` is a live
+    // handle (or the current-process pseudo-handle).
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) }.ok()?;
+    // 8-byte aligned: the label holds a pointer to the SID that follows it.
+    let mut buffer = [0u64; 16];
+    let mut needed = 0u32;
+    // SAFETY: `buffer` is a local of the size passed; on success it holds a
+    // TOKEN_MANDATORY_LABEL whose SID pointer points into `buffer`.
+    let result = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buffer.as_mut_ptr().cast::<c_void>()),
+            u32::try_from(std::mem::size_of_val(&buffer)).unwrap_or(128),
+            &raw mut needed,
+        )
+    };
+    // SAFETY: `token` was opened above and is closed exactly once here.
+    let _ = unsafe { CloseHandle(token) };
+    result.ok()?;
+    // SAFETY: the call succeeded, so the buffer starts with a label whose SID
+    // is valid while `buffer` lives; the sub-authority index is in range.
+    unsafe {
+        let label = &*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let sid = label.Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return None;
+        }
+        Some(*GetSidSubAuthority(sid, u32::from(count - 1)))
+    }
+}
+
+pub(super) fn process_image(pid: u32) -> Option<String> {
     // SAFETY: plain handle request; a failure (e.g. an elevated process) is
     // returned as an error, not a bad handle.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
@@ -289,8 +398,12 @@ fn uia_error(context: &str, error: &::windows::core::Error) -> ProbeError {
 }
 
 /// Every property a snapshot needs, fetched with the element in one call.
-const CACHED_PROPERTIES: [UIA_PROPERTY_ID; 24] = [
+const CACHED_PROPERTIES: [UIA_PROPERTY_ID; 25] = [
     UIA_ControlTypePropertyId,
+    // Which process provides the element: a window can host another
+    // program's UI (a UWP frame, an embedded child window), and elements of
+    // a protected program are dropped (see `ProcessGate`).
+    UIA_ProcessIdPropertyId,
     UIA_NamePropertyId,
     UIA_AutomationIdPropertyId,
     UIA_ClassNamePropertyId,
@@ -380,8 +493,39 @@ impl Uia {
     }
 }
 
+/// Decides, per providing process, whether a walk may read an element and
+/// its subtree. The window's own processes are allowed up front (the window
+/// was classified before the walk); any other process is classified once per
+/// walk by `super::element_process_allowed`. Elements that report no process
+/// id belong to their parent's process and are kept.
+struct ProcessGate {
+    verdicts: HashMap<u32, bool>,
+}
+
+impl ProcessGate {
+    fn new(allowed: &[u32]) -> Self {
+        Self {
+            verdicts: allowed.iter().map(|pid| (*pid, true)).collect(),
+        }
+    }
+
+    fn allows(&mut self, element: &IUIAutomationElement) -> bool {
+        let Some(pid) = cached_i32(element, UIA_ProcessIdPropertyId)
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid != 0)
+        else {
+            return true;
+        };
+        *self
+            .verdicts
+            .entry(pid)
+            .or_insert_with(|| super::element_process_allowed(pid))
+    }
+}
+
 struct WalkState {
     limits: WalkLimits,
+    gate: ProcessGate,
     started: Instant,
     elements: usize,
     calls: usize,
@@ -394,9 +538,10 @@ struct WalkState {
 }
 
 impl WalkState {
-    fn new(limits: WalkLimits, collect: bool) -> Self {
+    fn new(limits: WalkLimits, collect: bool, allowed_pids: &[u32]) -> Self {
         Self {
             limits,
+            gate: ProcessGate::new(allowed_pids),
             started: Instant::now(),
             elements: 0,
             calls: 0,
@@ -504,6 +649,7 @@ fn read_node(element: &IUIAutomationElement, value_cap: usize, value_budget: &mu
         actions,
         children: Vec::new(),
         children_error: None,
+        hidden_children: 0,
     }
 }
 
@@ -582,15 +728,33 @@ fn next_element(
     }
 }
 
+/// What `walk_children` read under one element.
+#[derive(Default)]
+struct Children {
+    nodes: Vec<Node>,
+    error: Option<String>,
+    /// Children left out because a protected program provides them.
+    hidden: usize,
+}
+
+impl Children {
+    fn attach_to(self, node: &mut Node) {
+        node.children = self.nodes;
+        node.children_error = self.error;
+        node.hidden_children = self.hidden;
+    }
+}
+
 fn walk_children(
     uia: &Uia,
     parent: &IUIAutomationElement,
     depth: usize,
     state: &mut WalkState,
-) -> (Vec<Node>, Option<String>) {
-    let mut nodes = Vec::new();
+) -> Children {
+    let mut read = Children::default();
     if depth > state.limits.max_depth {
-        return (nodes, Some("max_depth".to_string()));
+        read.error = Some("max_depth".to_string());
+        return read;
     }
     state.calls += 1;
     // SAFETY: owned walker and cache on this thread; `parent` is live.
@@ -598,24 +762,32 @@ fn walk_children(
     loop {
         let child = match next_element(next) {
             Ok(Some(child)) => child,
-            Ok(None) => return (nodes, None),
-            Err(label) => return (nodes, Some(label)),
+            Ok(None) => return read,
+            Err(label) => {
+                read.error = Some(label);
+                return read;
+            }
         };
-        if !state.admit() {
-            // Only the node where the limit hit is marked; ancestors unwind.
-            return (nodes, state.stopped_by.clone());
-        }
-        let cap = state.limits.value_cap_chars;
-        let mut node = read_node(&child, cap, &mut state.value_budget);
-        if let Some(collected) = state.collected.as_mut() {
-            collected.push(child.clone());
-        }
-        let (children, error) = walk_children(uia, &child, depth + 1, state);
-        node.children = children;
-        node.children_error = error;
-        nodes.push(node);
-        if state.stopped_by.is_some() {
-            return (nodes, None);
+        // Checked before anything else is read: a protected program's
+        // values and subtree never cross into this process.
+        if state.gate.allows(&child) {
+            if !state.admit() {
+                // Only the node where the limit hit is marked; ancestors unwind.
+                read.error.clone_from(&state.stopped_by);
+                return read;
+            }
+            let cap = state.limits.value_cap_chars;
+            let mut node = read_node(&child, cap, &mut state.value_budget);
+            if let Some(collected) = state.collected.as_mut() {
+                collected.push(child.clone());
+            }
+            walk_children(uia, &child, depth + 1, state).attach_to(&mut node);
+            read.nodes.push(node);
+            if state.stopped_by.is_some() {
+                return read;
+            }
+        } else {
+            read.hidden += 1;
         }
         state.calls += 1;
         // SAFETY: as above; `child` is live.
@@ -643,14 +815,19 @@ fn cached_tree(element: &IUIAutomationElement, depth: usize, state: &mut WalkSta
     // SAFETY: as above.
     let length = unsafe { array.Length() }.unwrap_or(0);
     for index in 0..length {
-        if !state.admit() {
-            node.children_error.clone_from(&state.stopped_by);
-            break;
-        }
         // SAFETY: `index` is within `0..Length()` of this live array.
         let Ok(child) = (unsafe { array.GetElement(index) }) else {
             continue;
         };
+        // Before `cached_tree` reads anything (values are read live).
+        if !state.gate.allows(&child) {
+            node.hidden_children += 1;
+            continue;
+        }
+        if !state.admit() {
+            node.children_error.clone_from(&state.stopped_by);
+            break;
+        }
         node.children.push(cached_tree(&child, depth + 1, state));
     }
     node
@@ -660,13 +837,18 @@ fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
 }
 
+/// Walks the control tree of `hwnd`. `allowed_pids` are the processes the
+/// window was classified by (its own, and for a UWP frame the hosted app);
+/// elements of any other process are kept only if the policy allows that
+/// process too.
 pub(super) fn walk(
     hwnd: isize,
     strategy: Strategy,
     limits: WalkLimits,
+    allowed_pids: &[u32],
 ) -> Result<WalkOutcome, ProbeError> {
     let uia = Uia::new(strategy, &limits)?;
-    let mut state = WalkState::new(limits, false);
+    let mut state = WalkState::new(limits, false, allowed_pids);
     walk_with(&uia, hwnd, strategy, &mut state)
 }
 
@@ -678,6 +860,13 @@ fn walk_with(
 ) -> Result<WalkOutcome, ProbeError> {
     let started = Instant::now();
     let root_element = uia.root(hwnd)?;
+    // The root is the window that was classified, whichever process UIA says
+    // provides it (a console window's root can come from its host).
+    if let Some(pid) = cached_i32(&root_element, UIA_ProcessIdPropertyId)
+        .and_then(|pid| u32::try_from(pid).ok())
+    {
+        state.gate.verdicts.insert(pid, true);
+    }
     state.calls += 1;
     state.elements = 1;
     if let Some(collected) = state.collected.as_mut() {
@@ -687,9 +876,7 @@ fn walk_with(
         Strategy::Walker => {
             let cap = state.limits.value_cap_chars;
             let mut root = read_node(&root_element, cap, &mut state.value_budget);
-            let (children, error) = walk_children(uia, &root_element, 1, state);
-            root.children = children;
-            root.children_error = error;
+            walk_children(uia, &root_element, 1, state).attach_to(&mut root);
             Ok(WalkOutcome {
                 strategy,
                 root,
@@ -721,11 +908,12 @@ pub(super) fn act(
     hwnd: isize,
     reference: usize,
     limits: WalkLimits,
+    allowed_pids: &[u32],
     action: &Action,
     verify: &dyn Fn(&Node) -> Result<(), ProbeError>,
 ) -> Result<ActReport, ProbeError> {
     let uia = Uia::new(Strategy::Walker, &limits)?;
-    let mut state = WalkState::new(limits, true);
+    let mut state = WalkState::new(limits, true, allowed_pids);
     let walked = walk_with(&uia, hwnd, Strategy::Walker, &mut state)?;
     let collected = state.collected.take().unwrap_or_default();
     let element = reference

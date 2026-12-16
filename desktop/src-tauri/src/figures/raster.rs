@@ -228,6 +228,7 @@ pub async fn figures_edit_image(
     let mut prepared = crate::image_api::prepare_figure_edit(
         "Executor prompt pending".into(),
         run.image_identity.as_ref().map(|i| i.model.clone()),
+        run.image_quality.clone(),
     )?;
     if let Some(identity) = &run.image_identity {
         let mut expected = identity.clone();

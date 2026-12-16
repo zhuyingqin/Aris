@@ -14,8 +14,10 @@ LlmReview:
 
 ## Calling rules
 
-1. **Omit `model`.** Pass it only when the user named a reviewer override in
-   this conversation; a wrong override falls back to the configured reviewer.
+1. **Omit `model`.** Pass it only when the user named a Reviewer model in this
+   conversation, and never your own model. Some providers ignore a wrong
+   override; others (including the signed-in account gateway) use it as given,
+   so a wrong override silently changes who reviews.
 2. **Every call is self-contained.** Desktop Chat normally runs each call as a
    fresh, isolated, read-only Reviewer sub-agent that can read and search the
    bound project over several requests. It shares nothing with the Executor's
@@ -49,4 +51,6 @@ unavailable (`ERROR`/`BLOCKED` in audit artifacts).
 
 Upstream text naming `mcp__codex__codex`, `codex-reply`, `mcp__oracle__consult`,
 Gemini/Copilot/Antigravity reviewers, or a `— reviewer:` directive means "call
-`LlmReview`". Ignore `model_reasoning_effort` and `threadId`; neither exists here.
+`LlmReview`". Cross-model independence comes from the Reviewer model chosen in
+Settings, so never install, start or call an external CLI or MCP agent to get a
+review. Ignore `model_reasoning_effort` and `threadId`; neither exists here.

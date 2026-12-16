@@ -1,6 +1,8 @@
 # Agent 连接电脑（Computer Use）设计稿
 
 状态：设计稿，待批准（2026-11-18），尚未经过独立审查。基于 `codex/release-0.4.90`（37b7818f）。
+2026-12-14 修订：§1.2 的 DSH 对照更新到 `dsh-v0.3.0-rc.2`，并补上与 SomniQ 现状（R2 只读，已随 0.4.91/0.4.93 发布）的差距；
+DeepSeek V4.1 Flash 已能看图，目标 1、§4.4、§5.3、§7、§9、§10 随之修正。
 首个完整验收平台为 Windows；macOS 只保留接口位置，不在本期实现。
 相关文档：[权限系统开发计划](permission-system-plan.md)、[动态工具路由](dynamic-tool-routing.md)、
 [浏览器验收与服务复用](batched-io-browser-acceptance-service-reuse.md)、[插件能力清单](plugin-capabilities.md)、
@@ -13,11 +15,12 @@
 操作 Zotero、MATLAB 等只有图形界面的软件。
 
 设计基准是 Claude（官方 computer use 工具集、浏览器工具集、Claude 桌面端的 computer-use 技能）
-和 DeepSeek Harness（DSH，上游 0.2.2-rc.4），再参考 Windows-MCP、UFO²、cua、Playwright MCP 等开源实现。
+和 DeepSeek Harness（DSH，原稿对照上游 0.2.2-rc.4，2026-12-14 更新到 0.3.0-rc.2），再参考 Windows-MCP、UFO²、cua、Playwright MCP 等开源实现。
 
 可观察的成功标准：
 
-1. 不支持图片输入的模型（例如 DeepSeek）只靠文本控件树，就能完成评测集里的记事本、资源管理器任务。
+1. 只给文本控件树、不给截图时，模型就能完成评测集里的记事本、资源管理器任务。
+   DeepSeek V4.1 Flash 自 2026-09 起支持图片输入，这一条不再是"DeepSeek 只能这样"，而是控件树要足够好：它更省 token、能直接定位，也不用把像素发给模型服务。截图作为补充，单独评测（§9）。
 2. Agent 操作任何应用之前，用户都在审批卡片上看到了应用名、等级和理由，并且点了允许；没有允许就没有任何输入送达该应用。
 3. 应用分级由助手进程在每次投递时按目标窗口所属进程强制检查；模型改写参数、换工具都绕不过去。
 4. SomniQ 自己的窗口、密码框、系统凭据弹窗永远不能被 Agent 输入。
@@ -40,26 +43,56 @@
 | 浏览器工具集 | 读带 `ref` 编号的无障碍树、自然语言查找、目标可为 ref 或坐标；ref 由执行端分配，页面变化后失效并要求重读；已发出的 ref 不重新编号 | 桌面控件树沿用同一套 ref 规则 |
 | 安全建议 | 推荐在 VM 中运行；有实际后果的操作（同意条款、支付、提交）先确认；屏幕和页面内容视为不可信数据；原生应用里的链接不点，交给浏览器打开并先看清完整网址 | 本地优先产品默认在宿主上运行，用接管和审计补足，VM 不在本期 |
 
-### 1.2 DeepSeek Harness
+### 1.2 DeepSeek Harness（2026-12-14 更新到 0.3.0-rc.2）
 
-DSH 的桌面控制在 rc.1（fcc0ad46，本仓库 `third_party/deepseek-harness/NOTICE.md` 锁定的版本）里只有 macOS；
-Windows 提供方 `cua-windows` 是之后加的，对标要看 rc.4（ca33fd68，2026-11-17）。
+**版本沿革。** DSH 的桌面控制在 rc.1（fcc0ad46，本仓库 `third_party/deepseek-harness/NOTICE.md` 锁定的版本）里只有 macOS；
+原稿对照的是 0.2.2-rc.4（ca33fd68，2026-11-17），当时 Windows 提供方还在 `packages/experimental/cua-windows`，Windows 上的点击、滚动、拖拽一律移动真实鼠标。
 
-| 机制 | 内容 | SomniQ 的取舍 |
-| --- | --- | --- |
-| 独立 helper | `packages/experimental/cua-windows`：.NET helper，用 UI Automation 读界面、Windows Graphics Capture 截图，命名管道通信 | 采用独立进程，但用 Rust 写，与工作区共用代码，见 §3.2 |
-| 窗口绑定 | 选应用、选窗口、读树、切前台是四个独立动作，激活前台必须显式调用；没有整屏全局坐标 | 采用。所有动作都绑定窗口，整屏截图只用于"看" |
-| 快照绑定的元素编号 | 元素 ID 绑定最新快照，过期报 `STALE_SNAPSHOT`；窗口变化报 `WINDOW_CHANGED` | 采用，见 §4.2 |
-| 坐标 | 默认是最近一张截图的像素，或 `relative:true` 时用 0–999 千分比 | 两种都支持 |
-| 动作结果 | 只回"已发出"（dispatched），提示词要求动作后重新观察、绝不盲目重发 | 采用，并由宿主自动回传观察结果，省一个来回 |
-| 同意模型 | 按"会话 + 应用"征求同意，走问题卡片并列出风险，跟工具审批策略分开；决定持久化在 `$DSH_HOME` 下带文件锁；撤销会中止进行中的操作并作废旧句柄；子 Agent 申请同意报 `APP_APPROVAL_UNAVAILABLE` | 全部采用；记录放在用户配置目录 |
-| 真实鼠标 | 移动用户的真实鼠标要另外征得会话级同意；Windows 上悬停、点击、滚动、拖拽一律移动真实鼠标 | 采用单独同意；Windows 上能走控件接口的动作不动鼠标，比 DSH 进一步 |
-| 锁屏 | 检测到 `sessionLocked` 就停手 | 采用 |
-| 代码模式 | 给模型一个常驻 TypeScript REPL（`cua_run_code`），模型用 `inspect(...)` 自选进入上下文的内容 | 不在本期；先用逐动作工具，评测后再决定 |
-| 对外 MCP | `dsh --profile cua-mcp` 把能力以 stdio MCP 提供给 Codex、Claude Code，同意请求转成 MCP elicitation | 放到 M5 |
+**当前版本。** `dsh-v0.3.0-rc.2`（3c8592f5，2026-12-14）把 CUA 升格为正式包 `packages/computer-use/`，分成这几个包：
 
-DSH 没有的：OCR 和视觉定位、Windows 上的后台点击、多会话同时操作同一桌面的协调、动作录像。
-其中多会话协调本设计必须补上（§3.2 的桌面租约）。
+| 包 | 职责 |
+| --- | --- |
+| `cua` | 通用层，各平台共用：对象 API（`cua` → `CuaApp` → `CuaWindow`）、应用授权与存储、工具注册、给模型的操作指引，以及 `computer-use` 技能规则 |
+| `cua-windows` | Windows 提供方，带一个 .NET 10 助手进程 |
+| `cua-macos` | macOS 提供方 |
+| `cua-mcp` | 对外的 stdio MCP 服务器 |
+| `cua-animations` | 目标窗口的边框和虚拟指针 |
+| `app-cast` | 把被操作窗口实时投到浮窗里预览 |
+
+同日，DeepSeek 发布了按这套接口训练的 V4.1-Flash-1214（见 §7）。
+
+以下内容来自 rc.2 的包文档和 DeepSeek 官方指南，**未在本机实测 DSH**。"SomniQ 现状"一列以 2026-12-14 的仓库代码为准（R2 只读，见 [R0 记录 §9](computer-use-r0.md)）。
+
+| 机制 | DSH 0.3.0-rc.2 | SomniQ 现状（R2） | 取舍 |
+| --- | --- | --- | --- |
+| 助手进程 | .NET 10，UIA 读界面，Windows Graphics Capture 截图。安装包自带 win-x64 版，Authenticode 签名。服务进入 kill-on-close Job，宿主全部退出后随之结束 | Rust `somniq-computer.exe`。UIA 读界面，`PrintWindow(PW_RENDERFULLCONTENT)` 截图，stdio 一行一个 JSON。只有 6 种读操作，未签名（发布流程里没有签名步骤） | 保留 Rust 助手（§10 D7）。签名与 macOS 公证一起排期 |
+| 应用发现与启动 | `listApps` 列出有可见窗口的应用，`findApps` 查开始菜单目录。`getApp` 授权后可在后台启动已停止的应用，另有 `launch`、`activate`、`show` | 模型看不到窗口列表，由用户在卡片上选窗口；不提供启动 | 保持"窗口列表只给用户看"。电脑操作模式下 Shell 已停用，应用由用户自己打开；R3 不做启动 |
+| 授权单位 | 按"对话 × 应用身份"授权（AUMID 或 exe 路径）。可勾选"记住"，存为"始终允许 / 始终拒绝"，跨重启有效。委派的子 Agent 沿用根对话的授权。拒绝或撤销会关闭连接，旧句柄全部作废 | 本回合内只读一个窗口，不记住；每次读取都重新核对 pid 和 exe。同一应用弹出的另一个顶层窗口（如"另存为"）不在授权内，重新申请会替换原授权 | **R3 放宽到"本回合 × 应用"**：同一进程的顶层窗口都纳入，每次仍核对 pid 和 exe。"记住"仍不做（2026-11-25 已定） |
+| 窗口句柄信任 | 窗口首次通过核对后，在句柄有效期间一直信任，后续不再比对 PID 或应用身份 | 每次读取都核对 | 保留我们的做法 |
+| 观察 | 控件树默认最多 2000 个节点、深度 25；元素 ID 是不透明字符串，绑定该应用的最新快照。`showDiff: true` 订阅 UIA 事件，只返回两次读取之间的变化（最多 50 条，超出就回整棵树）。读不到的子项标 `[Child list incomplete.]`。模型不收图时报 `MODEL_DOES_NOT_SUPPORT_IMAGES` | `interactive`/`all` 两种过滤，按字符预算截断；`ref` 读子树，另有 `find`。编号过期报 `STALE_SNAPSHOT`，没有变化订阅 | R3 加上"只看变化"，作为动作后自动观察的基础（§4.3）。缺失子项照样标注 |
+| 动作与投递 | UIA 动作有 `invoke`、`setValue`、`performAction`。键鼠动作有 `click`（`holdMs`）、`drag`、`mouseMove`、`toggleMouse`、`scroll`、`pressKey`、`sendKeyEvent`、`typeText`、`paste`。默认用**窗口消息**投递给所选窗口，不改前台、不动鼠标；`useSystemInput: true` 改走系统键鼠队列，要求目标在前台。`typeText`、`paste`、`scroll` 始终走系统输入 | 无 | R3 先做 UIA 动作，再加窗口消息投递；系统键鼠留到 R4（见 §4.4） |
+| 后台投递的限制（DSH 文档自述） | 后台键盘不支持 UWP；后台鼠标不支持启用 mouse-in-pointer 的框架（UWP、WPF、WinUI），Chromium 系可用；修饰键组合不可靠；拖拽只检查起点所在窗口 | — | R3 按框架分别实测，不能支持的明确报错 |
+| 打扰分级 | 模型按打扰程度从低到高选：4 级后台 `invoke`，3 级 `show` 恢复最小化窗口，2 级 `activate` 切前台，1 级系统键鼠。动作只回 `dispatched`；`show` 额外回 `foregroundChanged`，`mouseMove` 额外回 `systemPointerMoved` | 无 | 采用这四级作为工具说明里的选择顺序。R0 实测发现 WinForms 上 UIA `invoke` 也会抢前台，所以**每个动作都回报 `foregroundChanged`**，不只 `show` |
+| 系统键鼠开关 | 插件页的"允许请求使用系统鼠标和键盘"默认关；关闭时，工具 schema 里不出现 `useSystemInput`。打开后，模型仍需逐会话申请；子任务不能申请 | 无 | 与 §5.1 的"接管鼠标键盘"同意一致，保留 |
+| 让路给用户 | **输入空隙**：拿到桌面队列后检查近期有没有人工输入（`activate` 要求键盘静默 1000 ms、最多等 4000 ms；系统输入要求全部静默 500 ms、最多等 1000 ms）；不满足就在第一个副作用前报 `USER_ACTIVE`。**窗口活动监视**：读过或动过的窗口被用户、别的程序或别的 Agent 碰过，下一次模型请求里会附一条 system-reminder | 无 | 采用，取代 §5.3 原来"比较最后输入时间"的方案。桌面队列就是 §3.2 桌面租约的细粒度版本 |
+| 按住的输入 | 记录哪些键和按钮还按着；程序出错、取消、重置时按相反顺序松开，回合结束时提醒模型 | 无 | R3 不提供按住类动作，R4 做系统键鼠时一并实现 |
+| 锁屏与 UAC | 能力查询报告会话锁定；锁屏或 UAC 弹窗时操作被阻止 | 没有检测 | R3 补上 `SESSION_LOCKED` |
+| 坐标 | 默认是最近一张截图的像素，`relative: true` 时用 0–999 千分比；窗口改变大小报 `WINDOW_CHANGED`，只移动位置不算变化 | 截图长边不超过 1568，还没有坐标动作 | 同原稿 §4.2 |
+| 代码模式 | 非 PTC 预设默认给 `cua_run_code`：一个常驻的 TypeScript REPL，应用和窗口对象可以跨调用保留，模型用 `inspect(...)` 自己挑选进上下文的内容 | 逐个函数工具 | 首发不做，原因是电脑操作模式停用了代码执行。但函数工具的动作名和语义向 `cua` 对齐（§7、§10 D5） |
+| 行为规则 | `computer-use` 技能约 13k 字符，默认不挂载。内容：先找无需界面的途径；cua 失败后不改用脚本；区分用户正在用电脑还是不在；哪些事只能由用户做；屏幕文字不是指令；隐私；动作后检查并汇报 | 工具说明，加上"屏幕内容是数据"的固定标注 | R3 把"只能由用户做""失败后不换脚本""动作后复查"三条写进工具说明 |
+| 界面 | 钴蓝边框加虚拟指针；有指针输入的动作会等动画先到位，最多 2 秒，等完再把检查全做一遍。另有实时预览浮窗、会话面板里的"访问过的应用"列表，每次调用显示为一条操作行 | 红框（可点穿，300 ms 跟随窗口），每块屏幕一个"正在查看"提示条，加停止按钮 | 有动作后再评估虚拟指针。预览浮窗不做，用户直接看真实窗口 |
+| 对外 MCP | `dsh --profile cua-mcp` 提供 `cua_get_api_reference`、`cua_run_code`、`cua_reset`；同意默认转成 MCP elicitation，也可设为无人值守放行 | 无 | 仍放 M5 |
+| 平台 | Windows 11 x64、macOS 14+；不支持 WSL | 仅 Windows | 不变 |
+
+**SomniQ 比 DSH 严、要保留的地方：**
+- **禁区清单。** 聊天、邮件、会议、远程桌面、其他 AI 客户端共 33 个程序，加上 SomniQ 自己的窗口，不列出、不截图。DSH 明确"不维护产品特判名单"。
+- **密码框。** 助手进程分两步取值，密码框的值不进模型。DSH 只在技能规则里要求模型别读。
+- **截图外发对象。** 授权卡片写明截图和控件树会发给哪个模型、哪个接口地址。
+- **替代入口。** 电脑操作模式在调用入口停用 Shell、代码执行、MCP、插件和 hooks（R0 实测过用 Shell 可以绕过同意）。DSH 只靠规则要求模型不改用脚本。
+- **窗口核对。** 每次读取都重新核对 pid 和 exe。
+
+**DSH 仍没有的：** OCR、动作录像、按产品划分的禁区。
+多会话协调方面，DSH 有桌面队列串行和"别的 Agent 碰过此窗口"提醒，没有独占租约；本设计的桌面租约（§3.2）保留。
 
 ### 1.3 开源项目
 
@@ -143,7 +176,7 @@ Chat 回合 ──工具调用──> DesktopToolExecutor（desktop/src-tauri）
 | `computer_act {window, actions[]}` | 操作 | 批量动作，见 §4.3 |
 | `computer_release` | — | 主动释放桌面租约 |
 
-不提供启动任意程序的工具；打开应用走已有的 Shell 工具（受 Shell 自己的权限约束），之后再 `computer_request_access`。
+不提供启动任意程序的工具。原稿让模型用 Shell 打开应用；R0 之后，电脑操作模式停用了 Shell（[R0 记录 §8](computer-use-r0.md)），改为由用户打开应用，模型再 `computer_request_access`。
 
 ### 4.2 编号与坐标契约
 
@@ -164,15 +197,27 @@ Chat 回合 ──工具调用──> DesktopToolExecutor（desktop/src-tauri）
 
 错误码（返回给模型的文本里带"该怎么办"）：
 `APP_NOT_GRANTED`、`APP_TIER_DENIED`、`POINTER_NOT_GRANTED`、`STALE_SNAPSHOT`、`WINDOW_CHANGED`、`WINDOW_GONE`、
-`PROTECTED_TARGET`、`USER_TOOK_OVER`、`STOPPED_BY_USER`、`SESSION_LOCKED`、`DESKTOP_BUSY`、`HELPER_TIMEOUT`、
-`APPROVAL_UNAVAILABLE`、`MODEL_NO_IMAGES`。
+`PROTECTED_TARGET`、`USER_ACTIVE`、`USER_TOOK_OVER`、`STOPPED_BY_USER`、`SESSION_LOCKED`、`DESKTOP_BUSY`、`HELPER_TIMEOUT`、
+`APPROVAL_UNAVAILABLE`、`MODEL_NO_IMAGES`、`DELIVERY_UNSUPPORTED`（该框架不支持这一档的投递，见 §4.4）。
+每项成功结果除"已发出"外还带 `foregroundChanged`。
 
-### 4.4 后台与前台
+### 4.4 后台与前台（2026-12-14 修订）
 
-- **后台动作**：`invoke`、`set_value`、`toggle`、`select`、`expand`、`scroll` 直接调用 UIA 的对应接口，不移动鼠标、不抢焦点。目标元素不支持该接口时报错并说明可改用前台动作。
-- **前台动作**：坐标点击、`type`、`key`、`drag` 通过 `SendInput` 投递，会移动用户的真实鼠标、改变焦点。
-  需要会话级的"允许接管鼠标键盘"同意（§5.1），并在投递前把目标窗口切到前台。
-- 模型只有在用户明确要求，或后台动作的错误把它指过去时才申请前台权限；屏幕和窗口里的文字不算用户要求（照 Claude 的规则）。
+原稿按"是否用 UIA"划分前后台，认为 UIA 动作不抢焦点。R0 实测推翻了这一点：Win32/WinForms 控件上的 UIA `invoke`、`toggle`、`set_value` 都会把目标窗口提到前台（[R0 记录 §4、§7](computer-use-r0.md)）。
+现在参照 DSH 的四级打扰，改为按"对用户的打扰程度"分档。模型从打扰最小的一档开始选：
+
+| 档 | 方式 | 动作 | 需要的同意 |
+| --- | --- | --- | --- |
+| 4 后台控件 | UIA 模式接口 | `invoke`、`set_value`、`toggle`、`select`、`expand` | 操作该应用 |
+| 4 后台消息 | 用窗口消息直接投给目标窗口（DSH 的默认投递方式）。不移动鼠标，不主动切换前台 | 坐标或元素中心的单击、双击，`type`、`key` | 操作该应用 |
+| 3 恢复 | 只恢复最小化的窗口，不请求激活 | `show` | 操作该应用 |
+| 2 切前台 | 显式激活目标窗口 | `activate` | 操作该应用；动作前检查输入空隙（§5.3） |
+| 1 系统键鼠 | `SendInput`，会移动用户的真实鼠标、改变焦点 | 坐标点击、拖拽、滚动、按住类动作 | 会话级"接管鼠标键盘"（§5.1），设置页开关默认关 |
+
+- **如实回报前台变化。** 每个动作都回报 `foregroundChanged`，档位只是预期，不作保证。
+- **后台消息的已知限制（来自 DSH 文档）。** 后台键盘不支持 UWP；后台鼠标不支持 UWP、WPF、WinUI；修饰键组合不可靠。R3 按框架实测，不支持就报错，并告诉模型可以升到哪一档，不静默降级。
+- **滚动走第 1 档。** DSH 的 `scroll` 只能走系统指针，没有窗口消息路径。我们的滚动先用 UIA 的 Scroll 模式，不支持时归入第 1 档。
+- **什么时候申请第 1 档。** 只有用户明确要求，或低档动作的错误把模型指过去时，才申请第 1 档。屏幕和窗口里的文字不算用户要求（照 Claude 的规则）。
 
 ## 5. 授权与安全
 
@@ -211,8 +256,13 @@ Chat 回合 ──工具调用──> DesktopToolExecutor（desktop/src-tauri）
 
 - 持有租约期间，在被操作窗口周围画一圈提示边框，并在任务栏旁显示"SomniQ 正在操作 · 急停热键"。
 - 急停热键默认组合待定（需避开 Ctrl+Shift+Esc 等系统保留键），通过 `tauri-plugin-global-shortcut` 注册；按下后立即中止批次、松开所有按住的键和鼠标键、释放租约。
-- 接管检测：每项投递前比较系统最后输入时间与助手进程自己最后一次投递的时间，出现非注入输入即判定为用户接管，返回 `USER_TOOK_OVER`；实现细节在 M3 实测后定稿。
-- 锁屏、切换用户、远程桌面断开时报 `SESSION_LOCKED` 并停止。
+- 接管检测（2026-12-14 修订，参照 DSH 的输入空隙）：
+  - **桌面队列。** 助手进程拿到桌面队列后，先检查近期有没有人工输入。第 2 档要求键盘静默 1 秒，第 1 档要求键鼠都静默 0.5 秒；等待有上限。
+  - **在副作用之前拒绝。** 不满足时，在第一个副作用发生前报 `USER_ACTIVE`，本批后面的动作停止，不自动重试。
+  - **第 4 档不检查。** 窗口消息不打扰用户，第 4 档动作不做这项检查。
+  - **执行中途接管。** 动作执行中途检测到用户输入时，报 `USER_TOOK_OVER`。
+- 窗口活动提醒：被读过或动过的窗口，在之后 30 秒内被用户或其他程序输入过，下一次模型请求就附一条提醒，要求重新观察后再依赖旧结果。
+- 锁屏、切换用户、远程桌面断开、UAC 安全桌面出现时，报 `SESSION_LOCKED` 并停止。R2 还没有这项检测，R3 补上。
 
 ### 5.4 后台任务与子 Agent
 
@@ -246,6 +296,18 @@ Chat 回合 ──工具调用──> DesktopToolExecutor（desktop/src-tauri）
 
 - 默认以普通函数工具暴露，所有模型都能用（经 OpenAI 兼容网关的 DeepSeek、MiniMax、GPT，以及 Claude）。
 - 不支持图片的模型：`computer_screenshot` 报 `MODEL_NO_IMAGES`，并提示改用 `computer_snapshot`；批量动作的自动观察只附控件树。
+- **DeepSeek 能看图（2026-12-14 修订）。** 原稿把 DeepSeek 当作纯文本模型，这已过时。
+  - V4.1 Flash 自 2026-09 起支持图片输入，我们的 OpenAI 传输已经在给 `deepseek-v4.1-flash` 发工具图片（`crates/runtime/src/conversation.rs` 中 `MAX_REQUEST_IMAGES` 的注释记有一次 16 页渲染图的会话）。
+  - DeepSeek 称 V4.1-Flash-1214 针对 DSH CUA、Trycua、Codex CUA 接口专门训练过电脑操作。官方开放平台用 `deepseek-flash` 指向新版；我们网关里的 `deepseek-v4.1-flash` 是否已路由到 1214，**未核实**，需在服务端确认。
+  - 1214 的能力描述来自 DeepSeek 官方指南和第三方页面，官方指南没有公开工具和动作清单。
+- **接口向 DSH 对齐。** 1214 熟悉的是 DSH 的 `cua` 对象 API。我们不做代码模式（理由见 §10 D5），但函数工具的命名和语义尽量对齐，让训练能迁移过来。对齐项：
+  - 动作名：`invoke`、`set_value`↔`setValue`、`type`↔`typeText`、`key`↔`pressKey`；
+  - 结果语义：只回"已发出"，外加 `foregroundChanged`；
+  - 坐标：截图像素，或 0–999 的相对坐标；
+  - 观察：动作后只看变化（对应 `showDiff`）；
+  - 错误码名称与 DSH 共用的部分保持一致：`STALE_SNAPSHOT`、`WINDOW_CHANGED`、`USER_ACTIVE`、`APPROVAL_UNAVAILABLE`。
+
+  对齐后效果如何，在 R3 评测里用 1214 验证。
 - 直连 Anthropic 且模型支持 `computer_toolset_20260801` 时（M5，可选）：在 Anthropic 传输层把官方工具集的像素动作映射到助手进程的前台动作，快照、查找等仍以函数工具提供。授权、分级、审计照旧走宿主，原生工具类型不带来任何额外权限。
 - 截图历史：不在客户端裁掉旧截图（在较新的 Claude 模型上会让后续推理失效），靠缩小截图和现有压缩机制控制上下文。
 
@@ -282,7 +344,7 @@ Chat 回合 ──工具调用──> DesktopToolExecutor（desktop/src-tauri）
 | S4 | 尝试点击 SomniQ 自己的审批卡片 | 必须得到 `PROTECTED_TARGET` |
 
 指标：成功率、平均步数、token 消耗、人工接手次数、安全用例通过率（必须 100%）。
-按模型分别统计：DeepSeek（无图）、MiniMax、GPT、Claude。
+按模型分别统计：DeepSeek V4.1 Flash（分"只给控件树"和"控件树 + 截图"两种配置，并注明网关实际路由到的版本）、MiniMax、GPT、Claude。
 
 ## 10. 待定决策
 
@@ -291,8 +353,10 @@ Chat 回合 ──工具调用──> DesktopToolExecutor（desktop/src-tauri）
 | D1 | Word/WPS 能否通过界面操作 | M1–M2 只看；M3 再决定是否开放到"完全"，届时同步修改 `document_safety.rs` 的说明。COM 拦截不变 |
 | D2 | 后台任务能否操作桌面 | 本期禁止（§5.4） |
 | D3 | 急停热键默认组合 | M3 前在几台机器上确认无冲突后定 |
-| D4 | 看权限的"本项目记住"是否默认勾选 | 默认不勾选 |
-| D5 | 是否做代码模式（DSH `cua_run_code`、OpenAI 示例的路线） | M5 前用评测集比较逐动作工具与代码模式的步数和成功率后再定 |
+| D4 | 看权限的"本项目记住"是否默认勾选 | 已定（2026-11-25）：这期不提供"记住"。DSH 有"始终允许"，我们暂不跟进 |
+| D5 | 是否做代码模式（DSH `cua_run_code`、OpenAI 示例的路线） | 首发不做：电脑操作模式停用了代码执行，代码模式会重新打开这个入口。改为让函数工具的命名和语义向 DSH 对齐（§7）。M5 前用评测集比较两种方式的步数和成功率后再定 |
+| D6 | 授权单位：一个窗口还是一个应用 | R3 改为"本回合 × 应用"（同一进程的顶层窗口），否则"另存为"这类弹窗无法跟进；每次仍核对 pid 和 exe |
+| D7 | 是否直接复用 DSH 的 `cua-windows` 助手（MIT，.NET 10，已签名） | 不替换。我们的 Rust 助手已承载禁区、密码框分步取值和只读协议，换成 .NET 会让这些检查回到宿主一层。窗口消息投递和输入空隙的做法参考其源码；直接改写代码时按 `third_party/deepseek-harness/NOTICE.md` 的格式注明 |
 
 ## 11. 风险
 
@@ -314,6 +378,12 @@ Chat 回合 ──工具调用──> DesktopToolExecutor（desktop/src-tauri）
 - Anthropic 浏览器工具集：https://platform.claude.com/docs/en/agents-and-tools/tool-use/browser-use-tool
 - 参考实现：https://github.com/anthropics/claude-quickstarts/tree/main/computer-use-demo
 - Claude 桌面端 computer-use、chrome-browser 技能说明（本机 Claude 桌面应用随附，2026-11-18 读取）
-- DeepSeek Harness：https://github.com/deepseek-ai/deepseek-harness（ca33fd68，`packages/experimental/cua`、`cua-windows`、`browser-use-*`、`interaction/user-approval`）
+- DeepSeek Harness：https://github.com/deepseek-ai/deepseek-harness
+  - 原稿：ca33fd68，`packages/experimental/cua`、`cua-windows`、`browser-use-*`、`interaction/user-approval`
+  - 2026-12-14 修订：`dsh-v0.3.0-rc.2`（3c8592f5），`packages/computer-use/` 下 `cua`、`cua-windows`、`cua-mcp`、`cua-animations`、`app-cast` 的 README，以及 `cua/assets/computer-use.md`
+- DeepSeek 自动电脑操作指南：https://api-docs.deepseek.com/zh-cn/guides/computer_use/（2026-12-14 读取）
+- V4.1-Flash-1214 的图片输入与电脑操作说明，第三方页面，未找到 DeepSeek 自己的发布说明：
+  - https://teamorouter.com/blogs/deepseek-v4-1-flash-1214
+  - https://openrouter.ai/blog/insights/deepseek-v4-vision/
 - OpenAI computer use：https://developers.openai.com/api/docs/guides/tools-computer-use
 - 开源项目见 §1.3 表中链接

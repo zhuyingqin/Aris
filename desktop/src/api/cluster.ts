@@ -17,6 +17,11 @@ export interface ClusterNode {
   platform?: string | null;
   transport?: string | null;
   coolingDown: boolean;
+  /** Physical memory and CUDA devices, once the computer reported them. */
+  memoryBytes?: number | null;
+  gpus?: number | null;
+  reservedCpus?: number;
+  reservedMemoryBytes?: number;
 }
 
 export type ClusterMode = "sweep" | "replicate";
@@ -135,7 +140,43 @@ export interface ClusterApprovalCard {
   sourceSha256: string;
   digest: string;
   autoApproved?: boolean;
+  /** Present only when the batch declared resources or retries. */
+  requirements?: { cpus?: number | null; memoryBytes?: number | null; gpus: number; retries: number } | null;
 }
+
+/** One graphics adapter; load figures only where the vendor reports them. */
+export interface ComputeGpuStatus {
+  name: string;
+  utilizationPercent?: number | null;
+  memoryTotalBytes?: number | null;
+  memoryUsedBytes?: number | null;
+  temperatureCelsius?: number | null;
+}
+
+/** A live load sample of one computer (remote_protocol::ComputeResourceStatus). */
+export interface ComputeResourceStatus {
+  sampledAtUnixMs: number;
+  cpuModel?: string | null;
+  physicalCores?: number | null;
+  logicalCpus: number;
+  cpuUsagePercent?: number | null;
+  memoryTotalBytes: number;
+  memoryUsedBytes: number;
+  diskTotalBytes?: number | null;
+  diskAvailableBytes?: number | null;
+  gpus: ComputeGpuStatus[];
+}
+
+export interface NodeResources {
+  /** `local` for this computer, else the peer's node id. */
+  nodeId: string;
+  status?: ComputeResourceStatus | null;
+  /** False when the peer's version cannot report load (it is never asked). */
+  supported: boolean;
+}
+
+/** Sample this computer and ask connected peers; ~2.5 s at most. */
+export const computeResources = () => invoke<NodeResources[]>("compute_resources");
 
 export const clusterSnapshot = () => invoke<ClusterSnapshot>("cluster_snapshot");
 

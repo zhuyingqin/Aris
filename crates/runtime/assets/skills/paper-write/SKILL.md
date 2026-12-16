@@ -34,7 +34,7 @@ Venue `.sty` files for ML conferences are not bundled: download them from the ve
 
 1. `PAPER_PLAN.md` — claims-evidence matrix, section plan, figure plan (from `/paper-plan`); if missing, ask for `/paper-plan` or a brief outline.
 2. `NARRATIVE_REPORT.md` — primary source of content.
-3. `figures/` and `figures/latex_includes.tex` (from `/paper-figure`).
+3. `figures/` and `figures/latex_includes.tex` (from the figures phase).
 4. Existing `.bib` files.
 5. `EXPERIMENT_AUDIT.json` (if present): where `integrity_status` is `fail`, the affected claims must not be stated as established — narrow them or add the audit's concern next to the claim.
 

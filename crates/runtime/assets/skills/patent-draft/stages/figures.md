@@ -1,7 +1,7 @@
 # Stage: `figures` — Figure Descriptions and Reference Numerals
 
 Describe the figures the user already has and assign reference numerals. This
-stage never draws or modifies figures (data plots are `/paper-figure`'s job).
+stage never draws or modifies figures.
 
 ## Inputs
 

@@ -3948,39 +3948,6 @@
 
 /* Cards are filled surfaces; nested content uses tone, not borders. */
 
-.lit-math-text {
-  white-space: pre-wrap;
-}
-
-.lit-math-formula {
-  max-width: 100%;
-  color: var(--text);
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-.lit-math-formula.display {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
-  padding: 4px 0;
-  text-align: center;
-}
-
-.lit-math-formula.display .katex-display {
-  margin: 0;
-  overflow: visible;
-}
-
-.lit-math-formula .katex {
-  font-size: 1.08em;
-}
-
-.lit-math-fallback {
-  color: var(--text);
-  font-family: "Cambria Math", "STIX Two Math", serif;
-}
-
 @media (max-width: 1180px) {
   .lit-pdf-reader-body.with-annotations {
     grid-template-columns: minmax(0, 1fr);

@@ -1,18 +1,20 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as api from "../../api/tauri";
 import { formatElapsed, indicatorCopy } from "../../computerControl/indicatorCopy";
 import {
   ComputerAccessCard,
   ComputerUseBanner,
   ComputerUsePill,
+  useComputerUse,
   type ComputerAccessRequest,
 } from "../ComputerUseControls";
 
 vi.mock("../../api/tauri", () => ({
-  isTauri: () => false,
+  isTauri: vi.fn(() => false),
   chatComputerUseGet: vi.fn(),
   chatComputerUseSet: vi.fn(),
   computerControlStatus: vi.fn(),
@@ -21,7 +23,10 @@ vi.mock("../../api/tauri", () => ({
   computerAccessRespond: vi.fn(),
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.mocked(api.isTauri).mockReturnValue(false);
+});
 
 describe("computer-control indicator copy", () => {
   it("formats elapsed time as m:ss and h:mm:ss", () => {
@@ -107,6 +112,9 @@ describe("ComputerAccessCard", () => {
     render(<ComputerAccessCard language="cn" request={request} onRespond={vi.fn()} />);
     expect(screen.getByText("确认草稿里的标题")).toBeTruthy();
     expect(screen.getByText(/会发送给 deepseek-v4 · https:\/\/gateway.example/)).toBeTruthy();
+    // Every place screen content goes, and where it does not.
+    expect(screen.getByText(/同一服务的摘要模型/)).toBeTruthy();
+    expect(screen.getByText(/不会交给审查模型或插件页面，也不会写入项目记忆/)).toBeTruthy();
     expect(screen.getByText("draft.txt - 记事本")).toBeTruthy();
     expect(screen.getByText("已最小化")).toBeTruthy();
     expect(screen.getByText(/另有 9 个窗口不能被查看/)).toBeTruthy();
@@ -124,5 +132,25 @@ describe("ComputerAccessCard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
     expect(onRespond).toHaveBeenLastCalledWith("toolu_1", null);
+  });
+});
+
+describe("useComputerUse", () => {
+  it("answers a card with its own session id", async () => {
+    vi.mocked(api.isTauri).mockReturnValue(true);
+    vi.mocked(api.chatComputerUseGet).mockResolvedValue(true);
+    vi.mocked(api.computerControlStatus).mockResolvedValue({
+      active: true, sessionIds: ["s1"], sinceMs: null, observing: null, language: "cn",
+    });
+    // Tool use ids are model-generated and can repeat across sessions.
+    vi.mocked(api.computerAccessPending).mockResolvedValue([
+      { sessionId: "s1", toolUseId: "call_0", reason: "s1", model: "m", windows: [] },
+    ]);
+    vi.mocked(api.computerAccessRespond).mockResolvedValue(undefined);
+    const { result } = renderHook(() => useComputerUse("s1", vi.fn()));
+    await waitFor(() => expect(result.current.pendingAccess?.reason).toBe("s1"));
+    await act(() => result.current.respondAccess("call_0", 11));
+    expect(api.computerAccessRespond).toHaveBeenCalledWith("s1", "call_0", 11);
+    expect(result.current.pendingAccess).toBeNull();
   });
 });

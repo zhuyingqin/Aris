@@ -29,6 +29,9 @@ pub const BUILTIN_TEAM: &str = "team";
 /// Multi-machine compute: one verification task split into shards over this
 /// computer and paired computers (`docs/development-logic/distributed-compute.md`).
 pub const BUILTIN_CLUSTER: &str = "cluster";
+/// Intellectual property: the patent and software-copyright skills. Skills
+/// only, so a project that never drafts a patent never sees them.
+pub const BUILTIN_IP: &str = "ip";
 
 /// Whose choice a switch is by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +58,30 @@ pub struct BuiltinManifest {
     /// to know about them. The runtime reads these declarations instead of
     /// keeping its own lists of module tool names.
     pub tools: &'static [BuiltinTool],
+    /// When the Chat switches this plugin on for a turn and what it then
+    /// offers. The Chat reads this instead of knowing the plugin by name
+    /// (`docs/development-logic/chat-kernel-plugin-packs.md`).
+    pub activation: Option<PackActivation>,
+}
+
+/// What a pack declares about when a turn needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackActivation {
+    /// What the pack is for, in one line the model reads (English).
+    pub card: &'static str,
+    /// Words in a request that call for the pack. An ASCII term must start a
+    /// word; a CJK term matches anywhere.
+    pub keywords: &'static [&'static str],
+    /// Its skills. They are listed and invocable only while the pack is
+    /// connected, and naming one switches the pack on.
+    pub skills: &'static [&'static str],
+    /// Tools the pack's work cannot start without: given slots before any
+    /// pack's extras.
+    pub required: &'static [&'static str],
+    /// Tools added while first-request slots remain, in this order.
+    pub optional: &'static [&'static str],
+    /// What the routing trace says when a request switches it on.
+    pub reason: &'static str,
 }
 
 /// How a tool takes part in external retrieval (`retrieval_guard`).
@@ -177,6 +204,145 @@ pub fn builtin_tool(tool_name: &str) -> Option<(&'static BuiltinManifest, &'stat
     })
 }
 
+/// Literature: what the Chat's research intent used to route. A literature
+/// turn also wants the core evidence tools, after its own; the Chat routes
+/// those itself when this plugin is off. `LiteratureSearch` runs a whole
+/// protocol in one call and `LiteratureSearchPreview` plans it, so the two
+/// protocol tools kept for old transcripts are not listed: they stay
+/// reachable by name or ToolSearch.
+const LITERATURE_ACTIVATION: PackActivation = PackActivation {
+    card: "scholarly search, screening, evidence, PDFs.",
+    keywords: &[
+        "research", "literature", "paper", "citation", "evidence", "search", "related work",
+        "openalex", "open alex", "scopus", "arxiv", "研究", "文献", "论文", "引用", "证据", "检索",
+        "相关工作",
+    ],
+    // `research-lit` and `arxiv` are aliases that run `literature-search`.
+    skills: &["literature-search", "literature-screen", "literature-evidence", "research-lit", "arxiv"],
+    required: &["LiteratureSearch"],
+    optional: &[
+        "LiteratureBrowserDownloadTask",
+        "LiteratureCitations",
+        "LiteratureLibraryUpsert",
+        "LiteraturePdfDownload",
+        "LiteratureSearchPreview",
+        "ProjectEvidenceSearch",
+        "RetrievalCorpusSeal",
+        "RetrievalEvidence",
+        "RetrievalLedger",
+        "RetrievalPlan",
+    ],
+    reason: "research intent",
+};
+
+const LATEX_ACTIVATION: PackActivation = PackActivation {
+    card: "compile LaTeX to PDF, render TikZ.",
+    keywords: &[
+        "latex", "tikz", "beamer", "overleaf", "xelatex", "pdflatex", ".tex", "编译论文",
+        "论文编译", "排版",
+    ],
+    skills: &["latex-diagrams", "paper-compile"],
+    // Compiling is what a LaTeX request is for; without it the model writes
+    // the source and reports a build it never ran.
+    required: &["LaTeXCompile"],
+    optional: &["LaTeXRender"],
+    reason: "LaTeX intent",
+};
+
+const MAIL_ACTIVATION: PackActivation = PackActivation {
+    card: "the user's mail: search, read, send, paper alerts.",
+    keywords: &["email", "mail", "inbox", "邮件", "邮箱", "收件箱"],
+    skills: &[],
+    // Finding, reading and answering mail is every mail request; the rest
+    // join while slots remain.
+    required: &["mail_search", "mail_read", "mail_send"],
+    optional: &[
+        "mail_accounts",
+        "mail_folders",
+        "mail_mark",
+        "mail_move",
+        "mail_literature_catch_up",
+    ],
+    reason: "mail intent",
+};
+
+/// Delegation and its ledger travel together, so a receipt can be checked and
+/// closed in the turn that dispatched the work.
+const TEAM_ACTIVATION: PackActivation = PackActivation {
+    card: "assign work to research team members, check receipts.",
+    keywords: &[
+        "team_",
+        "research team",
+        "teammate",
+        "engineer",
+        "superaris",
+        "研究团队",
+        "团队",
+        "派给",
+        "派工",
+        "工程师",
+        "写作角色",
+        "研究与写作",
+        "official team",
+    ],
+    skills: &["research-team"],
+    required: &[
+        "team_status",
+        "team_assign",
+        "team_check",
+        "team_acknowledge",
+        "team_report",
+        "team_remember",
+    ],
+    optional: &[],
+    reason: "research team intent",
+};
+
+const CLUSTER_ACTIVATION: PackActivation = PackActivation {
+    card: "run a verification batch over paired computers.",
+    keywords: &[
+        "cluster_",
+        "multi-machine",
+        "other computer",
+        "paired computer",
+        "replicate on",
+        "cross-machine",
+        "多机",
+        "多台电脑",
+        "多台机器",
+        "其他电脑",
+        "配对电脑",
+        "分布式",
+        "跨机",
+        "复现验证",
+        "算力",
+    ],
+    skills: &["distributed-verification"],
+    required: &["cluster_status", "cluster_run", "cluster_wait", "cluster_cancel"],
+    optional: &[],
+    reason: "multi-machine compute intent",
+};
+
+/// Intellectual property brings no tools: a request that needs it gets its
+/// skills described, and they are invocable only while it is on.
+const IP_ACTIVATION: PackActivation = PackActivation {
+    card: "patents and software copyright.",
+    keywords: &[
+        "专利", "交底书", "权利要求", "著作权", "软著", "现有技术", "patent", "copyright",
+        "prior art",
+    ],
+    skills: &[
+        "patent-disclosure-skill",
+        "patent-draft",
+        "patent-novelty",
+        "patent-pipeline",
+        "soft-copyright",
+    ],
+    required: &[],
+    optional: &[],
+    reason: "patent or copyright intent",
+};
+
 /// Every official plugin, in the order their tools and prompt sections are
 /// assembled. Turning one off removes one contiguous run of that order.
 pub const BUILTIN_PLUGINS: &[BuiltinManifest] = &[
@@ -186,6 +352,7 @@ pub const BUILTIN_PLUGINS: &[BuiltinManifest] = &[
         toggleable: true,
         default_enabled: true,
         tools: LITERATURE_TOOLS,
+        activation: Some(LITERATURE_ACTIVATION),
     },
     BuiltinManifest {
         id: BUILTIN_LATEX,
@@ -193,6 +360,7 @@ pub const BUILTIN_PLUGINS: &[BuiltinManifest] = &[
         toggleable: true,
         default_enabled: true,
         tools: LATEX_TOOLS,
+        activation: Some(LATEX_ACTIVATION),
     },
     BuiltinManifest {
         id: BUILTIN_FIGURES,
@@ -200,6 +368,7 @@ pub const BUILTIN_PLUGINS: &[BuiltinManifest] = &[
         toggleable: true,
         default_enabled: true,
         tools: &[],
+        activation: None,
     },
     BuiltinManifest {
         id: BUILTIN_MAIL,
@@ -209,6 +378,7 @@ pub const BUILTIN_PLUGINS: &[BuiltinManifest] = &[
         // from the accounts it finds (`seed_builtin_global`).
         default_enabled: false,
         tools: MAIL_TOOLS,
+        activation: Some(MAIL_ACTIVATION),
     },
     BuiltinManifest {
         id: BUILTIN_TEAM,
@@ -219,6 +389,7 @@ pub const BUILTIN_PLUGINS: &[BuiltinManifest] = &[
         // prompt are exactly what they were before the plugin existed.
         default_enabled: false,
         tools: TEAM_TOOLS,
+        activation: Some(TEAM_ACTIVATION),
     },
     BuiltinManifest {
         id: BUILTIN_CLUSTER,
@@ -228,6 +399,17 @@ pub const BUILTIN_PLUGINS: &[BuiltinManifest] = &[
         // user turns it on, and with it off nothing about a turn changes.
         default_enabled: false,
         tools: CLUSTER_TOOLS,
+        activation: Some(CLUSTER_ACTIVATION),
+    },
+    BuiltinManifest {
+        id: BUILTIN_IP,
+        scope: BuiltinScope::Project,
+        toggleable: true,
+        // Off until a project that drafts patents or software copyright
+        // turns it on; with it off no such skill is listed or invocable.
+        default_enabled: false,
+        tools: &[],
+        activation: Some(IP_ACTIVATION),
     },
 ];
 
@@ -236,20 +418,38 @@ pub fn builtin_manifest(id: &str) -> Option<&'static BuiltinManifest> {
     BUILTIN_PLUGINS.iter().find(|manifest| manifest.id == id)
 }
 
+/// The English name the Plugins page shows for an official plugin, so a
+/// message can point the user at the card they will actually see.
+#[must_use]
+pub fn builtin_title(id: &str) -> &str {
+    match id {
+        BUILTIN_LITERATURE => "Literature",
+        BUILTIN_LATEX => "LaTeX",
+        BUILTIN_FIGURES => "Figures",
+        BUILTIN_MAIL => "Mail",
+        BUILTIN_TEAM => "Research team",
+        BUILTIN_CLUSTER => "Multi-machine",
+        BUILTIN_IP => "Intellectual property",
+        other => other,
+    }
+}
+
 /// The official plugin a skill compiled into the app works through, if any.
 /// The skill is listed and invocable only while that plugin is on; a user's
 /// own skill of the same name is theirs and is never hidden.
 #[must_use]
 pub fn bundled_skill_plugin(name: &str) -> Option<&'static str> {
-    match name.to_ascii_lowercase().as_str() {
-        "literature-search" | "literature-screen" | "literature-evidence" => {
-            Some(BUILTIN_LITERATURE)
-        }
-        "latex-diagrams" | "paper-compile" => Some(BUILTIN_LATEX),
-        "research-team" => Some(BUILTIN_TEAM),
-        "distributed-verification" => Some(BUILTIN_CLUSTER),
-        _ => None,
-    }
+    BUILTIN_PLUGINS.iter().find_map(|manifest| {
+        manifest
+            .activation
+            .is_some_and(|activation| {
+                activation
+                    .skills
+                    .iter()
+                    .any(|skill| skill.eq_ignore_ascii_case(name))
+            })
+            .then_some(manifest.id)
+    })
 }
 
 /// Every official plugin that can be switched off, in registry order: what an
@@ -567,10 +767,12 @@ mod tests {
             vec![
                 BUILTIN_MAIL.to_string(),
                 BUILTIN_TEAM.to_string(),
-                BUILTIN_CLUSTER.to_string()
+                BUILTIN_CLUSTER.to_string(),
+                BUILTIN_IP.to_string()
             ]
         );
         assert!(!store.builtin_enabled(BUILTIN_CLUSTER));
+        assert!(!store.builtin_enabled(BUILTIN_IP));
         assert!(!store.builtin_enabled(BUILTIN_TEAM));
         assert!(store.builtin_enabled(BUILTIN_LITERATURE));
         assert!(!store.builtin_enabled(BUILTIN_MAIL));
@@ -695,7 +897,8 @@ mod tests {
             vec![
                 BUILTIN_MAIL.to_string(),
                 BUILTIN_TEAM.to_string(),
-                BUILTIN_CLUSTER.to_string()
+                BUILTIN_CLUSTER.to_string(),
+                BUILTIN_IP.to_string()
             ]
         );
         assert!(store.builtin_enabled(BUILTIN_LITERATURE));
@@ -745,6 +948,9 @@ mod tests {
         store
             .set_builtin(BUILTIN_CLUSTER, BuiltinTarget::Global, Some(true))
             .unwrap();
+        store
+            .set_builtin(BUILTIN_IP, BuiltinTarget::Global, Some(true))
+            .unwrap();
         let set = store.freeze().unwrap();
         // SHA-256 of nothing: the fingerprint an empty set always had.
         assert_eq!(
@@ -780,6 +986,6 @@ mod tests {
             );
         }
         assert_eq!(bundled_skill_plugin("Literature-Search"), Some(BUILTIN_LITERATURE));
-        assert_eq!(bundled_skill_plugin("mermaid-diagram"), None);
+        assert_eq!(bundled_skill_plugin("web-design"), None);
     }
 }

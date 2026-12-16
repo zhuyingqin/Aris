@@ -68,6 +68,12 @@ desktop-lib-test*.log
 prompt-determinism-test.log
 remote-single-test*.log
 somniq-remote*.tar.gz
+# Verification screenshots, patch scripts, local installers (1+ GB) and the
+# chart-data scratch dirs PPT generation leaves at the root.
+/output/
+/.chart-data-*/
+/abs_memos.html
+/h_mirix.html
 
 # Local scratch worktrees, profiles and binary backups. These are created by
 # hand during releases and debugging; keeping them unignored once put a 2.3 GB

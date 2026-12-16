@@ -34,6 +34,11 @@ const COPY = {
     upload: "上传的项目快照",
     uploadLine: (size: string, sha: string) => `${size}（SHA-256 ${sha}）；不含 .git、.venv、.env*、密钥文件`,
     timeout: (seconds: number) => `每个分片最多 ${Math.round(seconds / 60)} 分钟`,
+    needs: "每个分片需要",
+    cpus: (n: number) => `${n} 核 CPU`,
+    gpus: (n: number) => `${n} 块 GPU`,
+    retries: (n: number) => `失败或超时最多重跑 ${n} 次`,
+    noRetries: "失败不重跑",
     artifacts: "带回的文件",
     noArtifacts: "不带回文件，只收日志与指标",
     note: "项目代码会在上面这些电脑上执行。只有你自己配对、且对方开启了“接受远程代码任务”的电脑会参与。机器掉线时分片会改派到其他电脑；代码本身失败不会重试。",
@@ -65,6 +70,11 @@ const COPY = {
     upload: "Project snapshot sent",
     uploadLine: (size: string, sha: string) => `${size} (SHA-256 ${sha}); without .git, .venv, .env* or key files`,
     timeout: (seconds: number) => `each shard at most ${Math.round(seconds / 60)} min`,
+    needs: "Each shard needs",
+    cpus: (n: number) => `${n} CPU${n === 1 ? "" : "s"}`,
+    gpus: (n: number) => `${n} GPU${n === 1 ? "" : "s"}`,
+    retries: (n: number) => `rerun up to ${n} time${n === 1 ? "" : "s"} if it fails or times out`,
+    noRetries: "failures are not rerun",
     artifacts: "Files brought back",
     noArtifacts: "None; logs and metrics only",
     note: "The project's code runs on the computers above. Only computers you paired yourself, with 'Accept remote code jobs' on, take part. If a computer drops out its shards move elsewhere; a failure of the code itself is not retried.",
@@ -96,6 +106,11 @@ const COPY = {
     upload: "Instantánea del proyecto enviada",
     uploadLine: (size: string, sha: string) => `${size} (SHA-256 ${sha}); sin .git, .venv, .env* ni archivos de claves`,
     timeout: (seconds: number) => `cada fragmento como máximo ${Math.round(seconds / 60)} min`,
+    needs: "Cada fragmento necesita",
+    cpus: (n: number) => `${n} CPU`,
+    gpus: (n: number) => `${n} GPU`,
+    retries: (n: number) => `se repite hasta ${n} ${n === 1 ? "vez" : "veces"} si falla o agota el tiempo`,
+    noRetries: "los fallos no se repiten",
     artifacts: "Archivos devueltos",
     noArtifacts: "Ninguno; solo registros y métricas",
     note: "El código del proyecto se ejecuta en los equipos de arriba. Solo participan equipos que emparejaste tú, con 'Aceptar trabajos de código remotos' activado. Si un equipo se desconecta sus fragmentos se mueven; un fallo del propio código no se reintenta.",
@@ -112,6 +127,11 @@ function resultStatus(output: string | undefined): DoneStatus | null {
   } catch {
     return null;
   }
+}
+
+function formatMemory(bytes: number): string {
+  const gb = bytes / 1024 ** 3;
+  return gb >= 1 ? `${gb.toFixed(1)} GB` : formatBytes(bytes);
 }
 
 function formatBytes(bytes: number): string {
@@ -205,6 +225,23 @@ export default function ClusterApprovalCall({
             <div className="chat-schedule-approval-prompt">{card.command}</div>
             <span className="chat-schedule-approval-was">{copy.workingDirectory(card.workingDirectory)}; {copy.timeout(card.timeoutSecs)}</span>
           </dd>
+          {card.requirements && (
+            <>
+              <dt>{copy.needs}</dt>
+              <dd>
+                <span>
+                  {[
+                    card.requirements.cpus ? copy.cpus(card.requirements.cpus) : null,
+                    card.requirements.memoryBytes ? formatMemory(card.requirements.memoryBytes) : null,
+                    card.requirements.gpus > 0 ? copy.gpus(card.requirements.gpus) : null,
+                  ].filter(Boolean).join(" · ") || "—"}
+                </span>
+                <span className="chat-schedule-approval-was">
+                  {card.requirements.retries > 0 ? copy.retries(card.requirements.retries) : copy.noRetries}
+                </span>
+              </dd>
+            </>
+          )}
           <dt>{copy.machines}</dt>
           <dd>
             <ul className="chat-schedule-approval-runs">

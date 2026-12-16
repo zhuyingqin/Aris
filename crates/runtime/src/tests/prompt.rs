@@ -988,11 +988,82 @@ fn the_template_drops_latex_diagram_routes_when_latex_is_off() {
     assert!(!without.contains("LaTeXCompile"));
     assert!(!without.contains("TikZ"));
     assert!(without.contains("# Explanatory diagrams"));
-    assert!(without.contains("Mermaid remains suitable"));
+    assert!(without.contains("fenced `mermaid` code block"));
     assert!(without.contains("`SomniImage` tool"));
     // The sections around it are unchanged.
     let after = |text: &str| text[text.find("# Task scope and completion").unwrap()..].to_string();
     assert_eq!(after(&with_latex), after(&without));
     let before = |text: &str| text[..text.find("# Explanatory diagrams").unwrap()].to_string();
     assert_eq!(before(&with_latex), before(&without));
+}
+
+/// What the skill list costs every turn. Before skill packs the bundled
+/// section alone was 14,589 characters for 56 skills; now each pack is one
+/// line and only the Chat's own skills are described
+/// (`docs/development-logic/chat-kernel-plugin-packs.md`, P3).
+#[test]
+fn the_standing_skill_list_stays_within_its_budget() {
+    let root = temp_dir();
+    fs::create_dir_all(&root).expect("temp root");
+    let rendered = render_available_skills(&root).expect("skills should render");
+    let bundled = rendered
+        .split("\n## ")
+        .find(|section| section.starts_with("Bundled"))
+        .unwrap_or_default();
+    let cards = crate::prompt::render_pack_cards(&crate::plugins::official_agent_packs())
+        .expect("pack cards");
+    let standing = bundled.chars().count() + cards.chars().count();
+    println!(
+        "bundled skill list: {} chars, {} skills; pack cards {} chars; standing {standing}",
+        bundled.chars().count(),
+        bundled.lines().filter(|line| line.starts_with("- `/")).count(),
+        cards.chars().count(),
+    );
+    assert!(standing <= 3_000, "standing skill text is {standing} characters");
+    // Pack skills are named on their card, not described here.
+    assert!(!bundled.contains("/paper-write"), "{bundled}");
+    assert!(bundled.contains("/web-design"), "{bundled}");
+    assert!(cards.contains("paper-write"), "{cards}");
+    fs::remove_dir_all(root).expect("cleanup temp dir");
+}
+
+/// Every bundled skill is either the Chat's own or in exactly one pack, and
+/// every pack's skills are bundled.
+#[test]
+fn every_bundled_skill_has_one_home() {
+    let packs = crate::plugins::official_agent_packs();
+    for (name, _) in crate::BUNDLED_SKILLS {
+        let homes = packs
+            .iter()
+            .filter(|pack| pack.skills.iter().any(|skill| skill.eq_ignore_ascii_case(name)))
+            .count();
+        assert!(homes <= 1, "{name} is in {homes} packs");
+        if homes == 0 {
+            assert!(
+                ["web-design", "somniq-plugin-development"].contains(name),
+                "{name} is in no pack"
+            );
+        }
+    }
+    for pack in &packs {
+        for skill in &pack.skills {
+            assert!(
+                crate::BUNDLED_SKILLS.iter().any(|(name, _)| name.eq_ignore_ascii_case(skill)),
+                "{} lists unknown skill {skill}",
+                pack.id
+            );
+        }
+    }
+}
+
+#[test]
+fn a_switched_on_pack_describes_its_skills_with_the_request() {
+    let brief = crate::render_pack_skill_briefs(&["writing".to_string(), "literature".to_string()])
+        .expect("brief");
+    assert!(brief.starts_with("Skills of the plugin packs this request calls for (literature, writing)"), "{brief}");
+    assert!(brief.contains("- `/paper-write"), "{brief}");
+    // An alias says what it runs.
+    assert!(brief.contains("`/arxiv") && brief.contains("Alias of /literature-search"), "{brief}");
+    assert!(crate::render_pack_skill_briefs(&["mail".to_string()]).is_none());
+    assert!(crate::render_pack_skill_briefs(&[]).is_none());
 }

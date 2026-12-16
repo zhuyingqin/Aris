@@ -135,8 +135,8 @@ pub const TEAM_ROLE_PROFILES: [TeamRoleProfile; 8] = [
         role: "figure",
         core: false,
         stage: "writing",
-        duty: "Produce data plots and comparison tables from the real results and editable architecture or workflow diagrams, in your own artifact directory.",
-        skills: &["paper-figure", "figure-spec", "latex-diagrams"],
+        duty: "Produce data plots and comparison tables with plotting code over the real results, and explanatory diagrams in TikZ or through SomniImage, in your own artifact directory.",
+        skills: &["latex-diagrams"],
     },
     TeamRoleProfile {
         role: "presenter",

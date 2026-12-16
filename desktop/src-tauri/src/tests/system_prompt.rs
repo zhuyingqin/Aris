@@ -20,6 +20,7 @@ fn prompt_cache_key_for_test(review_enabled: bool) -> SystemPromptCacheKey {
         instruction_fingerprint: String::new(),
         review_enabled,
         builtin_disabled: Vec::new(),
+        plugin_set: String::new(),
     }
 }
 
@@ -263,7 +264,7 @@ fn official_plugins_that_are_off_leave_only_their_own_prompt_sections() {
     // (runtime `the_template_drops_latex_diagram_routes_when_latex_is_off`);
     // the desktop side only owns the toolchain section.
     assert!(!no_latex.contains(&toolchain));
-    assert!(no_latex.contains("# Explanatory diagrams") && no_latex.contains("mermaid-diagram"));
+    assert!(no_latex.contains("# Explanatory diagrams") && no_latex.contains("`mermaid` code block"));
     assert!(no_latex.contains(evidence));
 
     // Mail has no prompt section: switching it off changes nothing.

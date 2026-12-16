@@ -10,7 +10,7 @@ allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash,
 Orchestrate a complete paper writing workflow for: **$ARGUMENTS**
 
 ```
-/paper-plan → contract → /paper-figure (+ diagram skills) → /paper-write → /paper-compile
+/paper-plan → contract → figures → /paper-write → /paper-compile
    → audits → /auto-paper-improvement-loop → final audits → Final Report
 ```
 
@@ -22,7 +22,7 @@ Each phase is a stage skill; this pipeline sequences them, passes options, and o
 - **MAX_IMPROVEMENT_ROUNDS = 2**
 - **AUTO_PROCEED = true** — `false` pauses for approval after every phase.
 - **HUMAN_CHECKPOINT = false** — passed to `/auto-paper-improvement-loop` (pause after each review round).
-- **ILLUSTRATION = `figurespec`** — Phase 2b generator: `figurespec` (`/figure-spec`), `tikz` (`/latex-diagrams`), `mermaid` (`/mermaid-diagram`), or `false` (diagrams supplied manually). Different figures may use different generators.
+- **ILLUSTRATION = `tikz`** — Phase 2b generator: `tikz` (`/latex-diagrams`), `image` (the `SomniImage` tool, optionally with TikZ labels via `/latex-diagrams`), or `false` (diagrams supplied manually). Different figures may use different generators.
 - **REVIEWER_MODEL** — the reviewer configured in SomniQ Settings, used through `LlmReview` (omit `model`); every call is a fresh, independent context.
 
 > `/paper-writing "NARRATIVE_REPORT.md" — venue: NeurIPS, illustration: tikz, human checkpoint: true`
@@ -85,9 +85,9 @@ The file records `status: accepted | contested` and the round count. Once accept
 
 ## Phase 2: Figures
 
-Invoke `/paper-figure "PAPER_PLAN.md"` for data plots, comparison tables and `figures/latex_includes.tex`.
+For every data plot and comparison table in the figure plan, write a plotting script (matplotlib) or LaTeX table over the real result files, save the outputs under `figures/` with the scripts beside them, and collect each figure's include snippet in `figures/latex_includes.tex`. Keep figures already in `figures/` unless a revision was requested. Never fabricate generated samples, photographs or screenshots to fill the plan.
 
-**Phase 2b** (skip if `illustration: false`): for each architecture, pipeline or explanatory figure in the plan, invoke the generator its routing-table row names (`/figure-spec`, `/latex-diagrams`, `/mermaid-diagram`, or the `SomniImage` route), honouring `illustration:` as the default choice.
+**Phase 2b** (skip if `illustration: false`): for each architecture, pipeline or explanatory figure in the plan, invoke the generator the plan names (`/latex-diagrams`, or the `SomniImage` tool for a scene or conceptual illustration), honouring `illustration:` as the default choice.
 
 Checkpoint — data plots, diagrams (with generator), figures the user must supply. If any are needed, wait for them before Phase 3.
 

@@ -17,7 +17,7 @@
 //! the wire protocol is unchanged. See
 //! `docs/development-logic/distributed-compute.md`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,10 +25,10 @@ use std::sync::{mpsc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use compute::{
-    expand_shards, shard_job, AttemptResult, BatchMode, BatchRecord, BatchSource, BatchSpec,
-    BatchStatus, BatchStore, BatchSummary, ComputeJobId, ComputeJobRequest, ComputeJobStatus,
-    ComputeLogStream, ComputeResourceLimits, ComputeTarget, ComputeWorkload, NodeAvailability,
-    ShardState, LOCAL_NODE_ID,
+    apply_placement_environment, expand_shards, shard_job, AttemptResult, BatchMode, BatchRecord,
+    BatchSource, BatchSpec, BatchStatus, BatchStore, BatchSummary, ComputeJobId, ComputeJobRequest,
+    ComputeJobStatus, ComputeLogStream, ComputeResourceLimits, ComputeTarget, ComputeWorkload,
+    NodeAvailability, Placement, ShardResources, ShardState, LOCAL_NODE_ID, MAX_RETRIES, OWNER_BUSY,
 };
 use runtime::plugins::{PluginStore, BUILTIN_CLUSTER};
 use runtime::{PermissionMode, ToolError};
@@ -53,6 +53,18 @@ const RUNS_DIR: &str = "runs";
 const PUMP_INTERVAL: Duration = Duration::from_millis(1500);
 /// A worker that refused for being full is skipped for this long.
 const CAPACITY_COOLDOWN: Duration = Duration::from_secs(20);
+/// A worker whose owner needed the computer back is skipped for this long.
+const OWNER_BUSY_COOLDOWN: Duration = Duration::from_mins(3);
+/// A remote attempt with no result this long past its own timeout is lost,
+/// whatever the transport says: the lease every attempt carries.
+const REMOTE_RESULT_GRACE: Duration = Duration::from_mins(10);
+/// No automatic reconnect this soon after the app started: a reconnect reads
+/// the keychain, which must not prompt during startup.
+const RECONNECT_AFTER_START: Duration = Duration::from_secs(20);
+/// At most one automatic reconnect per computer this often.
+const RECONNECT_EVERY: Duration = Duration::from_secs(60);
+/// How long a sample of this computer's memory and GPUs is reused.
+const LOCAL_CAPACITY_MAX_AGE: Duration = Duration::from_mins(5);
 /// A local attempt whose record is still open but which is not running here
 /// any more (the app restarted) is declared lost after this long.
 const LOCAL_ORPHAN_AFTER: Duration = Duration::from_secs(120);
@@ -121,7 +133,7 @@ pub(crate) fn cluster_tool_specs() -> Vec<tools::ToolSpec> {
         },
         tools::ToolSpec {
             name: CLUSTER_RUN_TOOL,
-            description: "Run one verification task as a batch spread over this computer and paired computers. mode `sweep`: the same workload over the Cartesian product of `matrix` (seeds, configs); each shard gets {param} placeholders filled in its args and SOMNIQ_PARAM_<NAME>, SOMNIQ_SHARD_INDEX and SOMNIQ_SHARD_COUNT in its environment. mode `replicate`: the same unchanged job on `replicas` different machines, then artifacts (SHA-256) and metrics are compared — use it to check that a result reproduces across machines. The project is snapshotted once, so every shard runs the same code. Jobs report metrics by printing `SOMNIQ_METRIC name=value` lines or writing somniq-metrics.json. A worker that disappears has its shards moved; a failure of the code itself is recorded, not retried. The user approves the batch on a card (in Auto-approve it starts at once). Returns at once with the batch id; a plugin update arrives when it finishes; read results with cluster_wait.",
+            description: "Run one verification task as a batch spread over this computer and paired computers. mode `sweep`: the same workload over the Cartesian product of `matrix` (seeds, configs); each shard gets {param} placeholders filled in its args and SOMNIQ_PARAM_<NAME>, SOMNIQ_SHARD_INDEX and SOMNIQ_SHARD_COUNT in its environment. mode `replicate`: the same unchanged job on `replicas` different machines, then artifacts (SHA-256) and metrics are compared — use it to check that a result reproduces across machines. The project is snapshotted once, so every shard runs the same code. Jobs report metrics by printing `SOMNIQ_METRIC name=value` lines or writing somniq-metrics.json. A worker that disappears (or whose owner needs it back) has its shards moved; a failure of the code itself is recorded, and rerun only if `retries` asks for it. Declare `resources` when a shard needs more than its fair share: it is then placed only where those CPUs, memory and GPUs are free, gets OMP/MKL/OPENBLAS thread counts set to its CPUs, a hard memory limit, and CUDA_VISIBLE_DEVICES for its GPUs. The user approves the batch on a card (in Auto-approve it starts at once). Returns at once with the batch id; a plugin update arrives when it finishes; read results with cluster_wait.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -135,7 +147,17 @@ pub(crate) fn cluster_tool_specs() -> Vec<tools::ToolSpec> {
                     "matrix": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": ["string", "number", "boolean"]}}, "description": "sweep: parameter name (letters, digits, _) -> values. At most 256 shards."},
                     "replicas": {"type": "integer", "minimum": 2, "maximum": 16, "description": "replicate: how many different machines."},
                     "nodes": {"type": "array", "items": {"type": "string"}, "description": "Optional: only these node ids (from cluster_status; `local` is this computer)."},
-                    "metricTolerance": {"type": "number", "minimum": 0, "maximum": 1, "description": "replicate: relative tolerance for numeric metrics (default 0 = exact)."}
+                    "metricTolerance": {"type": "number", "minimum": 0, "maximum": 1, "description": "replicate: relative tolerance for numeric metrics (default 0 = exact)."},
+                    "resources": {
+                        "type": "object",
+                        "properties": {
+                            "cpus": {"type": "integer", "minimum": 1, "maximum": 1024, "description": "CPUs per shard; default the machine's fair share (logical CPUs / its parallel slots)."},
+                            "memoryGb": {"type": "number", "exclusiveMinimum": 0, "maximum": 4096, "description": "Memory per shard; enforced as a hard limit."},
+                            "gpus": {"type": "integer", "minimum": 0, "maximum": 16, "description": "CUDA GPUs per shard; only machines known to have them are used."}
+                        },
+                        "additionalProperties": false
+                    },
+                    "retries": {"type": "integer", "minimum": 0, "maximum": MAX_RETRIES, "description": "Run a failed or timed-out shard again up to this many times, on another machine when one is free (default 0: failures are evidence)."}
                 },
                 "required": ["displayName", "mode", "workload"],
                 "additionalProperties": false
@@ -235,32 +257,107 @@ pub(crate) struct NodeView {
     pub platform: Option<String>,
     pub transport: Option<String>,
     pub cooling_down: bool,
+    /// Physical memory, once a resource sample arrived.
+    pub memory_bytes: Option<u64>,
+    /// CUDA devices, once a resource sample arrived.
+    pub gpus: Option<usize>,
+    /// CPUs, memory and CUDA devices held by running batch shards.
+    pub reserved_cpus: usize,
+    pub reserved_memory_bytes: u64,
+    #[serde(skip)]
+    reserved_gpus: BTreeSet<usize>,
 }
 
-/// Running batch attempts per node, over every active batch.
-fn in_flight_by_node() -> HashMap<String, usize> {
+/// What running batch attempts hold on one node, over every active batch.
+#[derive(Debug, Default)]
+struct Reservation {
+    attempts: usize,
+    /// CPUs of attempts that recorded theirs.
+    cpus: usize,
+    /// Attempts from before reservations: they hold the node's fair share.
+    unsized_attempts: usize,
+    memory_bytes: u64,
+    gpus: BTreeSet<usize>,
+}
+
+fn reservations_by_node() -> HashMap<String, Reservation> {
     let batches: Vec<(String, PathBuf)> = active()
         .lock()
         .map(|active| active.iter().map(|(id, path)| (id.clone(), path.clone())).collect())
         .unwrap_or_default();
-    let mut counts = HashMap::new();
+    let mut reservations: HashMap<String, Reservation> = HashMap::new();
     for (id, project) in batches {
         if let Ok(batch) = batch_store(&project).get(&id) {
-            for shard in batch.shards.iter().filter(|s| s.state == ShardState::Running) {
-                if let Some(attempt) = shard.current_attempt() {
-                    *counts.entry(attempt.node_id.clone()).or_insert(0) += 1;
+            for attempt in batch.running_attempts() {
+                let held = reservations.entry(attempt.node_id.clone()).or_default();
+                held.attempts += 1;
+                if attempt.cpus == 0 {
+                    held.unsized_attempts += 1;
+                } else {
+                    held.cpus += attempt.cpus;
                 }
+                held.memory_bytes += attempt.memory_bytes.unwrap_or(0);
+                held.gpus.extend(attempt.gpu_indices.iter().copied());
             }
         }
     }
-    counts
+    reservations
+}
+
+/// CUDA devices in a resource sample: `CUDA_VISIBLE_DEVICES` counts only
+/// NVIDIA adapters.
+fn cuda_devices(status: &remote_protocol::ComputeResourceStatus) -> usize {
+    status
+        .gpus
+        .iter()
+        .filter(|gpu| gpu.name.to_ascii_lowercase().contains("nvidia"))
+        .count()
+}
+
+/// This computer's memory and CUDA devices, from a sample refreshed in the
+/// background (sampling waits out a CPU interval and may run nvidia-smi).
+/// When it was sampled, physical memory, CUDA devices.
+type CapacitySample = (Instant, Option<u64>, Option<usize>);
+
+fn local_capacity() -> (Option<u64>, Option<usize>) {
+    static CACHE: OnceLock<Mutex<Option<CapacitySample>>> = OnceLock::new();
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let current = cache.lock().ok().and_then(|cached| *cached);
+    let stale = current.is_none_or(|(at, _, _)| at.elapsed() > LOCAL_CAPACITY_MAX_AGE);
+    if stale && !REFRESHING.swap(true, Ordering::SeqCst) {
+        let spawned = std::thread::Builder::new()
+            .name("somniq-cluster-capacity".into())
+            .spawn(move || {
+                let sample = compute::local_resource_status(None);
+                if let (Some(sample), Ok(mut cached)) = (sample, cache.lock()) {
+                    *cached = Some((
+                        Instant::now(),
+                        Some(sample.memory_total_bytes).filter(|total| *total > 0),
+                        Some(cuda_devices(&sample)),
+                    ));
+                }
+                REFRESHING.store(false, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            REFRESHING.store(false, Ordering::SeqCst);
+        }
+    }
+    match current {
+        Some((_, memory, gpus)) => (memory.or_else(compute::physical_memory_bytes), gpus),
+        None => (compute::physical_memory_bytes(), None),
+    }
 }
 
 /// Every node the user has: this computer and each paired computer, online or
 /// not. Offline nodes matter: a shard that could still go to one is kept
 /// waiting rather than declared unplaceable.
 pub(crate) fn nodes(app: &AppHandle) -> Vec<NodeView> {
-    let in_flight = in_flight_by_node();
+    let reservations = reservations_by_node();
+    let in_flight: HashMap<String, usize> = reservations
+        .iter()
+        .map(|(node, held)| (node.clone(), held.attempts))
+        .collect();
     let cooling: Vec<String> = cooldowns()
         .lock()
         .map(|mut cooldowns| {
@@ -270,6 +367,7 @@ pub(crate) fn nodes(app: &AppHandle) -> Vec<NodeView> {
         .unwrap_or_default();
     let local_limit = host::local_parallel_limit(app);
     let local_running = host::local_active_jobs(app).max(in_flight.get(LOCAL_NODE_ID).copied().unwrap_or(0));
+    let (local_memory, local_gpus) = local_capacity();
     let mut views = vec![NodeView {
         node_id: LOCAL_NODE_ID.to_string(),
         name: "This computer".to_string(),
@@ -286,6 +384,11 @@ pub(crate) fn nodes(app: &AppHandle) -> Vec<NodeView> {
         platform: Some(std::env::consts::OS.to_string()),
         transport: None,
         cooling_down: cooling.iter().any(|id| id == LOCAL_NODE_ID),
+        memory_bytes: local_memory,
+        gpus: local_gpus,
+        reserved_cpus: 0,
+        reserved_memory_bytes: 0,
+        reserved_gpus: BTreeSet::new(),
     }];
     for peer in host::compute_peers_list(app.clone()).unwrap_or_default() {
         if views.iter().any(|view| view.node_id == peer.node_id) {
@@ -294,7 +397,19 @@ pub(crate) fn nodes(app: &AppHandle) -> Vec<NodeView> {
         let limit = host::peer_parallel_limit(app, &peer.node_id).unwrap_or(1).max(1);
         let running = in_flight.get(&peer.node_id).copied().unwrap_or(0);
         let cooling_down = cooling.iter().any(|id| *id == peer.node_id);
+        if peer.connected {
+            host::refresh_peer_resources(app, &peer.node_id);
+        }
+        let sample = host::peer_resource_sample(app, &peer.node_id).map(|(_, status)| status);
         views.push(NodeView {
+            memory_bytes: sample
+                .as_ref()
+                .map(|status| status.memory_total_bytes)
+                .filter(|total| *total > 0),
+            gpus: sample.as_ref().map(cuda_devices),
+            reserved_cpus: 0,
+            reserved_memory_bytes: 0,
+            reserved_gpus: BTreeSet::new(),
             free_slots: if peer.connected && !cooling_down {
                 limit.saturating_sub(running)
             } else {
@@ -312,20 +427,128 @@ pub(crate) fn nodes(app: &AppHandle) -> Vec<NodeView> {
             cooling_down,
         });
     }
+    for view in &mut views {
+        if let Some(held) = reservations.get(&view.node_id) {
+            let default_cpus = fair_share(view);
+            view.reserved_cpus = held.cpus + held.unsized_attempts * default_cpus;
+            view.reserved_memory_bytes = held.memory_bytes;
+            view.reserved_gpus.clone_from(&held.gpus);
+        }
+    }
     views
+}
+
+/// CPUs a shard that names none gets on `view`.
+fn fair_share(view: &NodeView) -> usize {
+    (view.logical_cpus.unwrap_or(1).max(1) / view.parallel_limit.max(1)).max(1)
 }
 
 fn availability(views: &[NodeView]) -> Vec<NodeAvailability> {
     views
         .iter()
-        .map(|view| NodeAvailability {
-            node_id: view.node_id.clone(),
-            node_name: view.name.clone(),
-            online: view.online,
-            free_slots: view.free_slots,
-            logical_cpus: view.logical_cpus.unwrap_or(1),
+        .map(|view| {
+            let logical_cpus = view.logical_cpus.unwrap_or(1).max(1);
+            NodeAvailability {
+                node_id: view.node_id.clone(),
+                node_name: view.name.clone(),
+                online: view.online,
+                free_slots: view.free_slots,
+                logical_cpus,
+                default_cpus: fair_share(view),
+                free_cpus: logical_cpus.saturating_sub(view.reserved_cpus),
+                memory_bytes: view.memory_bytes,
+                free_memory_bytes: view
+                    .memory_bytes
+                    .map(|total| total.saturating_sub(view.reserved_memory_bytes)),
+                gpu_count: view.gpus,
+                free_gpus: (0..view.gpus.unwrap_or(0))
+                    .filter(|index| !view.reserved_gpus.contains(index))
+                    .collect(),
+            }
         })
         .collect()
+}
+
+// ── Liveness of remote attempts ──────────────────────────────────────────────
+
+/// When each computer was first seen offline in this outage.
+fn unreachable_since() -> &'static Mutex<HashMap<String, Instant>> {
+    static SINCE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    SINCE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn started_at() -> Instant {
+    static STARTED: OnceLock<Instant> = OnceLock::new();
+    *STARTED.get_or_init(Instant::now)
+}
+
+/// Note which computers are reachable now; a computer missing from `views`
+/// (unpaired) counts as offline.
+fn track_reachability(views: &[NodeView], remote_nodes: &BTreeSet<String>) {
+    let online: HashSet<&str> = views
+        .iter()
+        .filter(|view| view.online)
+        .map(|view| view.node_id.as_str())
+        .collect();
+    if let Ok(mut since) = unreachable_since().lock() {
+        since.retain(|node, _| !online.contains(node.as_str()));
+        for node in remote_nodes {
+            if !online.contains(node.as_str()) {
+                since.entry(node.clone()).or_insert_with(Instant::now);
+            }
+        }
+    }
+}
+
+/// Why a remote attempt should be declared lost now, if it should. Unlike
+/// the transport's own grace timer this also covers outages the transport
+/// never saw, such as this app having restarted while the worker was away.
+fn remote_loss(
+    node_id: &str,
+    started_at_unix_ms: i64,
+    timeout_secs: u64,
+    now_unix_ms: i64,
+) -> Option<String> {
+    let away = unreachable_since()
+        .lock()
+        .ok()
+        .and_then(|since| since.get(node_id).map(Instant::elapsed));
+    if away.is_some_and(|away| away > host::PEER_LOSS_GRACE) {
+        return Some(format!(
+            "the worker was unreachable for more than {} seconds",
+            host::PEER_LOSS_GRACE.as_secs()
+        ));
+    }
+    let lease_ms = timeout_secs
+        .saturating_mul(1000)
+        .saturating_add(u64::try_from(REMOTE_RESULT_GRACE.as_millis()).unwrap_or(u64::MAX));
+    let running_ms = u64::try_from(now_unix_ms.saturating_sub(started_at_unix_ms)).unwrap_or(0);
+    (running_ms > lease_ms).then(|| {
+        format!(
+            "no result arrived within the shard's timeout plus {} minutes",
+            REMOTE_RESULT_GRACE.as_secs() / 60
+        )
+    })
+}
+
+/// Reconnect computers this one dials while shards wait on them. Computers
+/// that dial this one reconnect by themselves.
+fn reconnect_for_shards(app: &AppHandle, views: &[NodeView], remote_nodes: &BTreeSet<String>) {
+    if started_at().elapsed() < RECONNECT_AFTER_START {
+        return;
+    }
+    static ASKED: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    let Ok(mut asked) = ASKED.get_or_init(|| Mutex::new(HashMap::new())).lock() else {
+        return;
+    };
+    for node in remote_nodes {
+        let offline = !views.iter().any(|view| view.node_id == *node && view.online);
+        let recently = asked.get(node).is_some_and(|at| at.elapsed() < RECONNECT_EVERY);
+        if offline && !recently {
+            asked.insert(node.clone(), Instant::now());
+            host::reconnect_claimed_peer(app, node);
+        }
+    }
 }
 
 // ── Pump ─────────────────────────────────────────────────────────────────────
@@ -385,6 +608,15 @@ async fn tick(app: &AppHandle) {
         .lock()
         .map(|active| active.iter().map(|(id, path)| (id.clone(), path.clone())).collect())
         .unwrap_or_default();
+    {
+        let remote_nodes: BTreeSet<String> = reservations_by_node()
+            .into_keys()
+            .filter(|node| node != LOCAL_NODE_ID)
+            .collect();
+        let views = nodes(app);
+        track_reachability(&views, &remote_nodes);
+        reconnect_for_shards(app, &views, &remote_nodes);
+    }
     for (batch_id, project_path) in batches {
         let store = batch_store(&project_path);
         let (submissions, bundle, settled) = {
@@ -401,9 +633,15 @@ async fn tick(app: &AppHandle) {
             if batch.status == BatchStatus::Running {
                 let views = nodes(app);
                 for placement in batch.plan(&availability(&views)) {
-                    let Some(request) = attempt_request(&batch, placement.shard_index) else {
+                    let Some(mut request) = attempt_request(&batch, &placement) else {
                         continue;
                     };
+                    // Older workers reject the field (and drop the session).
+                    if placement.node_id != LOCAL_NODE_ID
+                        && !host::peer_enforces_memory_limit(app, &placement.node_id)
+                    {
+                        request.limits.max_memory_bytes = None;
+                    }
                     batch.start_attempt(&placement, request.job_id, now_unix_ms());
                     let node = (placement.node_id != LOCAL_NODE_ID)
                         .then(|| (placement.node_id.clone(), placement.node_name.clone()));
@@ -456,13 +694,38 @@ async fn tick(app: &AppHandle) {
     }
 }
 
-/// Fold terminal job records into the batch.
+/// Fold terminal job records into the batch, after declaring lost the remote
+/// attempts whose worker is gone or whose lease ran out.
 fn reconcile(app: &AppHandle, project_path: &Path, batch: &mut BatchRecord) {
     let jobs = host::store_at(project_path);
+    let started: HashMap<ComputeJobId, i64> = batch
+        .running_attempts()
+        .into_iter()
+        .map(|attempt| (attempt.job_id, attempt.started_at_unix_ms))
+        .collect();
     for job_id in batch.running_jobs() {
-        let Ok(record) = jobs.get(job_id) else {
+        let Ok(mut record) = jobs.get(job_id) else {
             continue; // Submitted this tick; its record appears shortly.
         };
+        if let ComputeTarget::Remote { node_id, .. } = &record.target {
+            let loss = (!record.status.is_terminal())
+                .then(|| {
+                    remote_loss(
+                        node_id,
+                        started.get(&job_id).copied().unwrap_or(record.created_at_unix_ms),
+                        record.request.limits.timeout_secs,
+                        now_unix_ms(),
+                    )
+                })
+                .flatten();
+            if let Some(reason) = loss {
+                if host::end_job_in(app, project_path, job_id, ComputeJobStatus::Lost, reason).is_ok() {
+                    if let Ok(updated) = jobs.get(job_id) {
+                        record = updated;
+                    }
+                }
+            }
+        }
         if !record.status.is_terminal() {
             for attempt in batch
                 .shards
@@ -495,8 +758,13 @@ fn reconcile(app: &AppHandle, project_path: &Path, batch: &mut BatchRecord) {
                 ComputeTarget::Local => LOCAL_NODE_ID.to_string(),
                 ComputeTarget::Remote { node_id, .. } => node_id.clone(),
             };
+            let pause = if error.is_some_and(|error| error.contains(OWNER_BUSY)) {
+                OWNER_BUSY_COOLDOWN
+            } else {
+                CAPACITY_COOLDOWN
+            };
             if let Ok(mut cooldowns) = cooldowns().lock() {
-                cooldowns.insert(node, Instant::now() + CAPACITY_COOLDOWN);
+                cooldowns.insert(node, Instant::now() + pause);
             }
         }
         batch.finish_attempt(
@@ -509,10 +777,11 @@ fn reconcile(app: &AppHandle, project_path: &Path, batch: &mut BatchRecord) {
     }
 }
 
-fn attempt_request(batch: &BatchRecord, shard_index: usize) -> Option<ComputeJobRequest> {
-    let shard = batch.shards.get(shard_index)?;
+fn attempt_request(batch: &BatchRecord, placement: &Placement) -> Option<ComputeJobRequest> {
+    let shard = batch.shards.get(placement.shard_index)?;
     let (workload, mut environment) = shard_job(&batch.spec, &shard.spec, batch.shards.len());
     environment.insert(host::BATCH_ID_ENV.to_string(), batch.id.clone());
+    apply_placement_environment(&mut environment, placement);
     let name: String = format!("{} · {}", batch.spec.display_name, shard.spec.label)
         .chars()
         .take(200)
@@ -522,6 +791,7 @@ fn attempt_request(batch: &BatchRecord, shard_index: usize) -> Option<ComputeJob
     request.environment = environment;
     request.artifact_globs = batch.spec.artifact_globs.clone();
     request.limits = batch.spec.limits.clone();
+    request.limits.max_memory_bytes = placement.memory_bytes;
     Some(request)
 }
 
@@ -659,6 +929,61 @@ struct RunInput {
     nodes: Option<Vec<String>>,
     #[serde(default)]
     metric_tolerance: Option<f64>,
+    #[serde(default)]
+    resources: Option<ResourcesInput>,
+    #[serde(default)]
+    retries: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResourcesInput {
+    #[serde(default)]
+    cpus: Option<usize>,
+    #[serde(default)]
+    memory_gb: Option<f64>,
+    #[serde(default)]
+    gpus: Option<usize>,
+}
+
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+fn resources_from(input: Option<ResourcesInput>) -> Result<ShardResources, String> {
+    let input = input.unwrap_or_default();
+    let memory_bytes = match input.memory_gb {
+        None => None,
+        Some(gb) if gb.is_finite() && gb > 0.0 && gb <= 4096.0 => {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let bytes = (gb * GIB).round() as u64;
+            Some(bytes)
+        }
+        Some(_) => return Err("resources.memoryGb must be above 0 and at most 4096".into()),
+    };
+    if input.cpus.is_some_and(|cpus| cpus == 0 || cpus > 1024) {
+        return Err("resources.cpus must be between 1 and 1024".into());
+    }
+    if input.gpus.is_some_and(|gpus| gpus > 16) {
+        return Err("resources.gpus must be at most 16".into());
+    }
+    Ok(ShardResources {
+        cpus: input.cpus,
+        memory_bytes,
+        gpus: input.gpus.unwrap_or(0),
+    })
+}
+
+/// What each shard needs and how often it is retried, for the card; `None`
+/// when the batch asked for neither, so such cards stay as they were.
+fn requirements_card(spec: &BatchSpec) -> Option<Value> {
+    let needs = &spec.resources;
+    (needs != &ShardResources::default() || spec.retries > 0).then(|| {
+        json!({
+            "cpus": needs.cpus,
+            "memoryBytes": needs.memory_bytes,
+            "gpus": needs.gpus,
+            "retries": spec.retries,
+        })
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -677,12 +1002,13 @@ fn approval_for(interactive: bool, auto_approve: bool) -> Result<Approval, &'sta
     }
 }
 
-fn spec_from(input: RunInput) -> BatchSpec {
+fn spec_from(input: RunInput) -> Result<BatchSpec, String> {
     let mut limits = ComputeResourceLimits::default();
     if let Some(timeout) = input.timeout_secs {
         limits.timeout_secs = timeout.clamp(1, 7 * 24 * 60 * 60);
     }
-    BatchSpec {
+    let resources = resources_from(input.resources)?;
+    Ok(BatchSpec {
         display_name: input.display_name.trim().chars().take(120).collect(),
         mode: input.mode,
         workload: input.workload,
@@ -694,7 +1020,9 @@ fn spec_from(input: RunInput) -> BatchSpec {
         replicas: input.replicas.unwrap_or(0),
         nodes: input.nodes.filter(|nodes| !nodes.is_empty()),
         metric_tolerance: input.metric_tolerance,
-    }
+        resources,
+        retries: input.retries.unwrap_or(0),
+    })
 }
 
 /// Refuse a batch whose every shard would fail the same way.
@@ -765,7 +1093,7 @@ fn run(call: &ClusterToolCall<'_>, value: Value) -> Result<Value, ToolError> {
     let approval = approval_for(call.interactive, call.auto_approve).map_err(ToolError::new)?;
     let input: RunInput = serde_json::from_value(value)
         .map_err(|error| ToolError::new(format!("invalid cluster_run: {error}")))?;
-    let spec = spec_from(input);
+    let spec = spec_from(input).map_err(ToolError::new)?;
     let shards = expand_shards(&spec).map_err(|error| ToolError::new(error.to_string()))?;
     check_paths(&spec, call.project_path).map_err(ToolError::new)?;
 
@@ -829,8 +1157,11 @@ fn run(call: &ClusterToolCall<'_>, value: Value) -> Result<Value, ToolError> {
         "sourceBytes": bundle.size_bytes,
         "sourceSha256": bundle.sha256,
     });
-    let digest = runtime::paper_reading::content_sha256(card.to_string().as_bytes());
     let mut card = card;
+    if let Some(requirements) = requirements_card(&spec) {
+        card["requirements"] = requirements;
+    }
+    let digest = runtime::paper_reading::content_sha256(card.to_string().as_bytes());
     card["digest"] = Value::String(digest.clone());
     if approval == Approval::Auto {
         card["autoApproved"] = Value::Bool(true);
@@ -1125,6 +1456,55 @@ mod tests {
     }
 
     #[test]
+    fn declared_resources_and_retries_reach_the_spec_and_the_card() {
+        let input: RunInput = serde_json::from_value(json!({
+            "displayName": "seeds",
+            "mode": "sweep",
+            "workload": {"kind": "python", "entrypoint": "train.py"},
+            "matrix": {"seed": [0, 1]},
+            "resources": {"cpus": 4, "memoryGb": 1.5, "gpus": 1},
+            "retries": 2
+        }))
+        .expect("input");
+        let spec = spec_from(input).expect("spec");
+        assert_eq!(spec.resources.cpus, Some(4));
+        assert_eq!(spec.resources.memory_bytes, Some(1_610_612_736));
+        assert_eq!(spec.resources.gpus, 1);
+        assert_eq!(spec.retries, 2);
+        assert_eq!(
+            requirements_card(&spec),
+            Some(json!({"cpus": 4, "memoryBytes": 1_610_612_736_u64, "gpus": 1, "retries": 2}))
+        );
+
+        assert!(resources_from(Some(ResourcesInput { memory_gb: Some(0.0), ..ResourcesInput::default() })).is_err());
+        assert!(resources_from(Some(ResourcesInput { cpus: Some(0), ..ResourcesInput::default() })).is_err());
+        assert_eq!(resources_from(None), Ok(ShardResources::default()));
+        let plain = BatchSpec { resources: ShardResources::default(), retries: 0, ..spec };
+        assert_eq!(requirements_card(&plain), None, "cards without needs are unchanged");
+    }
+
+    #[test]
+    fn a_remote_attempt_is_lost_after_an_outage_or_past_its_lease() {
+        let now = 10 * 60 * 60 * 1000;
+        // Reachable and within its lease: still running.
+        assert_eq!(remote_loss("fresh-node", now - 60_000, 1800, now), None);
+        // Past its timeout plus the grace, even while reachable.
+        let lease_ms = (1800 + REMOTE_RESULT_GRACE.as_secs() as i64) * 1000;
+        assert!(remote_loss("fresh-node", now - lease_ms - 1, 1800, now)
+            .is_some_and(|reason| reason.contains("timeout")));
+        // Offline longer than the grace, however young the attempt.
+        unreachable_since().lock().unwrap().insert(
+            "gone-node".into(),
+            Instant::now() - host::PEER_LOSS_GRACE - Duration::from_secs(1),
+        );
+        assert!(remote_loss("gone-node", now - 1_000, 1800, now)
+            .is_some_and(|reason| reason.contains("unreachable")));
+        // Offline, but only briefly: a reconnect may still resume it.
+        unreachable_since().lock().unwrap().insert("blip-node".into(), Instant::now());
+        assert_eq!(remote_loss("blip-node", now - 1_000, 1800, now), None);
+    }
+
+    #[test]
     fn paths_are_checked_before_anything_is_snapshotted() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("train.py"), "print(1)").unwrap();
@@ -1144,6 +1524,8 @@ mod tests {
             replicas: 2,
             nodes: None,
             metric_tolerance: None,
+            resources: ShardResources::default(),
+            retries: 0,
         };
         assert!(check_paths(&spec("train.py", ""), dir.path()).is_ok());
         assert!(check_paths(&spec("missing.py", ""), dir.path()).is_err());

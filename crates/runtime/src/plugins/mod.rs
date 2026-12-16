@@ -16,6 +16,7 @@
 //! starts with, so the page can say which runs still use what. Upgrades
 //! ([`upgrade`]) replace an installed version as one transaction.
 
+mod agent;
 mod authoring;
 mod builtin;
 mod capabilities;
@@ -24,6 +25,7 @@ mod dsh;
 mod events;
 mod global;
 mod lifecycle;
+mod packs;
 mod reviewer;
 mod store_guard;
 mod team_roles;
@@ -32,6 +34,7 @@ mod upgrade;
 mod versions;
 mod workspace_files;
 
+pub use agent::*;
 pub use authoring::*;
 pub use builtin::*;
 pub use capabilities::*;
@@ -39,6 +42,7 @@ pub use collect::*;
 pub use events::*;
 pub use global::*;
 pub use lifecycle::*;
+pub use packs::*;
 pub use reviewer::*;
 pub use store_guard::*;
 pub use team_roles::*;
@@ -129,6 +133,9 @@ pub struct PluginCapabilities {
     /// servers: the card and the Plugins page label every line with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enforcement: Option<CapabilityEnforcement>,
+    /// What it tells the Chat about when a turn needs it (`somniq.agent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentDeclaration>,
 }
 
 /// The official plugins `capabilities` needs that `disabled` switches off.
@@ -1285,6 +1292,42 @@ impl PluginStore {
             .collect())
     }
 
+    /// The fingerprint of the plugin set this run froze, when it runs inside
+    /// one: what a cache of anything derived from the running packages keys on.
+    #[must_use]
+    pub fn frozen_fingerprint(&self) -> Option<&str> {
+        self.frozen.as_ref().map(|set| set.fingerprint.as_str())
+    }
+
+    /// The packs the packages that would run here declare (`somniq.agent`),
+    /// with each tool spelled as the Chat's catalog will spell it.
+    pub fn active_agent_packs(&self) -> Result<Vec<AgentPack>, String> {
+        Ok(self
+            .running()?
+            .iter()
+            .filter_map(|plugin| {
+                let package = &plugin.package;
+                let declaration = package.capabilities.agent.as_ref()?;
+                let qualify = |names: &[String]| {
+                    names
+                        .iter()
+                        .flat_map(|tool| {
+                            package.capabilities.mcp_servers.iter().map(move |server| {
+                                crate::mcp_tool_name(&mcp_runtime_name(&package.name, &server.name), tool)
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                };
+                Some(AgentPack::user(
+                    &package.name,
+                    declaration,
+                    qualify(&declaration.required_tools),
+                    qualify(&declaration.optional_tools),
+                ))
+            })
+            .collect())
+    }
+
     pub fn active_mcp_servers(&self) -> Result<BTreeMap<String, ScopedMcpServerConfig>, String> {
         Ok(self
             .running()?
@@ -1317,10 +1360,15 @@ struct McpEntry {
     config: ScopedMcpServerConfig,
 }
 
-/// Each package gets a stable MCP name prefix, so its servers never collide
-/// with another package's or a manually configured one.
+/// The name a package's MCP server runs under. Each package gets a stable
+/// prefix, so its servers never collide with another package's or a manually
+/// configured one.
+fn mcp_runtime_name(package: &str, server: &str) -> String {
+    let hash = format!("{:x}", Sha256::digest(package.as_bytes()));
+    format!("p{}_{server}", &hash[..8])
+}
+
 fn mcp_entries(store: &PluginStore, package: &PluginPreview) -> Vec<McpEntry> {
-    let hash = format!("{:x}", Sha256::digest(package.name.as_bytes()));
     let snapshot = store.snapshot_path(&package.digest);
     let data = store.plugin_data_dir(&package.name);
     package
@@ -1373,7 +1421,7 @@ fn mcp_entries(store: &PluginStore, package: &PluginPreview) -> Vec<McpEntry> {
             }
             McpEntry {
                 declared: server.name.clone(),
-                runtime_name: format!("p{}_{}", &hash[..8], server.name),
+                runtime_name: mcp_runtime_name(&package.name, &server.name),
                 config: ScopedMcpServerConfig {
                     scope: ConfigSource::Project,
                     config: McpServerConfig::Stdio(McpStdioServerConfig {

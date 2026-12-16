@@ -230,6 +230,22 @@ pub fn register_owned_process(
     guard
 }
 
+/// Cap the memory of a tree registered with [`register_owned_process`] and/or
+/// run it at below-normal priority. Windows enforces the memory cap for the
+/// whole tree; other platforms only lower the priority, and the caller must
+/// watch memory itself. Returns false when the tree has no job or the
+/// platform refused.
+#[must_use]
+pub fn limit_owned_process(pid: u32, memory_bytes: Option<u64>, low_priority: bool) -> bool {
+    job_for(pid).is_some_and(|job| job.set_limits(memory_bytes, low_priority))
+}
+
+/// Peak memory the owned tree of `pid` committed (Windows only).
+#[must_use]
+pub fn owned_process_peak_memory(pid: u32) -> Option<u64> {
+    job_for(pid).and_then(|job| job.peak_memory())
+}
+
 impl ManagedProcessGuard {
     pub(crate) fn terminate_owned_tree(&self) {
         if self.terminate_tree_on_drop {
