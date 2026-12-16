@@ -5,19 +5,17 @@
 //
 //   app  >  shell (host-written, no script)  >  page (the package's HTML)
 //
-// The page's CSP allows inline script and style and nothing from the network.
-// CSP does not govern a frame navigating itself (`location.href = …` would
-// carry data out in the URL), so the shell exists to carry `frame-src 'none'`:
-// every navigation of the page is then a blocked frame load. A sandboxed frame
-// may not navigate its parent or the app either. Measured in Edge/WebView2:
-// navigation, meta refresh, links, forms, fetch, images, stylesheets, scripts,
-// beacons, sockets, popups and nested frames all send nothing.
+// The page may use the network like any web page: scripts, styles, fonts and
+// images from a CDN, fetch, sockets, WebRTC, frames, forms and its own
+// navigation. What it may not reach is the app itself. The sources allowed are
+// every https / wss address and plain http / ws only on localhost and
+// 127.0.0.1, which leaves out the app's own http://*.localhost origins (on
+// Windows, Tauri's IPC is http://ipc.localhost). Without an origin of its own
+// the page has no Tauri capability either (see `no_capability_opens_commands_to_remote_origins`).
 //
-// A page may use the package's other files by relative path. Nothing is served
-// to the frame: before it loads, scripts and stylesheets are inlined, other
-// files become `data:` URLs, and `.mjs` modules are reachable by the
-// `pkg:<path>` names of an import map. The page's links never leave the
-// package, and nothing it names outside the package resolves.
+// A page may use the package's other files by relative path. Before it loads,
+// scripts and stylesheets are inlined, other files become `data:` URLs, and
+// `.mjs` modules are reachable by the `pkg:<path>` names of an import map.
 import type { UiPageFile } from "../api/plugins";
 import type { Language } from "../language";
 import bootstrap from "./pluginPageBootstrap.js?raw";
@@ -36,14 +34,26 @@ export interface PluginPageInitial {
   theme: PluginPageTheme;
   /** Every declared widget's value, by widget id. */
   data: Record<string, unknown>;
+  /** Where the page is drawn and what the host draws around it; `somniq.context()`. */
+  context?: unknown;
+  /** The page's `localStorage` as the host kept it. */
+  storage?: Record<string, string>;
+  /** The current conversation, for a panel with `chat.session`; `somniq.session()`. */
+  session?: unknown;
 }
 
+/** What a page may load and reach: the network, but not the app's own origins. */
+export const PAGE_NETWORK = "https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*";
 const PAGE_CSP = [
-  "default-src 'none'", "script-src 'unsafe-inline' data:", "style-src 'unsafe-inline'", "img-src data: blob:", "font-src data:",
-  "media-src data: blob:", "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "webrtc 'block'",
+  `default-src ${PAGE_NETWORK} data: blob: 'unsafe-inline' 'unsafe-eval'`,
+  `script-src ${PAGE_NETWORK} data: blob: 'unsafe-inline' 'unsafe-eval'`,
+  `style-src ${PAGE_NETWORK} data: blob: 'unsafe-inline'`,
+  `img-src ${PAGE_NETWORK} data: blob:`, `font-src ${PAGE_NETWORK} data:`, `media-src ${PAGE_NETWORK} data: blob:`,
+  `connect-src ${PAGE_NETWORK} data: blob:`, `frame-src ${PAGE_NETWORK} data: blob:`, `worker-src ${PAGE_NETWORK} data: blob:`,
+  `form-action ${PAGE_NETWORK}`,
 ].join("; ");
-/** `allow-forms` only lets a form fire its submit event; `form-action 'none'` and the shell stop it leaving. */
-export const PLUGIN_PAGE_SANDBOX = "allow-scripts allow-forms";
+/** No `allow-same-origin`: the page never shares the app's origin. Links that open a window go to the system browser. */
+export const PLUGIN_PAGE_SANDBOX = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads";
 const MAX_CSS_IMPORT_DEPTH = 8;
 
 /** A value as a JavaScript expression that cannot end the inline script it sits in. */
@@ -129,14 +139,16 @@ function inline({ html, path: pagePath, assets }: Pick<UiPageFile, "html" | "pat
   return doc.documentElement.outerHTML;
 }
 
-export function pluginPageDocument(file: Pick<UiPageFile, "html" | "path" | "assets">, channel: string, initial: PluginPageInitial): string {
+export type PluginPageChannel = string | { out: string; in: string };
+
+export function pluginPageDocument(file: Pick<UiPageFile, "html" | "path" | "assets">, channel: PluginPageChannel, initial: PluginPageInitial): string {
   // Images, fonts and data files the page loads from script: `somniq.asset(path)` / `somniq.text(path)`.
   const files = Object.fromEntries(Object.entries(file.assets).filter(([path]) => !isCode(path)));
   const start = `${bootstrap.trim().replace(/;$/, "")}(${literal(channel)}, ${literal({ ...initial, page: file.path, files })});`;
   // The host's head comes first; the parser folds the page's own <html> and
   // <head> into it, so the page's code always runs after the bootstrap.
   const page = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}"><script>${start}</script>${inline(file)}`;
-  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="frame-src 'none'">`
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="frame-src ${PAGE_NETWORK} data: blob:">`
     + `<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;border:0;width:100%;height:100%}</style>`
     + `<iframe sandbox="${PLUGIN_PAGE_SANDBOX}" srcdoc="${attribute(page)}"></iframe>`;
 }

@@ -2,7 +2,6 @@ import type { Language } from "../store";
 
 export const CHAT_COPY: Record<Language, {
   newChat: string;
-  scheduledTasks: string;
   closeSidebar: string;
   openSidebar: string;
   noMatchingChats: string;
@@ -10,7 +9,6 @@ export const CHAT_COPY: Record<Language, {
   collapsed: string;
   expanded: string;
   pinnedSection: string;
-  projectsSection: string;
   showMoreChats: string;
   showFewerChats: string;
   collapseProject: (project: string) => string;
@@ -20,6 +18,7 @@ export const CHAT_COPY: Record<Language, {
   unread: string;
   running: string;
   messagePlaceholder: string;
+  queuePlaceholder: string;
   configurePlaceholder: string;
   slashMenu: string;
   files: string;
@@ -54,12 +53,21 @@ export const CHAT_COPY: Record<Language, {
   emptyResponse: string;
   waitingForModel: string;
   modelWaitHint: string;
+  modelWaitStalledHint: string;
+  compactingContext: string;
+  compactionHint: string;
   toolRunning: string;
+  toolQueued: string;
+  toolQueuedHint: string;
+  toolInterrupted: string;
   toolFailed: string;
   toolSucceeded: string;
   toolModified: string;
   inspectedFiles: (count: number) => string;
   inspectionDetails: string;
+  activitySteps: (count: number, running: boolean) => string;
+  activityThoughts: (count: number) => string;
+  activityFailed: (count: number) => string;
   thinking: string;
   thought: string;
   responseStopped: string;
@@ -79,7 +87,6 @@ export const CHAT_COPY: Record<Language, {
 }> = {
   cn: {
     newChat: "新建任务",
-    scheduledTasks: "定时任务",
     closeSidebar: "关闭对话侧栏",
     openSidebar: "打开对话列表",
     noMatchingChats: "暂无对话",
@@ -87,7 +94,6 @@ export const CHAT_COPY: Record<Language, {
     collapsed: "已折叠",
     expanded: "已展开",
     pinnedSection: "置顶",
-    projectsSection: "项目",
     showMoreChats: "更多对话",
     showFewerChats: "收起对话",
     collapseProject: (project) => `收起项目 ${project}`,
@@ -97,6 +103,7 @@ export const CHAT_COPY: Record<Language, {
     unread: "未读",
     running: "运行中",
     messagePlaceholder: "给 SomniQ 发送消息",
+    queuePlaceholder: "正在回答…输入下一条，回车排队，本轮结束后自动发送",
     configurePlaceholder: "配置 API Key，或输入 /help",
     slashMenu: "斜杠菜单",
     files: "文件",
@@ -136,12 +143,21 @@ export const CHAT_COPY: Record<Language, {
     emptyResponse: "模型返回了空回复。",
     waitingForModel: "等待模型响应 ·",
     modelWaitHint: "深度推理可能需要几分钟，可随时停止。",
+    modelWaitStalledHint: "已超过默认的 10 分钟等待上限，模型可能卡住了，可以停止后重试。",
+    compactingContext: "正在压缩上下文 ·",
+    compactionHint: "对话较长，需要先总结较早的历史，可随时停止。",
     toolRunning: "运行中",
+    toolQueued: "等待执行",
+    toolQueuedHint: "同一批中更早的调用还在执行，完成后自动开始",
+    toolInterrupted: "已中断",
     toolFailed: "失败",
     toolSucceeded: "已完成",
     toolModified: "已修改文件",
     inspectedFiles: (count) => `已完成 ${count} 次读取与搜索`,
     inspectionDetails: "展开查看记录",
+    activitySteps: (count, running) => running ? `进行中 · ${count} 步` : `已完成 ${count} 步`,
+    activityThoughts: (count) => `思考 ${count} 次`,
+    activityFailed: (count) => `${count} 次失败`,
     thinking: "正在思考",
     thought: "已思考",
     responseStopped: "回复已停止",
@@ -160,7 +176,6 @@ export const CHAT_COPY: Record<Language, {
   },
   en: {
     newChat: "New task",
-    scheduledTasks: "Scheduled tasks",
     closeSidebar: "Close chat sidebar",
     openSidebar: "Open chat list",
     noMatchingChats: "No chats yet",
@@ -168,7 +183,6 @@ export const CHAT_COPY: Record<Language, {
     collapsed: "collapsed",
     expanded: "expanded",
     pinnedSection: "Pinned",
-    projectsSection: "Projects",
     showMoreChats: "Show more",
     showFewerChats: "Show less",
     collapseProject: (project) => `Collapse project ${project}`,
@@ -178,6 +192,7 @@ export const CHAT_COPY: Record<Language, {
     unread: "Unread",
     running: "Running",
     messagePlaceholder: "Message SomniQ",
+    queuePlaceholder: "Answering… type your next message; Enter queues it for after this turn",
     configurePlaceholder: "Configure an API key, or type /help",
     slashMenu: "Slash menu",
     files: "Files",
@@ -217,12 +232,21 @@ export const CHAT_COPY: Record<Language, {
     emptyResponse: "Model returned an empty response.",
     waitingForModel: "Waiting for the model ·",
     modelWaitHint: "Deep reasoning may take a few minutes. You can stop at any time.",
+    modelWaitStalledHint: "This is past the default 10-minute wait limit. The model may be stuck; you can stop and retry.",
+    compactingContext: "Compacting context ·",
+    compactionHint: "This conversation is long, so earlier history is being summarized first. You can stop at any time.",
     toolRunning: "Running",
+    toolQueued: "Waiting",
+    toolQueuedHint: "An earlier call in this batch is still running; this one starts when it finishes",
+    toolInterrupted: "Interrupted",
     toolFailed: "Failed",
     toolSucceeded: "Succeeded",
     toolModified: "Modified file",
     inspectedFiles: (count) => `Ran ${count} ${count === 1 ? "read or search" : "reads and searches"}`,
     inspectionDetails: "Show activity details",
+    activitySteps: (count, running) => running ? `Working · ${count} ${count === 1 ? "step" : "steps"}` : `${count} ${count === 1 ? "step" : "steps"}`,
+    activityThoughts: (count) => `Thought ×${count}`,
+    activityFailed: (count) => `${count} failed`,
     thinking: "Thinking",
     thought: "Thought",
     responseStopped: "Response stopped",
@@ -241,7 +265,6 @@ export const CHAT_COPY: Record<Language, {
   },
   es: {
     newChat: "Nueva tarea",
-    scheduledTasks: "Tareas programadas",
     closeSidebar: "Cerrar la barra lateral de chats",
     openSidebar: "Abrir la lista de chats",
     noMatchingChats: "Aún no hay chats",
@@ -249,7 +272,6 @@ export const CHAT_COPY: Record<Language, {
     collapsed: "contraído",
     expanded: "expandido",
     pinnedSection: "Fijados",
-    projectsSection: "Proyectos",
     showMoreChats: "Ver más",
     showFewerChats: "Ver menos",
     collapseProject: (project) => `Contraer el proyecto ${project}`,
@@ -259,6 +281,7 @@ export const CHAT_COPY: Record<Language, {
     unread: "No leído",
     running: "En ejecución",
     messagePlaceholder: "Escribe a SomniQ",
+    queuePlaceholder: "Respondiendo… escribe el siguiente mensaje; Enter lo pone en cola para después de este turno",
     configurePlaceholder: "Configura una clave de API o escribe /help",
     slashMenu: "Menú de barra",
     files: "Archivos",
@@ -298,12 +321,21 @@ export const CHAT_COPY: Record<Language, {
     emptyResponse: "El modelo devolvió una respuesta vacía.",
     waitingForModel: "Esperando al modelo ·",
     modelWaitHint: "El razonamiento profundo puede tardar unos minutos. Puedes detenerlo en cualquier momento.",
+    modelWaitStalledHint: "Se superó el límite de espera predeterminado de 10 minutos. Puede que el modelo esté bloqueado; puedes detenerlo y reintentar.",
+    compactingContext: "Compactando el contexto ·",
+    compactionHint: "La conversación es larga, así que primero se resume el historial anterior. Puedes detenerlo en cualquier momento.",
     toolRunning: "En ejecución",
+    toolQueued: "En espera",
+    toolQueuedHint: "Una llamada anterior de este lote sigue en curso; esta empieza cuando termine",
+    toolInterrupted: "Interrumpida",
     toolFailed: "Falló",
     toolSucceeded: "Completado",
     toolModified: "Archivo modificado",
     inspectedFiles: (count) => `${count} ${count === 1 ? "lectura o búsqueda completada" : "lecturas y búsquedas completadas"}`,
     inspectionDetails: "Ver detalles de la actividad",
+    activitySteps: (count, running) => running ? `En curso · ${count} ${count === 1 ? "paso" : "pasos"}` : `${count} ${count === 1 ? "paso" : "pasos"}`,
+    activityThoughts: (count) => `Pensado ×${count}`,
+    activityFailed: (count) => `${count} ${count === 1 ? "fallido" : "fallidos"}`,
     thinking: "Pensando",
     thought: "Pensado",
     responseStopped: "Respuesta detenida",

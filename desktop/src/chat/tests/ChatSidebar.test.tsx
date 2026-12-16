@@ -83,6 +83,32 @@ describe("ChatSidebar session menu", () => {
     expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull();
   });
 
+  it("opens New task in the header's project even when that project has no conversation yet", async () => {
+    const user = userEvent.setup();
+    const onNew = vi.fn();
+    const other = { ...makeSession("project-a"), id: "chat-a", title: "Alpha chat" };
+    render(
+      <ChatSidebar
+        sessions={[other]}
+        projects={[...projects, { id: "project-b", name: "Beta", path: "C:/Beta", addedAt: 3, lastOpenedAt: 4 }]}
+        currentId=""
+        currentProjectId="project-b"
+        open
+        busy={false}
+        onClose={() => undefined}
+        onNew={onNew}
+        onOpen={() => undefined}
+        onRename={() => undefined}
+        onTogglePinned={() => undefined}
+        onDelete={() => undefined}
+        onReorderProjects={async () => undefined}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "New task" }));
+    expect(onNew).toHaveBeenCalledWith("project-b");
+  });
+
   it("keeps scheduled tasks and to-dos out of the conversation sidebar", () => {
     renderSidebar();
 

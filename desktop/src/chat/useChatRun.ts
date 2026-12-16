@@ -44,8 +44,11 @@ import { CHAT_COPY } from "./i18n";
 import {
   cleanChatTitle,
   patchLastAssistantTurn,
+  patchToolOwnerTurn,
+  interruptPendingTools,
   shouldRequestChatTitle,
   textFromTurn,
+  finalReplyFromTurn,
 } from "./model";
 import type { ChatSession } from "./types";
 import { useChatStream } from "./useChatStream";
@@ -60,6 +63,7 @@ import {
   pluginContinuationLabel,
   pluginContinuationPrompt,
 } from "./pluginContinuation";
+import { awaitAskedTurn, hasAskedTurn, pluginAskPrompt, settleAskedTurn, PLUGIN_ASK_ORIGIN, type PluginAskRequest, type PluginAskResult } from "./pluginChatBridge";
 import {
   assistantTurn,
   completedAssistantBlocks,
@@ -78,8 +82,17 @@ import {
   type ContextOverride,
 } from "./chatRunHelpers";
 
+export interface PreparedPluginEvents {
+  events: NonNullable<ChatSendRequest["pluginEvents"]>;
+  /** Remove these exact updates once the turn is ready to send. */
+  confirm: () => Promise<void>;
+}
+
 interface UseChatRunArgs {
   prepareEditorContext?: (projectId: string) => Promise<ChatSendRequest["editorContext"]>;
+  /** Peek pending plugin updates and return a confirm callback to take them once ready to send. */
+  preparePluginEvents?: (projectId: string) => Promise<PreparedPluginEvents | undefined>;
+  materializeCurrentSession?: () => ChatSession | null;
   currentId: string;
   currentSession: ChatSession | null;
   currentSessionRef: React.MutableRefObject<ChatSession | null>;
@@ -146,6 +159,8 @@ function workflowRunIdForSession(session: ChatSession) {
 
 export function useChatRun({
   prepareEditorContext,
+  preparePluginEvents,
+  materializeCurrentSession,
   currentId,
   currentSession,
   currentSessionRef,
@@ -285,6 +300,14 @@ export function useChatRun({
     });
   }, [patchTurns]);
 
+  const patchToolTurn = useCallback((
+    sessionId: string,
+    toolId: string | undefined,
+    fn: (turn: ChatTurn) => ChatTurn,
+  ) => {
+    patchTurns(sessionId, (turns) => patchToolOwnerTurn(turns, toolId, fn));
+  }, [patchTurns]);
+
   const suggestTitle = useCallback((sessionId: string, nextTurns: ChatTurn[]) => {
     if (!isTauri() || titleRequests.current.has(sessionId)) return;
     const session = allSessionsRef.current.find((item) => item.id === sessionId);
@@ -352,6 +375,7 @@ export function useChatRun({
   }, [allSessionsRef, status?.compactionBudget, status?.contextWindow]);
 
   const onComplete = useCallback((sessionId: string, reply: string) => {
+    let settledAsk = false;
     patchAssistant(
       sessionId,
       (turn) => {
@@ -378,12 +402,22 @@ export function useChatRun({
         };
       },
       (nextTurns) => {
+        if (hasAskedTurn(sessionId)) {
+          settledAsk = true;
+          const last = nextTurns[nextTurns.length - 1];
+          settleAskedTurn(sessionId, last?.error
+            ? { status: "failed", reply: "", error: last.error }
+            : { status: "done", reply: last ? finalReplyFromTurn(last) || textFromTurn(last) : reply });
+        }
         markBackendContextSynced(sessionId, nextTurns);
         suggestTitle(sessionId, nextTurns);
         syncProjectContinuity(sessionId, nextTurns);
         if (needsPluginContinuation(nextTurns)) pluginContinuation.current(sessionId);
       },
     );
+    if (!settledAsk && hasAskedTurn(sessionId)) {
+      settleAskedTurn(sessionId, { status: "done", reply });
+    }
   }, [markBackendContextSynced, patchAssistant, suggestTitle, syncProjectContinuity]);
 
   const onError = useCallback((
@@ -398,6 +432,9 @@ export function useChatRun({
     const needsBackendRepair = sessionPreserved === false;
     if (needsBackendRepair) backendContextNeedsReset.current.add(sessionId);
     const visibleError = visibleTurnError(error, stopped);
+    settleAskedTurn(sessionId, visibleError || !stopped
+      ? { status: "failed", reply: "", error: visibleError ?? error }
+      : { status: "stopped", reply: "" });
     patchAssistant(
       sessionId,
       (turn) => {
@@ -407,6 +444,8 @@ export function useChatRun({
         const nextError = visibleError ?? (stopped ? turn.error : undefined);
         return {
           ...turn,
+          // No result will come for a call the ended turn never answered.
+          blocks: interruptPendingTools(turn.blocks),
           streaming: false,
           error: nextError,
           stopped: stopped && !nextError,
@@ -495,6 +534,7 @@ export function useChatRun({
   const { run, stop, runningSessionIds } = useChatStream({
     language,
     patchAssistant,
+    patchToolTurn,
     onComplete,
     onError,
     onContextCompacted: handleContextCompacted,
@@ -854,15 +894,19 @@ export function useChatRun({
     promptOverride?: string | ChatSendRequest,
     rewindFromUser?: ChatTurn,
     origin?: ChatTurn["origin"],
+    originPlugin?: ChatTurn["originPlugin"],
   ) => {
     // Render the submitted turn before *any* asynchronous preparation. Reading
     // a path attachment and rebuilding an edited/retried backend context can
     // both take noticeable time; holding this patch until they finish makes a
     // send look like it was ignored. The streaming assistant placeholder also
     // makes the composer enter its busy/Stop state immediately.
-    patchTurns(session.id, () => [...prefix, userTurn(text, attached, origin), assistantTurn()]);
-    updateSession(session.id, (item) => ({ ...item, draft: "", draftAttachments: [] }));
-    setEditingTurnId(null);
+    const expectedLock = sendLockGenerations.current.get(session.id);
+    patchTurns(session.id, () => [...prefix, { ...userTurn(text, attached, origin), ...(originPlugin ? { originPlugin } : {}) }, assistantTurn()]);
+    if (origin !== PLUGIN_ASK_ORIGIN) {
+      updateSession(session.id, (item) => ({ ...item, draft: "", draftAttachments: [] }));
+      setEditingTurnId(null);
+    }
 
     if (!isTauri()) {
       patchAssistant(session.id, (turn) => ({
@@ -870,6 +914,9 @@ export function useChatRun({
         blocks: [{ kind: "text", text: copy.previewResponse }],
         streaming: false,
       }));
+      if (hasAskedTurn(session.id)) {
+        settleAskedTurn(session.id, { status: "done", reply: copy.previewResponse });
+      }
       return;
     }
     const shouldResetContext = backendContextNeedsReset.current.has(session.id)
@@ -978,6 +1025,19 @@ export function useChatRun({
       } else {
         markBackendContextSynced(session.id, prefix);
       }
+      // If Stop was pressed while preparing context/editor data, abort before
+      // starting a backend turn or consuming pending plugin updates.
+      if (expectedLock !== undefined && sendLockGenerations.current.get(session.id) !== expectedLock) {
+        return;
+      }
+      const preparedEvents = await preparePluginEvents?.(session.projectId).catch(() => undefined);
+      if (expectedLock !== undefined && sendLockGenerations.current.get(session.id) !== expectedLock) {
+        return;
+      }
+      if (preparedEvents?.events.length) {
+        request.pluginEvents = preparedEvents.events;
+        await preparedEvents.confirm().catch(() => undefined);
+      }
       await run(session.id, request);
     } catch (error) {
       // Context rebuilding is local preparation, not a stream error, so the
@@ -999,7 +1059,7 @@ export function useChatRun({
         false,
       );
     }
-  }, [applyContextTokens, configuredModel, copy.previewResponse, language, markBackendContextSynced, onError, patchAssistant, patchTurns, prepareEditorContext, run, status?.model, updateSession, setEditingTurnId]);
+  }, [applyContextTokens, configuredModel, copy.previewResponse, language, markBackendContextSynced, onError, patchAssistant, patchTurns, prepareEditorContext, preparePluginEvents, run, status?.model, updateSession, setEditingTurnId]);
 
   // Resume a stopped OR failed turn without discarding its work: append a
   // continuation on top of the current transcript and let the backend reuse its
@@ -1092,7 +1152,49 @@ export function useChatRun({
     window.setTimeout(attempt, 0);
   };
 
+  /**
+   * A plugin page asks the conversation, after the user's click in it: one
+   * turn marked with the plugin, in the session the user is in, only when it
+   * is idle. Resolves when that turn ends, with its reply.
+   */
+  const askFromPlugin = useCallback(async (request: PluginAskRequest): Promise<PluginAskResult> => {
+    const current = currentSessionRef.current;
+    if (!current) throw new Error("No conversation is open to ask");
+    if (current.remoteAgent) throw new Error("A remote agent's conversation cannot be asked from a plugin page");
+    if (current.ownerKind === "work_task") throw new Error("A background task conversation cannot be asked from a plugin page");
+    if (isTauri() && !status?.ready) throw new Error("Configure a model in Settings before asking the conversation");
+    if (runningSessionIdsRef.current.has(current.id) || sendLocks.current.has(current.id) || hasAskedTurn(current.id)) {
+      throw new Error("The conversation is busy; ask again when its current turn ends");
+    }
+    const session = materializeCurrentSession?.() ?? current;
+    if (runningSessionIdsRef.current.has(session.id) || sendLocks.current.has(session.id) || hasAskedTurn(session.id)) {
+      throw new Error("The conversation is busy; ask again when its current turn ends");
+    }
+    const sendLock = acquireSendLock(session.id);
+    if (sendLock == null) throw new Error("The conversation is busy; ask again when its current turn ends");
+    const finished = awaitAskedTurn(session.id);
+    void beginRun(
+      session,
+      session.turns,
+      request.text,
+      [],
+      false,
+      pluginAskPrompt(request),
+      undefined,
+      PLUGIN_ASK_ORIGIN,
+      { name: request.pluginName, panelTitle: request.panelTitle },
+    ).catch((failure) => settleAskedTurn(session.id, { status: "failed", reply: "", error: String(failure) }))
+      .finally(() => {
+        if (hasAskedTurn(session.id)) {
+          settleAskedTurn(session.id, { status: "failed", reply: "", error: "The conversation turn ended without a reply" });
+        }
+        releaseSendLock(session.id, sendLock);
+      });
+    return finished;
+  }, [acquireSendLock, beginRun, currentSessionRef, materializeCurrentSession, releaseSendLock, runningSessionIdsRef, status?.ready]);
+
   return {
+    askFromPlugin,
     // stream
     run,
     stop,

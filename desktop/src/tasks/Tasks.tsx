@@ -20,6 +20,7 @@ import {
 } from "../api/tauri";
 import { useStore } from "../store";
 import { SvgIcon } from "../SvgIcon";
+import { confirmDialog } from "../ui/appDialog";
 import type { WorkTask } from "../types";
 import {
   BOARD_COLUMN_IDS,
@@ -35,6 +36,7 @@ import {
 } from "./boardColumns";
 import { TASKS_COPY } from "./i18n";
 import TaskReviewPanel from "./TaskReviewPanel";
+import BulkJobs from "./BulkJobs";
 // NOTE: `Tasks.css` is deliberately NOT imported here. This module is lazily
 // loaded (`Chat.tsx` wraps it in `lazy()`), so importing the stylesheet from
 // it puts the board's entire appearance in a separate CSS chunk fetched at the
@@ -343,6 +345,8 @@ export default function Tasks({ onOpenSession }: TasksProps = {}) {
         </div>
       )}
 
+      <BulkJobs projectId={projectId} language={language} showCanceled={showCanceled} onError={setError} />
+
       {tasks === null ? (
         <div className="tasks-empty"><span className="app-loading-spinner" />{copy.loading}</div>
       ) : tasks.length === 0 ? (
@@ -515,8 +519,8 @@ export default function Tasks({ onOpenSession }: TasksProps = {}) {
                           <button type="button" className="tasks-icon-button" title={copy.edit} aria-label={copy.edit} onClick={() => setDraft({ id: task.id, title: task.title, prompt: task.prompt })}>
                             <SvgIcon name="edit" size={13} />
                           </button>
-                          <button type="button" className="tasks-icon-button" title={copy.delete} aria-label={copy.delete} disabled={busyId === task.id} onClick={() => {
-                            if (!window.confirm(copy.deleteConfirm(task.title))) return;
+                          <button type="button" className="tasks-icon-button" title={copy.delete} aria-label={copy.delete} disabled={busyId === task.id} onClick={async () => {
+                            if (!(await confirmDialog({ message: copy.deleteConfirm(task.title), tone: "danger" }))) return;
                             void act(task.id, () => workTaskDelete(task.id));
                           }}>
                             <SvgIcon name="trash" size={13} />

@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import ProjectBriefCard from "../ProjectBriefCard";
+import ProjectBriefCard, { isPlaceholderMission } from "../ProjectBriefCard";
 
 vi.mock("../ChatImagePreview", () => ({
   default: ({ title }: { title?: string }) => <button type="button">{title}</button>,
@@ -47,25 +47,98 @@ const brief = {
 afterEach(cleanup);
 
 describe("ProjectBriefCard", () => {
-  it("shows the repository branch and compact working-tree status", () => {
+  it("leaves out the backend's placeholder mission but shows a real one", () => {
+    const { rerender } = render(
+      <ProjectBriefCard
+        brief={{ ...brief, mission: "Demo: define the durable project mission in AGENTS.md." }}
+        language="cn"
+        onHide={vi.fn()}
+        reviewEnabled
+        onReviewEnabledChange={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("使命")).toBeNull();
+    expect(screen.queryByText(/define the durable project mission/)).toBeNull();
+
+    rerender(
+      <ProjectBriefCard brief={brief} language="cn" onHide={vi.fn()} reviewEnabled onReviewEnabledChange={vi.fn()} />,
+    );
+    expect(screen.getByText("使命")).toBeTruthy();
+    expect(screen.getByText("Build durable research continuity.")).toBeTruthy();
+  });
+
+  it("recognizes the placeholder mission whatever the project is called", () => {
+    expect(isPlaceholderMission("扩散模型蛋白质设计: define the durable project mission in AGENTS.md.")).toBe(true);
+    expect(isPlaceholderMission("Build durable research continuity.")).toBe(false);
+  });
+
+  it("shows this chat's context use only when it is tracked", () => {
+    const { rerender } = render(
+      <ProjectBriefCard brief={null} language="cn" onHide={vi.fn()} reviewEnabled onReviewEnabledChange={vi.fn()}
+        contextUsed={309_300} contextMax={350_000} />,
+    );
+    const meter = screen.getByLabelText("本对话上下文");
+    expect(meter.getAttribute("aria-valuenow")).toBe("88");
+    expect(meter.className).toContain("is-full");
+    expect(screen.getByText("309.3k / 350.0k")).toBeTruthy();
+    expect(screen.getByText("88%")).toBeTruthy();
+    rerender(<ProjectBriefCard brief={null} language="cn" onHide={vi.fn()} reviewEnabled onReviewEnabledChange={vi.fn()} />);
+    expect(screen.queryByLabelText("本对话上下文")).toBeNull();
+  });
+
+  it("shows the current focus and goal, with detail one click away", () => {
     render(
       <ProjectBriefCard
         brief={brief}
-        repository={{
-          gitAvailable: true,
-          isRepository: true,
-          workspacePath: "C:\\workspace",
-          repositoryRoot: "C:\\workspace",
-          branch: "feature/summary",
-          detached: false,
-          upstream: "origin/feature/summary",
-          ahead: 2,
-          behind: 1,
-          files: [
-            { path: "src/App.tsx", indexStatus: " ", worktreeStatus: "M", staged: false, unstaged: true, untracked: false, conflicted: false },
-          ],
-          branches: [],
-          hasConflicts: false,
+        language="cn"
+        onHide={vi.fn()}
+        reviewEnabled
+        onReviewEnabledChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Review every project conversation and keep the summary current.")).toBeTruthy();
+    expect(screen.getByText("Build a local-first research workspace with durable continuity.")).toBeTruthy();
+    expect(screen.getByText("Persist project goals across conversations")).toBeTruthy();
+    expect(screen.getByText("标准 1/2")).toBeTruthy();
+    // The emerging intent is flagged next to the goal heading.
+    expect(screen.getByText("识别中")).toBeTruthy();
+    // Reviewer coverage is metadata: a tooltip, not a line of its own.
+    expect(screen.queryByText(/Reviewer 按上下文 Token 增量复核/)).toBeNull();
+    expect(screen.getByText("当前核心工作").getAttribute("title"))
+      .toContain("Reviewer 按上下文 Token 增量复核 · 已覆盖 4 个对话、13 次提问，共 26 条可见消息");
+
+    // Related work, success criteria, and recent progress start closed.
+    expect(screen.queryByText("Refresh only after dialogue changes")).toBeNull();
+    expect(screen.queryByText("A new chat loads the goal")).toBeNull();
+    expect(screen.queryByText("Goal persistence is implemented.")).toBeNull();
+
+    const related = screen.getByRole("button", { name: "相关工作 · 1" });
+    fireEvent.click(related);
+    expect(related.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Refresh only after dialogue changes")).toBeTruthy();
+
+    const milestone = screen.getByRole("button", { name: /里程碑/ });
+    fireEvent.click(milestone);
+    expect(milestone.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("A new chat loads the goal")).toBeTruthy();
+    expect(screen.getByText("Focused tests pass")).toBeTruthy();
+    expect(screen.getByText("Goal persistence is implemented.")).toBeTruthy();
+  });
+
+  it("puts drift from the main line at the top of the summary", () => {
+    render(
+      <ProjectBriefCard
+        brief={{
+          ...brief,
+          activity: {
+            ...brief.activity,
+            drift: {
+              evidence: "The last two chats were about colours.",
+              suggestion: "Return to receipt checks.",
+              detectedAt: "2026-07-11T00:03:00Z",
+            },
+          },
         }}
         language="cn"
         onHide={vi.fn()}
@@ -74,33 +147,11 @@ describe("ProjectBriefCard", () => {
       />,
     );
 
-    expect(screen.getByText("版本状态")).toBeTruthy();
-    expect(screen.getByText("feature/summary")).toBeTruthy();
-    expect(screen.getByText("origin/feature/summary")).toBeTruthy();
-    expect(screen.getByText("↑2 ↓1")).toBeTruthy();
-    expect(screen.getByText("1 项变更")).toBeTruthy();
-  });
-
-  it("shows mission, long-term intent, milestone, and recent progress", () => {
-    render(
-      <ProjectBriefCard
-        brief={brief}
-        language="cn"
-        onHide={vi.fn()}
-        reviewEnabled
-        onReviewEnabledChange={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByText("Build durable research continuity.")).toBeTruthy();
-    expect(screen.getByText("Review every project conversation and keep the summary current.")).toBeTruthy();
-    expect(screen.getByText("Refresh only after dialogue changes")).toBeTruthy();
-    expect(screen.getByText("Reviewer 按上下文 Token 增量复核 · 已覆盖 4 个对话、13 次提问，共 26 条可见消息")).toBeTruthy();
-    expect(screen.getByText("Build a local-first research workspace with durable continuity.")).toBeTruthy();
-    expect(screen.getByText("Persist project goals across conversations")).toBeTruthy();
-    expect(screen.getByText("A new chat loads the goal")).toBeTruthy();
-    expect(screen.getByText("Focused tests pass")).toBeTruthy();
-    expect(screen.getByText("Goal persistence is implemented.")).toBeTruthy();
+    const drift = screen.getByRole("status");
+    expect(drift.textContent).toContain("偏离主线");
+    expect(drift.textContent).toContain("The last two chats were about colours.");
+    const body = drift.parentElement!;
+    expect(body.firstElementChild).toBe(drift);
   });
 
   it("supports retracting the floating summary from its right-side control", () => {

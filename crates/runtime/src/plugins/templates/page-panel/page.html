@@ -3,17 +3,18 @@
 <head>
 <meta charset="utf-8">
 <!--
-  A panel page. It draws everything: change the layout, look and behaviour freely.
-  It may link other package files by relative path (stylesheets, scripts, images,
-  fonts, vendored libraries; .mjs modules import each other as "pkg:<path>"), but
-  nothing loads from the network.
-  The host gives the page `window.somniq`:
-    await somniq.ready()            -> { language: "en" | "cn", theme, data }
+  A panel page: wiring only. Design it however the user's request calls for;
+  use any library (from a CDN or as package files) and the network.
+  The host gives the page `window.somniq` (every call returns a Promise and
+  rejects with the reason when refused):
+    await somniq.ready()            -> { language, locale, theme, data, context }
     await somniq.set(widgetId, v)   -> saves one declared widget's value
-    somniq.onData(fn)               -> called when the agent (or this page) changes data
-    somniq.prompt(text)             -> puts text in the Chat composer
+    somniq.onData(fn)               -> called when the agent (or another view) changes data
+    somniq.onContext(fn)            -> called when the page's region changes size
+    somniq.prompt(text)             -> puts text in the Chat composer (after the user's click)
     somniq.openFile(path)           -> opens a project-relative file beside the chat
     somniq.asset(path) / somniq.text(path) -> a package file (relative to this page) as a data: URL / text
+  context.hostDraws lists what the host already shows around the page.
   Theme colors arrive as CSS variables (--somniq-bg, --somniq-surface, --somniq-raised,
   --somniq-border, --somniq-text, --somniq-muted, --somniq-accent, --somniq-font).
   The "cards" widget of ui.json holds: [{ "id", "title", "note"?, "column": "todo" | "doing" | "done" }]

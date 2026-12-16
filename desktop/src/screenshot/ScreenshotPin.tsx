@@ -16,6 +16,9 @@ import {
   screenshotPinReady,
   screenshotPinScale,
 } from "../api/tauri";
+import { useStore } from "../store";
+import { tr } from "../language";
+import ContextMenu, { type ContextMenuEntry } from "../ui/ContextMenu";
 import { decodeImage } from "./decodeImage";
 import { isScreenshotPinPreviewMode, previewPinImage } from "./screenshotPreview";
 import "./ScreenshotPin.css";
@@ -38,7 +41,9 @@ export function isScreenshotPinMode(windowLabel?: string): boolean {
 }
 
 export default function ScreenshotPin() {
+  const language = useStore((state) => state.language);
   const [image, setImage] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   // A ref rather than state: the window's size is the rendered output, so a
   // zoom step has nothing to re-render and every notch would be a wasted pass.
   const scaleRef = useRef(1);
@@ -111,11 +116,36 @@ export default function ScreenshotPin() {
     void screenshotPinScale(next).catch(() => undefined);
   };
 
+  const resetScale = () => {
+    scaleRef.current = 1;
+    void screenshotPinScale(1).catch(() => undefined);
+  };
+
+  const menuItems: ContextMenuEntry[] = [
+    {
+      id: "copy",
+      label: tr(language, "复制图片", "Copy image", "Copiar imagen"),
+      onSelect: () => { void screenshotPinCopy().catch(() => undefined); },
+    },
+    {
+      id: "reset-scale",
+      label: tr(language, "还原 100% 大小", "Reset size (100%)", "Restablecer tamaño (100%)"),
+      onSelect: resetScale,
+    },
+    { kind: "divider", id: "div-close" },
+    {
+      id: "close",
+      label: tr(language, "关闭贴图", "Close pin", "Cerrar fijado"),
+      danger: true,
+      onSelect: close,
+    },
+  ];
+
   return (
     <div
       className="screenshot-pin"
       onMouseDown={(event) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || menu) return;
         // Dragging the window is the whole interaction model, so the surface
         // itself is the drag handle. `startDragging` hands the gesture to the
         // OS, which is also what keeps it smooth on a borderless window.
@@ -126,10 +156,20 @@ export default function ScreenshotPin() {
       onWheel={(event) => zoom(event.deltaY < 0 ? 1 : -1)}
       onContextMenu={(event) => {
         event.preventDefault();
-        close();
+        setMenu({ x: event.clientX, y: event.clientY });
       }}
     >
       {image && <img className="screenshot-pin-image" src={image} alt="" draggable={false} />}
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          label={tr(language, "贴图选项", "Pin options", "Opciones de fijado")}
+          items={menuItems}
+          className="screenshot-pin-menu"
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }

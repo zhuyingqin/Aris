@@ -53,6 +53,8 @@ vi.mock("../api/tauri", async (importOriginal) => {
     workTaskAccept: vi.fn(),
     workTaskReviewSnapshot,
     workTaskReviewPatch,
+    bulkJobsList: vi.fn(async () => []),
+    onBulkJobsChanged: vi.fn(async () => () => undefined),
   };
 });
 

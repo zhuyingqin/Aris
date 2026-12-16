@@ -890,66 +890,90 @@ fn matching_array_end(raw: &str, start: usize) -> Option<usize> {
     None
 }
 
+/// Byte ranges (`start..end`) of each top-level `{...}` element of the JSON
+/// array whose brackets sit at `array_start` and `array_end`, found without
+/// parsing the elements. Braces and quotes inside strings are skipped.
+struct TopLevelObjects<'a> {
+    bytes: &'a [u8],
+    index: usize,
+    end: usize,
+}
+
+fn top_level_objects(raw: &str, array_start: usize, array_end: usize) -> TopLevelObjects<'_> {
+    TopLevelObjects {
+        bytes: raw.as_bytes(),
+        index: array_start + 1,
+        end: array_end,
+    }
+}
+
+impl Iterator for TopLevelObjects<'_> {
+    type Item = (usize, usize);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut object_depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut object_start = None;
+        while self.index < self.end {
+            let index = self.index;
+            let byte = self.bytes[index];
+            self.index += 1;
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => in_string = true,
+                b'{' => {
+                    if object_depth == 0 {
+                        object_start = Some(index);
+                    }
+                    object_depth = object_depth.saturating_add(1);
+                }
+                b'}' => {
+                    object_depth = object_depth.saturating_sub(1);
+                    if object_depth == 0 {
+                        if let Some(start) = object_start.take() {
+                            return Some((start, index + 1));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
 fn tail_turns_from_array(
     raw: &str,
     array_start: usize,
     array_end: usize,
     id: &str,
 ) -> (usize, usize, Vec<Value>) {
-    let bytes = raw.as_bytes();
-    let mut index = array_start + 1;
-    let mut object_depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut turn_start = None;
     let mut turn_count = 0usize;
     let mut question_count = 0usize;
     let mut tail: VecDeque<Value> = VecDeque::new();
 
-    while index < array_end {
-        let byte = bytes[index];
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-            index += 1;
-            continue;
+    for (start, end) in top_level_objects(raw, array_start, array_end) {
+        let bytes = end.saturating_sub(start);
+        let value = serde_json::from_str::<Value>(&raw[start..end])
+            .unwrap_or_else(|_| large_turn_placeholder(id, turn_count, bytes));
+        if is_chat_ui_question_turn(&value) {
+            question_count = question_count.saturating_add(1);
         }
-
-        match byte {
-            b'"' => in_string = true,
-            b'{' => {
-                if object_depth == 0 {
-                    turn_start = Some(index);
-                }
-                object_depth = object_depth.saturating_add(1);
-            }
-            b'}' => {
-                object_depth = object_depth.saturating_sub(1);
-                if object_depth == 0 {
-                    if let Some(start) = turn_start.take() {
-                        let end = index + 1;
-                        let bytes = end.saturating_sub(start);
-                        let value = serde_json::from_str::<Value>(&raw[start..end])
-                            .unwrap_or_else(|_| large_turn_placeholder(id, turn_count, bytes));
-                        if is_chat_ui_question_turn(&value) {
-                            question_count = question_count.saturating_add(1);
-                        }
-                        turn_count += 1;
-                        tail.push_back(value);
-                        while tail.len() > CHAT_UI_SESSION_PREVIEW_MAX_TURNS {
-                            tail.pop_front();
-                        }
-                    }
-                }
-            }
-            _ => {}
+        turn_count += 1;
+        tail.push_back(value);
+        while tail.len() > CHAT_UI_SESSION_PREVIEW_MAX_TURNS {
+            tail.pop_front();
         }
-        index += 1;
     }
 
     let tail = tail.into_iter().collect::<Vec<_>>();
@@ -967,56 +991,12 @@ fn turn_from_array_index(
     array_end: usize,
     turn_index: usize,
 ) -> Result<Option<Value>, String> {
-    let bytes = raw.as_bytes();
-    let mut index = array_start + 1;
-    let mut object_depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut turn_start = None;
-    let mut current_turn_index = 0usize;
-
-    while index < array_end {
-        let byte = bytes[index];
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-            index += 1;
-            continue;
-        }
-
-        match byte {
-            b'"' => in_string = true,
-            b'{' => {
-                if object_depth == 0 {
-                    turn_start = Some(index);
-                }
-                object_depth = object_depth.saturating_add(1);
-            }
-            b'}' => {
-                object_depth = object_depth.saturating_sub(1);
-                if object_depth == 0 {
-                    if let Some(start) = turn_start.take() {
-                        let end = index + 1;
-                        if current_turn_index == turn_index {
-                            let value = serde_json::from_str::<Value>(&raw[start..end])
-                                .map_err(|e| e.to_string())?;
-                            return Ok(Some(value));
-                        }
-                        current_turn_index += 1;
-                    }
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-
-    Ok(None)
+    let Some((start, end)) = top_level_objects(raw, array_start, array_end).nth(turn_index) else {
+        return Ok(None);
+    };
+    serde_json::from_str::<Value>(&raw[start..end])
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 fn read_chat_ui_session_fast_preview(id: &str) -> Result<Option<Value>, String> {

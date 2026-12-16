@@ -521,6 +521,14 @@ impl WorkTaskOrigin {
     }
 }
 
+/// Which research team wait and role a task was dispatched for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkTaskTeamLink {
+    pub wait_id: String,
+    pub role: String,
+}
+
 /// One task on the board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -641,6 +649,10 @@ pub struct WorkTask {
     /// only this says which one the user asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<WorkTaskStopReason>,
+    /// The research team wait this task was dispatched for (`team_assign`).
+    /// The host reports the task's outcome on that wait (`crate::team`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<WorkTaskTeamLink>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -676,6 +688,7 @@ impl WorkTask {
             pending_action: None,
             resume_context: None,
             stop_reason: None,
+            team: None,
             created_at: now,
             updated_at: now,
         }

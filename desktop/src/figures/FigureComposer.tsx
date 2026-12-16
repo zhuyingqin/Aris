@@ -7,6 +7,7 @@ import FigureResizeHandle, { useFigurePanelSize } from "./FigureResizeHandle";
 import FigureStylePicker from "./FigureStylePicker";
 import { DEFAULT_STYLE_SPEC, compileFigureStyle, parseFigureStyle } from "./figureStyles";
 import type { FigureConnections } from "./types";
+import { DEFAULT_IMAGE_QUALITY, DEFAULT_IMAGE_SIZE, FIGURE_MAX_IMAGE_PIXELS, imageQualitiesFor, imageQualityLabel, imageSizeLabel, imageSizePresetsFor } from "../imageModels";
 
 /** One description, a style preset, an optional reference image and three
  * model choices. No uploaded image means SomniImage generates the reference. */
@@ -14,10 +15,14 @@ export interface FigureDraft {
   description: string; style: string;
   image: { base64: string; url: string; name: string } | null;
   executorModel: string | null; reviewerModel: string | null; imageModel: string | null;
+  /** Generation size; null follows the Settings default. */
+  imageSize: string | null;
+  /** Generation and PNG-edit quality; null follows the Settings default. */
+  imageQuality: string | null;
 }
 export interface FigureModelOptions { executor: string[]; reviewer: string[]; image: string[] }
 
-export const EMPTY_DRAFT: FigureDraft = { description: "", style: STYLE_PRESETS[0].value, image: null, executorModel: null, reviewerModel: null, imageModel: null };
+export const EMPTY_DRAFT: FigureDraft = { description: "", style: STYLE_PRESETS[0].value, image: null, executorModel: null, reviewerModel: null, imageModel: null, imageSize: null, imageQuality: null };
 const MAX_DESCRIPTION = 40000;
 /** Starting points shown only while the description is empty. */
 const EXAMPLES: { label: Copy; text: Copy }[] = [
@@ -41,10 +46,19 @@ const EXAMPLES: { label: Copy; text: Copy }[] = [
 
 /** The model each role will use: the user's pick, else the resolved default. */
 export function effectiveModels(draft: FigureDraft, connections: FigureConnections | null) {
+  const image = draft.imageModel ?? connections?.image.model ?? "";
+  // A size the chosen model cannot take (an older model picked after 4K) falls
+  // back to the default instead of failing at submission.
+  const presets = imageSizePresetsFor(image, FIGURE_MAX_IMAGE_PIXELS);
+  const wanted = draft.imageSize ?? connections?.image.size ?? DEFAULT_IMAGE_SIZE;
+  const qualities: string[] = imageQualitiesFor(image);
+  const quality = draft.imageQuality ?? connections?.image.quality ?? DEFAULT_IMAGE_QUALITY;
   return {
     executor: draft.executorModel ?? connections?.executor?.model ?? connections?.executorModel ?? "",
     reviewer: draft.reviewerModel ?? connections?.reviewer?.model ?? connections?.reviewerModel ?? "",
-    image: draft.imageModel ?? connections?.image.model ?? "",
+    image,
+    imageSize: presets.some((preset) => preset.value === wanted) ? wanted : DEFAULT_IMAGE_SIZE,
+    imageQuality: qualities.includes(quality) ? quality : DEFAULT_IMAGE_QUALITY,
   };
 }
 
@@ -140,6 +154,18 @@ export default function FigureComposer({ t, language, draft, onDraft, connection
                   {withCurrent(options.image, models.image).map((model) => <option key={model} value={model}>{model}</option>)}
                 </select>
               </label>
+              {generate && <label className="figure-model image" title={t("参考图只用于重建 SVG，最高 2K；分辨率越高越耗额度，实际尺寸以服务返回为准。", "The image is only a reference for rebuilding the SVG, so up to 2K; higher resolutions use more quota, and the service decides the final size.", "La imagen solo sirve de referencia para reconstruir el SVG, así que llega hasta 2K; más resolución consume más cuota y el servicio decide el tamaño final.")}>
+                <span className="figure-role-tag"><SvgIcon name="image" size={11} />{t("分辨率", "Resolution", "Resolución")}</span>
+                <select aria-label={t("生图分辨率", "Image resolution", "Resolución de la imagen")} value={models.imageSize} disabled={options.image.length === 0} onChange={(e) => onDraft({ imageSize: e.target.value })}>
+                  {imageSizePresetsFor(models.image, FIGURE_MAX_IMAGE_PIXELS).map((preset) => <option key={preset.value} value={preset.value}>{imageSizeLabel(preset, t)}</option>)}
+                </select>
+              </label>}
+              {generate && <label className="figure-model image" title={t("生图和之后的 PNG 修改都用这一档。", "Used for generation and later PNG edits.", "Se usa al generar y en las ediciones PNG posteriores.")}>
+                <span className="figure-role-tag"><SvgIcon name="sparkle" size={11} />{t("画质", "Quality", "Calidad")}</span>
+                <select aria-label={t("生图画质", "Image quality", "Calidad de la imagen")} value={models.imageQuality} disabled={options.image.length === 0} onChange={(e) => onDraft({ imageQuality: e.target.value })}>
+                  {imageQualitiesFor(models.image).map((quality) => <option key={quality} value={quality}>{imageQualityLabel(quality, t)}</option>)}
+                </select>
+              </label>}
             </div>
             {conflictingModels && <p className="figure-hint tone-danger" role="status">{t("执行模型与审查模型相同，请更换其中一个模型以进行独立审查。", "The Executor and Reviewer use the same model. Change one of them to keep the review independent.", "El Executor y el Reviewer usan el mismo modelo. Cambia uno de los dos para tener una revisión independiente.")}</p>}
           </div>

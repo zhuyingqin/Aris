@@ -1396,3 +1396,45 @@ fn image_token_estimate_tracks_what_a_vision_model_actually_bills() {
     });
     assert!(estimate_session_tokens(&small) < estimate);
 }
+
+#[test]
+fn non_overflow_compaction_skips_summary_only_removal() {
+    let mut session = Session::new();
+    session
+        .messages
+        .push(ConversationMessage::user_text(format!(
+            "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n{}",
+            "Prior summary detail. ".repeat(200)
+        )));
+    session
+        .messages
+        .push(ConversationMessage::user_text("recent turn one"));
+    session
+        .messages
+        .push(ConversationMessage::assistant(vec![ContentBlock::Text {
+            text: "recent answer one".to_string(),
+        }]));
+    session
+        .messages
+        .push(ConversationMessage::user_text("recent turn two"));
+    session
+        .messages
+        .push(ConversationMessage::assistant(vec![ContentBlock::Text {
+            text: "recent answer two".to_string(),
+        }]));
+
+    // Token/turn-aware non-overflow compaction preserves the 2 recent user
+    // turns, leaving only messages[0] (the prior compaction summary). It must
+    // skip rather than re-summarizing the summary into another summary.
+    let config = CompactionConfig {
+        preserve_recent_messages: 4,
+        preserve_target_tokens: Some(1_000),
+        max_estimated_tokens: 0,
+        source: crate::CompactionSource::Auto,
+        instruction: None,
+    };
+    assert!(
+        plan_compaction(&session, &config).is_none(),
+        "must not plan a non-overflow compaction that only removes a prior compaction summary"
+    );
+}

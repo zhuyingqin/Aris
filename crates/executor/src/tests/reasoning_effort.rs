@@ -14,11 +14,11 @@ fn gpt_families_get_their_published_levels() {
         ["none", "low", "medium", "high", "xhigh", "max"],
         "gpt-5.6 is the first family with `max`"
     );
-    assert_eq!(
-        levels_for_model("gpt-6-astra"),
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        "gpt-6-astra follows the current GPT high-end reasoning ladder"
-    );
+    for model in ["gpt-6-astra", "gpt-6.2-astra", "gateway/GPT-6.3-Astra"] {
+        assert_eq!(levels_for_model(model), ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(closest_level(model, "none"), Some("low"));
+    }
+    assert_eq!(closest_level("gpt-6.2-sol", "none"), Some("none"));
     assert_eq!(
         levels_for_model("gpt-5.5"),
         ["none", "low", "medium", "high", "xhigh"]

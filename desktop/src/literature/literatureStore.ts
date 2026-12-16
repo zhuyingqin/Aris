@@ -19,6 +19,9 @@ import {
   literatureUpdateItem,
   literatureUpdateRelations,
   literaturePdfOpen,
+  literatureZoteroImport,
+  type ZoteroImportOptions,
+  type ZoteroImportReport,
   onChatDone,
   onChatTool,
   onChatToolResult,
@@ -84,6 +87,33 @@ let persistedLibrary: LiteratureLibrary | null = null;
 let persistedLibraryProjectId: string | null = null;
 let loadGeneration = 0;
 let relationPersistQueue: Promise<void> = Promise.resolve();
+
+/** Libraries of projects the user has switched away from, as they stood at
+ * the switch. An action started in such a project — a PDF download, a file
+ * import — can finish after the switch; it writes its result back into that
+ * project through this snapshot instead of patching whichever library is on
+ * screen. Only the few most recent projects are kept. */
+const detachedLibraries = new Map<string, LiteratureLibrary>();
+const MAX_DETACHED_LIBRARIES = 4;
+
+const rememberDetachedLibrary = (projectId: string, library: LiteratureLibrary) => {
+  detachedLibraries.delete(projectId);
+  detachedLibraries.set(projectId, library);
+  while (detachedLibraries.size > MAX_DETACHED_LIBRARIES) {
+    const oldest = detachedLibraries.keys().next().value;
+    if (oldest === undefined) break;
+    detachedLibraries.delete(oldest);
+  }
+};
+
+/** The project id to send with a library write, or `null` for "the backend's
+ * current project". The Literature page falls back to a placeholder id while
+ * the project registry is still loading, so only ids the registry actually
+ * lists are sent; binding to a placeholder could write into the wrong project. */
+export const boundProjectId = (projectId: string | null | undefined): string | null => {
+  if (!projectId) return null;
+  return useStore.getState().projects.some((project) => project.id === projectId) ? projectId : null;
+};
 
 const makeId = (prefix: string) =>
   `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -506,6 +536,13 @@ const rebasePersistedProjection = (
     )),
   };
 };
+
+/** Research stage once a paper's PDF is on disk. Having the file is progress
+ * for a paper nobody has decided on yet, but it is not a decision: a paper
+ * already on the shortlist, read, or excluded keeps that stage, so fetching
+ * PDFs never moves a paper out of the candidate view. */
+export const stageAfterFileArrives = (stage: PaperStage): PaperStage =>
+  stage === "inbox" || stage === "screened" ? "downloaded" : stage;
 
 const isEmptyDelta = (delta: ReturnType<typeof libraryDelta>) =>
   delta.upsertPapers.length === 0 &&
@@ -1612,6 +1649,10 @@ interface LiteratureState {
   setStage: (ids: string[], stage: PaperStage) => void;
   deletePapers: (ids: string[]) => void;
   restorePapers: (ids: string[]) => Promise<void>;
+  /** Import the personal Zotero library into the loaded project. Pending
+   * edits are saved first; the library reloads afterwards if the project is
+   * still on screen. */
+  importZotero: (requestId: string, options: ZoteroImportOptions) => Promise<ZoteroImportReport>;
   permanentlyDeletePapers: (ids: string[]) => Promise<void>;
   toggleStar: (id: string) => void;
   markRead: (id: string) => void;
@@ -1715,7 +1756,9 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       // named export, so the capability check must live inside the guard.
       if (!isTauri() || typeof literatureLibraryModel !== "function") return null;
       const model = normalizeLibraryModel(
-        await literatureLibraryModel<Partial<LiteratureLibraryModelSnapshot>>(),
+        await literatureLibraryModel<Partial<LiteratureLibraryModelSnapshot>>(
+          boundProjectId(expectedProjectId ?? get().loadedProjectId),
+        ),
       );
       if (model && (expectedProjectId === undefined || get().loadedProjectId === expectedProjectId)) {
         set({ libraryModel: model });
@@ -1738,7 +1781,10 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       : emptyLibrary();
     const delta = libraryDelta(baseline, target);
     if (isEmptyDelta(delta)) return;
-    const projection = await literatureApplyDelta<Partial<LiteratureLibrary>>(delta);
+    const projection = await literatureApplyDelta<Partial<LiteratureLibrary>>(
+      delta,
+      boundProjectId(projectId),
+    );
     if (
       projectId
       && (get().loadedProjectId !== projectId || persistedLibraryProjectId !== projectId)
@@ -1775,6 +1821,30 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
     }, PERSIST_DELAY_MS);
   };
 
+  /** Write the debounced edits of a project the user is leaving to that
+   * project. The library on screen still belongs to it at this point; the
+   * load that follows replaces it. Without a registered id there is no safe
+   * target, so the edits are reported as lost instead of written elsewhere. */
+  const flushToLeftProject = (projectId: string | null) => {
+    const binding = boundProjectId(projectId);
+    if (!projectId || persistedLibraryProjectId !== projectId) return;
+    const delta = libraryDelta(persistedLibrary ?? emptyLibrary(), get().library);
+    if (isEmptyDelta(delta)) return;
+    const copy = LITERATURE_COPY[useStore.getState().language].store;
+    if (!binding) {
+      log("warn", copy.unsavedChangesDiscardedOnSwitch, { open: true });
+      return;
+    }
+    persistQueue = persistQueue
+      .catch(() => undefined)
+      .then(async () => {
+        await literatureApplyDelta(delta, binding);
+      });
+    persistQueue.catch((error) => {
+      log("error", copy.previousProjectSaveFailed(String(error)), { open: true });
+    });
+  };
+
   const persistNow = async (label: string) => {
     if (!isTauri()) return;
     if (persistTimer) {
@@ -1807,13 +1877,14 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
   const renameAttachmentsIfPreferred = async (recordId: string) => {
     if (!isTauri()) return;
     const projectId = get().loadedProjectId;
+    const binding = boundProjectId(projectId);
     try {
-      const preferences = await literaturePreferences<{ renameAttachmentsOnImport?: boolean }>();
-      if (!preferences?.renameAttachmentsOnImport) return;
+      const preferences = await literaturePreferences<{ renameAttachmentsOnImport?: boolean }>(binding);
+      if (!preferences?.renameAttachmentsOnImport || get().loadedProjectId !== projectId) return;
       // The rename reads the attachment rows, so any pending projection write
       // has to land first.
       await persistNow("pending library changes");
-      const report = await literatureRenameAttachments<{ renamed: unknown[] }>([recordId], false);
+      const report = await literatureRenameAttachments<{ renamed: unknown[] }>([recordId], false, binding);
       if (!report?.renamed.length || get().loadedProjectId !== projectId || !projectId) return;
       await get().load(projectId, { quiet: true });
     } catch (error) {
@@ -1841,6 +1912,39 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
         )),
       },
     }));
+  };
+
+  /** Record the result of an action that started in `projectId` and has just
+   * finished. While that project is still on screen this is an ordinary local
+   * patch. After a switch the result goes back to the project it came from,
+   * through the library snapshot taken at the switch, and never into the
+   * library now on screen. Returns whether the result was recorded. */
+  const finishInProject = async (
+    projectId: string | null,
+    ids: string[],
+    patch: (paper: LiteraturePaper) => LiteraturePaper,
+  ): Promise<boolean> => {
+    if (get().loadedProjectId === projectId) {
+      patchPapers(ids, patch);
+      return true;
+    }
+    const detached = projectId ? detachedLibraries.get(projectId) : undefined;
+    const binding = boundProjectId(projectId);
+    const targets = new Set(ids);
+    const papers = detached?.papers.filter((paper) => targets.has(paper.id)).map(patch) ?? [];
+    if (!detached || !binding || papers.length === 0) return false;
+    const byId = new Map(papers.map((paper) => [paper.id, paper]));
+    rememberDetachedLibrary(binding, {
+      ...detached,
+      papers: detached.papers.map((paper) => byId.get(paper.id) ?? paper),
+    });
+    persistQueue = persistQueue
+      .catch(() => undefined)
+      .then(async () => {
+        await literatureApplyDelta({ upsertPapers: papers, hidePaperIds: [] }, binding);
+      });
+    await persistQueue;
+    return true;
   };
 
   const relationPayload = (paper: LiteraturePaper) => ({
@@ -1953,7 +2057,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       try {
         const response = await literatureUpdateCollections<{
           projection?: Partial<LiteratureLibrary>;
-        }>(collections);
+        }>(collections, boundProjectId(projectId));
         if (response?.projection && get().loadedProjectId === projectId) {
           persistedLibrary = rebasePersistedProjection(response.projection);
           persistedLibraryProjectId = projectId;
@@ -1987,7 +2091,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
         try {
           const response = await literatureUpdateRelations<{
             projection?: Partial<LiteratureLibrary>;
-          }>(id, relationPayload(paper));
+          }>(id, relationPayload(paper), boundProjectId(projectId));
           if (response?.projection && get().loadedProjectId === projectId) {
             persistedLibrary = rebasePersistedProjection(response.projection, [id]);
             persistedLibraryProjectId = projectId;
@@ -2054,9 +2158,10 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       const generation = ++loadGeneration;
       // A pending save belongs to the project it was made in.
       //
-      // Switching projects must drop it — the backend already points at the new
-      // project, so flushing would write the old library into it. But `load` is
-      // also the Literature UI's ordinary refresh, called after a dozen
+      // On a project switch it is written to that project by id: the backend
+      // already points at the new project, so a save resolved against "the
+      // current project" would write the old library into the new one. But
+      // `load` is also the Literature UI's ordinary refresh, called after a dozen
       // different actions, and dropping the write there rolled back whatever
       // was still inside the 600 ms debounce. Deleting a saved search was the
       // visible case: the row vanished, the tombstone never reached disk, and
@@ -2077,8 +2182,14 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
           clearTimeout(persistTimer);
           persistTimer = null;
           persistTimerProjectId = null;
+          flushToLeftProject(pendingProjectId);
         }
       }
+      const leftProjectId = get().loadedProjectId;
+      if (leftProjectId && leftProjectId !== projectId && boundProjectId(leftProjectId)) {
+        rememberDetachedLibrary(leftProjectId, get().library);
+      }
+      detachedLibraries.delete(projectId);
       if (!isTauri()) {
         const previewLibrary = previewLiteratureLibrary();
         set({
@@ -2461,6 +2572,24 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       log("warn", LITERATURE_COPY[useStore.getState().language].store.papersDeleted(targets.size));
     },
 
+    importZotero: async (requestId, options) => {
+      const projectId = get().loadedProjectId;
+      const binding = boundProjectId(projectId);
+      if (!projectId || !binding) {
+        throw new Error(LITERATURE_COPY[useStore.getState().language].zotero.noProject);
+      }
+      // The import rewrites the projection; edits still waiting for the
+      // debounce would otherwise be diffed against a library that changed
+      // underneath them.
+      await persistNow("pending library changes");
+      try {
+        return await literatureZoteroImport(binding, requestId, options);
+      } finally {
+        // Also after a failure or a stop: whatever was written is kept.
+        if (get().loadedProjectId === projectId) await get().load(projectId, { quiet: true });
+      }
+    },
+
     restorePapers: async (ids) => {
       const targets = new Set(ids.map((id) => id.trim()).filter(Boolean));
       if (targets.size === 0) return;
@@ -2485,7 +2614,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
         await persistNow("pending library changes");
         const response = await literatureRestoreItems<{
           projection?: Partial<LiteratureLibrary>;
-        }>(Array.from(targets));
+        }>(Array.from(targets), boundProjectId(projectId));
         if (get().loadedProjectId !== projectId) return;
         if (response?.projection) {
           const next = rebasePersistedProjection(response.projection, [...targets]);
@@ -2524,7 +2653,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
         const response = await literaturePermanentlyDeleteItems<{
           deletedIds?: string[];
           projection?: Partial<LiteratureLibrary>;
-        }>(Array.from(targets));
+        }>(Array.from(targets), boundProjectId(projectId));
         if (get().loadedProjectId !== projectId) return;
         if (response?.projection) {
           const next = rebasePersistedProjection(response.projection);
@@ -2610,7 +2739,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
                 ? { tag: entry, color: normalizedColor }
                 : entry
             )),
-          });
+          }, boundProjectId(projectId));
           if (response?.projection && get().loadedProjectId === projectId) {
             persistedLibrary = rebasePersistedProjection(response.projection);
             persistedLibraryProjectId = projectId;
@@ -2688,7 +2817,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
           title,
           creators: authors.map((name) => ({ name })),
           tags: [],
-        });
+        }, boundProjectId(projectId));
         if (response.projection && get().loadedProjectId === projectId) {
           const next = rebasePersistedProjection(response.projection, [response.recordId]);
           persistedLibrary = next;
@@ -2747,10 +2876,33 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       // old optimistic-concurrency token.
       const { fields: _fields, creators: _creatorInputs, ...visiblePatch } = patch;
       setPapersLocal([id], (entry) => ({ ...entry, ...visiblePatch }));
+      // The canonical API below is the only writer of this edit. Mark the
+      // visible fields as already persisted in the projection baseline, so the
+      // flush of other pending changes does not write them a second time
+      // through the projection. That second write also bumped the item
+      // version, and the canonical write then failed its own version check.
+      const editProjectId = get().loadedProjectId;
+      if (persistedLibrary && persistedLibraryProjectId === editProjectId) {
+        persistedLibrary = {
+          ...persistedLibrary,
+          papers: persistedLibrary.papers.map((entry) => (
+            entry.id === id ? { ...entry, ...visiblePatch } : entry
+          )),
+        };
+      }
       relationPersistQueue = relationPersistQueue.then(async () => {
         const projectId = get().loadedProjectId;
         try {
+          const baselinePaper = persistedLibrary?.papers.find((entry) => entry.id === id);
+          const localPaper = get().library.papers.find((entry) => entry.id === id);
+          const flushTouchesItem = persistedLibraryProjectId !== projectId
+            || !sameJson(baselinePaper, localPaper);
           await persistNow("pending library changes");
+          // Other unsaved edits to the same record were just written through
+          // the projection, which advances its version; read the new one.
+          if (flushTouchesItem && projectId && get().loadedProjectId === projectId) {
+            await refreshLibraryModel(projectId);
+          }
           const currentPaper = get().library.papers.find((entry) => entry.id === id);
           const currentItem = get().libraryModel?.items.find((entry) => entry.item.id === id);
           if (!currentPaper || !currentItem) {
@@ -2770,7 +2922,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
             itemType: currentPaper.itemType ?? currentItem.item.itemType,
             fields: canonicalFieldsForPatch(currentItem.fields, patch),
             creators,
-          });
+          }, boundProjectId(projectId));
           if (response?.projection && get().loadedProjectId === projectId) {
             const next = rebasePersistedProjection(response.projection, [id]);
             persistedLibrary = next;
@@ -3275,13 +3427,18 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
         set({ error: copy.importAttachmentNeedsDesktop });
         return;
       }
+      const projectId = get().loadedProjectId;
       try {
         const saved = await literatureImportAttachment<{
           relativePath: string;
           bytes: number;
           fileName: string;
           mimeType?: string;
-        }>(sourcePath);
+        }>(sourcePath, boundProjectId(projectId));
+        if (get().loadedProjectId !== projectId) {
+          log("warn", copy.attachmentImportedAfterProjectSwitch(saved.relativePath), { open: true });
+          return;
+        }
         const attachment: LiteratureAttachment = {
           id: makeId("attachment"),
           label: saved.fileName || sourcePath.split(/[\\/]/).pop() || "Attachment",
@@ -3311,13 +3468,18 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       const paper = get().library.papers.find((entry) => entry.id === paperId);
       const current = paper?.attachments?.find((attachment) => attachment.id === attachmentId);
       if (!paper || !current || !sourcePath.trim() || !isTauri()) return;
+      const projectId = get().loadedProjectId;
       try {
         const saved = await literatureImportAttachment<{
           relativePath: string;
           bytes: number;
           fileName: string;
           mimeType?: string;
-        }>(sourcePath);
+        }>(sourcePath, boundProjectId(projectId));
+        if (get().loadedProjectId !== projectId) {
+          log("warn", copy.attachmentImportedAfterProjectSwitch(saved.relativePath), { open: true });
+          return;
+        }
         setPapersLocal([paperId], (entry) => ({
           ...entry,
           pdf: current.kind === "pdf" && current.path && entry.pdf.path === current.path
@@ -3599,28 +3761,37 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
         pdf: { ...entry.pdf, status: "downloading", error: undefined },
       }));
       log("info", copy.downloadingPdf(pdfFileName(paper)), { open: true });
+      // A download can take minutes; the project it was started in owns both
+      // the file and the record update, whatever is on screen when it ends.
+      const projectId = get().loadedProjectId;
       try {
-        const saved = await literatureDownloadPdf<PdfDownloadResult>(url, pdfFileName(paper));
-        patchPapers([id], (entry) => ({
+        const saved = await literatureDownloadPdf<PdfDownloadResult>(
+          url,
+          pdfFileName(paper),
+          boundProjectId(projectId),
+        );
+        const recorded = await finishInProject(projectId, [id], (entry) => ({
           ...entry,
-          stage:
-            entry.stage === "inbox" || entry.stage === "screened" || entry.stage === "shortlist"
-              ? "downloaded"
-              : entry.stage,
+          stage: stageAfterFileArrives(entry.stage),
           pdf: {
             ...entry.pdf,
             status: "downloaded",
             path: saved.relativePath,
             bytes: saved.bytes,
+            error: undefined,
           },
         }));
         log("ok", copy.pdfSaved(saved.relativePath, Math.max(1, Math.round(saved.bytes / 1024))));
-        await renameAttachmentsIfPreferred(id);
+        if (!recorded) {
+          log("warn", copy.pdfSavedRecordNotUpdated(saved.relativePath), { open: true });
+          return;
+        }
+        if (get().loadedProjectId === projectId) await renameAttachmentsIfPreferred(id);
       } catch (error) {
-        patchPapers([id], (entry) => ({
+        await finishInProject(projectId, [id], (entry) => ({
           ...entry,
           pdf: { ...entry.pdf, status: "failed", error: String(error) },
-        }));
+        })).catch(() => false);
         const message = copy.pdfDownloadFailed(String(error));
         set({ error: message });
         log("error", message, { open: true });
@@ -3635,14 +3806,16 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
         set({ error: copy.uploadNeedsDesktop });
         return;
       }
+      const projectId = get().loadedProjectId;
       try {
-        const saved = await literatureImportPdf<PdfDownloadResult>(sourcePath, pdfFileName(paper));
-        patchPapers([id], (entry) => ({
+        const saved = await literatureImportPdf<PdfDownloadResult>(
+          sourcePath,
+          pdfFileName(paper),
+          boundProjectId(projectId),
+        );
+        await finishInProject(projectId, [id], (entry) => ({
           ...entry,
-          stage:
-            entry.stage === "inbox" || entry.stage === "screened" || entry.stage === "shortlist"
-              ? "downloaded"
-              : entry.stage,
+          stage: stageAfterFileArrives(entry.stage),
           pdf: {
             ...entry.pdf,
             status: "downloaded",
@@ -3709,6 +3882,7 @@ export const resetLiteratureStore = () => {
   persistQueue = Promise.resolve();
   loadGeneration += 1;
   relationPersistQueue = Promise.resolve();
+  detachedLibraries.clear();
   useLiteratureStore.setState({
     library: emptyLibrary(),
     libraryModel: null,

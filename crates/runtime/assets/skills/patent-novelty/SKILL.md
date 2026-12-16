@@ -1,290 +1,118 @@
 ---
 name: patent-novelty
-description: "Search patent databases and literature for prior art, then assess novelty and non-obviousness against it. Use when user says \"现有技术检索\", \"prior art search\", \"专利检索\", \"专利查新\", \"patent novelty\", \"可专利性评估\", \"patentability check\", or wants to know whether an invention is patentable."
+description: "Prior-art search across patents and literature, then a legal novelty / inventive-step assessment. Use for \"现有技术检索\", \"专利检索\", \"专利查新\", \"可专利性评估\", \"prior art search\", \"patentability check\"."
 argument-hint: "[invention-description-or-brief-path] [— stage: search|assess|all]"
 allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, WebSearch, WebFetch, LlmReview, Agent
 ---
 
-# Patent Novelty: Prior Art Search + Patentability Assessment
+# Patent Novelty: Prior-Art Search + Patentability Assessment
 
 Assess whether an invention is patentable: **$ARGUMENTS**
 
-Two stages, run in order. Stage 2 consumes stage 1's output, so a standalone
-`assess` run requires `patent/PRIOR_ART_REPORT.md` to already exist.
-
 | Stage | Does | Writes |
-|-------|------|--------|
-| `search` | Searches patent databases + academic literature for prior art | `patent/PRIOR_ART_REPORT.md` |
+|---|---|---|
+| `search` | Patent databases + academic literature | `patent/PRIOR_ART_REPORT.md` |
 | `assess` | Tests the invention against that prior art under patent law | `patent/NOVELTY_ASSESSMENT.md` |
 
-**Default (`— stage: all`)**: run `search`, then `assess`.
-Pass `— stage: search` or `— stage: assess` to run one only.
+Default `— stage: all` runs both; `assess` alone needs an existing
+`PRIOR_ART_REPORT.md`. `/patent-pipeline` runs this as its Phase 1.
 
 ## Constants
 
-- `MAX_PATENT_RESULTS = 20` — Maximum patent documents to analyze in detail
-- `MAX_PAPER_RESULTS = 15` — Maximum academic papers to analyze in detail
-- `SEARCH_YEARS = 10` — How many years back to search
-- `PATENT_DATABASES = "google-patents, espacenet"` — Patent databases to search
-- `REVIEWER_MODEL = configured reviewer` — Used via `LlmReview` for cross-model examiner verification
-- `NOVELTY_STANDARD = patent` — Always the legal patentability standard, never the research-contribution standard
-
-## Inputs
-
-1. Invention description from `$ARGUMENTS`
-2. `patent/INVENTION_BRIEF.md` if it exists (or `INVENTION_BRIEF.md` at project root)
-3. `patent/PRIOR_ART_REPORT.md` — required input for `assess`, produced by `search`
-
-## Shared References
-
-Load `../shared-references/prior-art-databases.md` for search strategy templates and IPC/CPC classification guidance.
-Load `../shared-references/patent-writing-principles.md` for novelty / non-obviousness standards.
-Load `../shared-references/patent-format-us.md` for the 102/103 analysis framework.
-
----
-
-## Stage 1 — `search`: Prior Art Search
-
-Adapted from `/research-lit` for patent-specific searching.
-
-### Step 1.1: Extract Search Concepts
-
-From the invention description, identify:
-1. **Core inventive concept**: The primary technical contribution (1-2 sentences)
-2. **Technical problem**: What problem it solves
-3. **Key technical features**: 4-6 specific technical elements that define the invention
-4. **IPC/CPC classes**: Predict relevant classification codes (e.g., G06N, G06F)
-
-### Step 1.2: Patent Search
-
-For EACH search concept, search via:
-
-**Google Patents** (via WebSearch):
-```
-WebSearch: "site:patents.google.com [keywords]"
-WebSearch: "[keywords] patent"
-```
-- Try primary keywords + technical problem keywords
-- Search in English regardless of target jurisdiction
-- For CN inventions, also search Chinese keywords via WebSearch
-
-**Espacenet** (via WebFetch):
-- WebFetch worldwide.espacenet.com/search results for key queries
-- Search by predicted IPC/CPC classes
-
-**Assignee/Inventor Search**:
-- If known companies/universities work in this area, search their patent portfolios
-- WebSearch: "[assignee name] patent [technical area]"
-
-For each potentially relevant patent found:
-- WebFetch the patent page to extract: title, abstract, representative claims, filing date, assignee, current status
-- Record IPC/CPC classification codes
-
-### Step 1.3: Academic Literature Search
-
-Search the same concepts in academic databases:
-
-1. **Google Scholar** (via WebSearch): `WebSearch "[keywords] site:scholar.google.com"`
-2. **arXiv / published venues** (via `/literature-search`, or WebSearch as fallback)
-
-For each relevant paper found:
-- Extract title, authors, venue, year, key contribution
-
-### Step 1.4: Classification and Analysis
-
-For each reference found, assess:
-
-1. **Relevance**: How closely does it relate to the invention?
-2. **Overlap Risk**: Does it disclose the same or similar technical solution?
-   - HIGH: Anticipates one or more claim elements
-   - MEDIUM: Discloses a related but different approach
-   - LOW: Same general field, different approach
-3. **Relationship**: Is it anticipating, relevant, or merely background?
-
-Organize results by IPC/CPC classification to see the technical landscape.
-
-### Step 1.5: Freedom-to-Operate Assessment (Preliminary)
-
-Based on the search results:
-- Identify patents with claims that potentially cover the invention
-- Note any expired patents (public domain)
-- Flag areas where claim scope overlap is significant
-
-**Disclaimer**: This is a preliminary assessment only. A professional freedom-to-operate analysis by a patent attorney is recommended before filing.
-
-### Step 1.6: Output
-
-Write `patent/PRIOR_ART_REPORT.md` with:
-
-```markdown
-## Prior Art Search Report
-
-### Invention Summary
-[1-2 sentence description of the searched invention]
-
-### Search Strategy
-- Keywords used: [...]
-- IPC/CPC classes searched: [...]
-- Databases searched: Google Patents, Espacenet, Google Scholar, arXiv
-- Date range: [year] to present
-
-### Patent References Found
-
-| # | Patent No. | Title | Date | Assignee | IPC/CPC | Key Teaching | Overlap Risk |
-|---|-----------|-------|------|----------|---------|-------------|-------------|
-| 1 | CN... / US... | [title] | [date] | [assignee] | [codes] | [2-3 sentences] | HIGH/MEDIUM/LOW |
-
-### Non-Patent Literature Found
-
-| # | Reference | Title | Authors/Venue | Year | Key Contribution | Relevance |
-|---|-----------|-------|--------------|------|-----------------|-----------|
-| 1 | [DOI/link] | [title] | [authors] | [year] | [1-2 sentences] | HIGH/MEDIUM/LOW |
-
-### Prior Art Landscape
-[Organized by technical approach or IPC class, not just chronological]
-
-### Freedom-to-Operate Preliminary Assessment
-[Which existing patents might block the invention? What is the risk level?]
-
-### Recommendations
-- Suggested claim scope adjustments based on prior art
-- Areas where novelty appears strongest
-- References to watch during prosecution
-```
-
----
-
-## Stage 2 — `assess`: Novelty and Non-Obviousness
-
-Adapted from `/novelty-check` for patent legal standards. **Research novelty is NOT the same as patent novelty.**
-
-### Step 2.1: Define Claim Elements
-
-From the invention description, extract the key claim elements that would define the invention's scope:
-1. List the technical features that make the invention novel
-2. Identify which features are known from prior art vs. inventive
-3. Draft preliminary claim language for 2-3 independent claims (method + system)
-
-### Step 2.2: Anticipation Analysis (Novelty)
-
-For each preliminary claim, test against EACH prior art reference in `PRIOR_ART_REPORT.md`:
-
-**Single-reference test**: Does any single reference disclose ALL claim elements?
-
-| Claim Element | Ref 1 | Ref 2 | Ref 3 | ... |
-|--------------|-------|-------|-------|-----|
-| Feature A | Yes/No + evidence | | | |
-| Feature B | Yes/No + evidence | | | |
-| Feature C | Yes/No + evidence | | | |
-| Feature D | Yes/No + evidence | | | |
-
-**Verdict per reference**:
-- ANTICIPATED: One reference discloses every element → claim is not novel
-- NOT ANTICIPATED: At least one element missing from every single reference → claim is novel
-
-### Step 2.3: Obviousness Analysis (Inventive Step)
-
-If the invention is novel (passes Step 2.2), test for obviousness:
-
-**Two/three-reference combination test**: Can 2-3 references be combined to render the claim obvious?
-
-For each combination of the top references:
-1. **Primary reference**: Which reference is closest to the claimed invention?
-2. **Secondary reference(s)**: Which reference(s) teach the missing element(s)?
-3. **Motivation to combine**: Would a POSITA have reason to combine these references?
-   - Explicit suggestion in the references themselves?
-   - Same field, same problem?
-   - Common design incentive?
-   - Known technique for improving similar devices?
-
-Format as a matrix:
-
-| Combination | Primary | Secondary | Missing Elements | Motivation to Combine | Obvious? |
-|-------------|---------|-----------|-----------------|----------------------|----------|
-| Ref1 + Ref2 | Ref1 | Ref2 | Feature D | Same field, similar problem | Yes/No |
-
-### Step 2.4: Cross-Model Examiner Verification
-
-Call `REVIEWER_MODEL` via `LlmReview`:
-
-```
-LlmReview:
-  prompt: |
-    You are a senior patent examiner at the [USPTO/CNIPA/EPO].
-    Examine the following invention for patentability.
-
-    INVENTION: [invention description + preliminary claims]
-
-    PRIOR ART: [prior art references with key teachings]
-
-    Please analyze:
-    1. Anticipation (novelty): Does any single reference anticipate any claim?
-    2. Obviousness: Can any combination of references render claims obvious?
-    3. Claim scope: Are the claims broad enough to be valuable?
-    4. Recommended amendments if any claim is rejected.
-    Be rigorous and cite specific references.
-```
-
-### Step 2.5: Jurisdiction-Specific Assessment
-
-For each target jurisdiction, provide a patentability assessment:
-
-**Under 35 USC 102/103 (US)**:
-- Novelty: PASS / FAIL (cite specific reference if fail)
-- Non-obviousness: PASS / FAIL (cite combination if fail)
-
-**Under Article 22 CN Patent Law (CN)**:
-- 新颖性 (Novelty): 通过 / 未通过
-- 创造性 (Inventive Step): 通过 / 未通过
-
-**Under Article 54/56 EPC (EP)**:
-- Novelty: PASS / FAIL
-- Inventive step: PASS / FAIL (problem-solution approach)
-
-### Step 2.6: Output
-
-Write `patent/NOVELTY_ASSESSMENT.md`:
-
-```markdown
-## Patentability Assessment
-
-### Invention Summary
-[description]
-
-### Overall Assessment
-[PATENTABLE / PATENTABLE WITH AMENDMENTS / NOT PATENTABLE]
-
-### Anticipation Analysis
-[claim-by-claim matrix against each reference]
-
-### Obviousness Analysis
-[combination analysis with motivation to combine]
-
-### Cross-Model Examiner Review
-[summary of the reviewer examiner feedback]
-
-### Recommended Claim Amendments
-[If claims need modification to overcome prior art, suggest specific amendments]
-
-### Risk Factors
-[What could cause rejection during actual prosecution?]
-```
-
----
-
-## Key Rules
-
-**Search stage:**
-- Never fabricate patent numbers or citations. Mark uncertain references with `[VERIFY]`.
-- Search in English AND the target jurisdiction language (Chinese for CN).
-- Patent prior art includes everything published before the priority date, not just patents.
-- Academic papers are valid prior art for both novelty and inventive step.
-- Include expired patents — they are public domain but still relevant for novelty.
-
-**Assess stage:**
-- Patent novelty is absolute: any public disclosure before the priority date counts as prior art, worldwide.
-- Research novelty ("has anyone published this?") is NOT the same as patent novelty ("does any single reference teach every claim element?").
-- Obviousness requires BOTH: (1) a combination of references AND (2) a motivation to combine them.
-- Never assume the invention is patentable just because no identical patent exists.
-- The assessment is advisory only — actual prosecution may reveal different prior art.
-- If `LlmReview` is not available, skip the cross-model examiner review and note it in the output.
+- `MAX_PATENT_RESULTS = 20`, `MAX_PAPER_RESULTS = 15` analysed in detail.
+- `SEARCH_YEARS = 10`.
+- `PATENT_DATABASES = google-patents, espacenet`.
+- Reviewer: the one configured in SomniQ Settings, via `LlmReview` (omit `model`).
+- The standard is always **legal** patentability, never research novelty.
+
+## Inputs and references
+
+`$ARGUMENTS`; `patent/INVENTION_BRIEF.md` (or `./INVENTION_BRIEF.md`);
+`patent/PRIOR_ART_REPORT.md` for `assess`. Load
+`../shared-references/prior-art-databases.md` (search templates, IPC/CPC),
+`../shared-references/patent-writing-principles.md` (novelty and
+non-obviousness) and `../shared-references/patent-format-us.md` (102/103 framework).
+
+Public searches use generic technical terms, not unpublished draft text.
+
+## Stage 1 — `search`
+
+1. **Concepts**: core inventive concept (1–2 sentences), technical problem, 4–6
+   key technical features, predicted IPC/CPC classes (e.g. G06N, G06F).
+2. **Patents**:
+   - Google Patents via `WebSearch` (`site:patents.google.com [keywords]`,
+     `[keywords] patent`) with primary and problem keywords, in English always and
+     also in Chinese for CN inventions.
+   - Espacenet via `WebFetch` of worldwide.espacenet.com results, including by
+     predicted class.
+   - Known assignees/inventors in the area.
+   - For each relevant hit, fetch the page for title, abstract, representative
+     claims, filing date, assignee, status and classes.
+   - For CNIPA bibliographic search, `/patent-disclosure-skill` (检索 package) can
+     query 公布公告 when the user asks for it.
+3. **Literature**: Google Scholar via `WebSearch`; arXiv and venues via
+   `/literature-search`. Record title, authors, venue, year, key contribution.
+   Papers are valid prior art for novelty and inventive step.
+4. **Classify** each reference: relevance; overlap risk HIGH (anticipates one or
+   more claim elements) / MEDIUM (related but different) / LOW (same field);
+   anticipating, relevant or background. Group by approach or class. Keep expired
+   patents — still prior art.
+5. **Freedom to operate (preliminary)**: patents whose claims may cover the
+   invention, expired patents, areas of significant overlap. Say that a
+   professional FTO analysis is needed before filing.
+
+**`patent/PRIOR_ART_REPORT.md`**: invention summary; search strategy (keywords,
+classes, databases, date range); patent table
+`| # | Patent No. | Title | Date | Assignee | IPC/CPC | Key teaching | Overlap risk |`;
+non-patent table `| # | DOI/link | Title | Authors/Venue | Year | Key contribution | Relevance |`;
+landscape by approach or class; FTO assessment; recommendations (scope
+adjustments, strongest novelty areas, references to watch). Never invent patent
+numbers; mark uncertain ones `[VERIFY]`.
+
+## Stage 2 — `assess`
+
+Patent novelty is absolute — any public disclosure before the priority date,
+worldwide — and asks whether **one** reference teaches **every** claim element.
+"Nobody has published this exact thing" is not the test.
+
+1. **Claim elements**: the features that make the invention novel, which are
+   known and which inventive, and preliminary language for 2–3 independent claims
+   (method + system).
+2. **Anticipation**: a matrix of claim elements × references
+   (`Yes/No + evidence`). ANTICIPATED if one reference discloses all elements;
+   otherwise NOT ANTICIPATED.
+3. **Obviousness** (if novel): combinations of 2–3 references — primary (closest),
+   secondary (teaching the missing elements) and a motivation to combine (explicit
+   suggestion, same field/problem, design incentive, known improvement technique).
+   Obviousness needs both the combination and the motivation.
+
+   | Combination | Primary | Secondary | Missing elements | Motivation | Obvious? |
+   |---|---|---|---|---|---|
+
+4. **Examiner review**:
+
+   ```
+   LlmReview:
+     prompt: |
+       You are a senior patent examiner at the [USPTO/CNIPA/EPO]. Examine this
+       invention for patentability.
+       Files: patent/INVENTION_BRIEF.md (invention + preliminary claims below),
+       patent/PRIOR_ART_REPORT.md.
+       Preliminary claims: [claims]
+       Analyse: 1) anticipation by any single reference; 2) obviousness of any
+       combination; 3) whether the claims are broad enough to be valuable;
+       4) amendments for any rejected claim. Cite specific references.
+   ```
+
+   If `LlmReview` is unavailable, record `REVIEW_UNAVAILABLE` and mark the
+   assessment unreviewed.
+5. **Per jurisdiction**: US 35 USC 102/103 — novelty / non-obviousness PASS/FAIL
+   with the citing reference or combination; CN 专利法第22条 — 新颖性 / 创造性
+   通过/未通过; EP Art. 54/56 EPC — novelty / inventive step (problem-solution)
+   PASS/FAIL.
+
+**`patent/NOVELTY_ASSESSMENT.md`**: invention summary; overall PATENTABLE /
+PATENTABLE WITH AMENDMENTS / NOT PATENTABLE; anticipation matrix; obviousness
+analysis; examiner review summary; recommended claim amendments; risk factors for
+prosecution. The assessment is advisory — never conclude patentability merely
+because no identical patent turned up.

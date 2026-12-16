@@ -39,7 +39,7 @@ const page = (def: Omit<OfficialPluginPage, "Component">): OfficialPluginPage =>
 // bar's toolbar slot, so App.tsx still mounts it directly.
 export const OFFICIAL_PLUGIN_PAGES: readonly OfficialPluginPage[] = [
   page({
-    plugin: "latex", tab: "typeset", mount: "keep", paneClassName: "app-typeset-pane",
+    plugin: "latex", tab: "typeset", mount: "keep", paneClassName: "app-typeset-pane", navigationShell: true,
     load: () => import("../typeset/Typeset"),
   }),
   page({
@@ -47,7 +47,7 @@ export const OFFICIAL_PLUGIN_PAGES: readonly OfficialPluginPage[] = [
     load: () => import("../figures/FigureStudio"),
   }),
   page({
-    plugin: "mail", tab: "mail", mount: "visible",
+    plugin: "mail", tab: "mail", mount: "visible", navigationShell: true,
     load: () => import("../mail/Mail"),
   }),
 ];

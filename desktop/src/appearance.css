@@ -29,7 +29,7 @@
 :root[data-surface] .chat-turn { width: min(var(--reading-width, 820px), 100%); max-width: none; }
 /* Keep the floating wrapper across the pane; centre its card on the transcript. */
 :root[data-surface] :is(.chat, .side-task-chat) .chat-input-wrap { max-width: none; }
-:root[data-surface] :is(.chat, .side-task-chat) :is(.chat-input, .chat-context-status, .work-task-chat-notice) { width: min(var(--reading-width, 820px), 100%); }
+:root[data-surface] :is(.chat, .side-task-chat) :is(.chat-input, .chat-context-status, .work-task-chat-notice, .chat-computer-use-banner, .chat-computer-access-card) { width: min(var(--reading-width, 820px), 100%); }
 /* Reserve the same reading gutter for messages and the floating editor, including
    both scrollbar edges. Compact and embedded windows use their smaller gutter. */
 .chat, .side-task-chat { --chat-content-padding: clamp(24px, calc(992px - 100%), 48px); }

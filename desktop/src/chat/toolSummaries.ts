@@ -361,10 +361,21 @@ export function somniImageSummaryFromTool(block: ChatToolBlock) {
   if (block.name !== "SomniImage") return null;
   const input = parseToolBlockObject(block, "input");
   const output = parseToolBlockObject(block, "output");
+  const images = Array.isArray(output?.images) ? output.images : [];
+  const first = objectValue(images[0]);
+  const width = typeof first?.width === "number" ? first.width : null;
+  const height = typeof first?.height === "number" ? first.height : null;
   return {
     prompt: nonEmptyString(input?.prompt) ?? nonEmptyString(output?.prompt),
     model: nonEmptyString(output?.model) ?? nonEmptyString(input?.model),
-    imageCount: Array.isArray(output?.images) ? output.images.length : 0,
+    imageCount: images.length,
+    /** What was asked for (the Settings default when the model named none). */
+    size: nonEmptyString(output?.size) ?? nonEmptyString(input?.size),
+    /** Absent when nothing was sent, i.e. the service chose (auto). */
+    quality: nonEmptyString(output?.quality) ?? nonEmptyString(input?.quality),
+    actual: width && height ? { width, height } : null,
+    /** Set by the native tool when the service returned materially less. */
+    sizeNote: nonEmptyString(output?.sizeNote),
   };
 }
 

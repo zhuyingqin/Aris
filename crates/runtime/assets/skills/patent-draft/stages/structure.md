@@ -1,165 +1,69 @@
 # Stage: `structure` — Invention Disclosure
 
-Decompose a raw invention into a formal disclosure. Adapted from the refinement
-pattern in `/research-refine` for patent invention decomposition.
+Decompose a raw invention into a formal disclosure.
 
 ## Inputs
 
-1. Invention description from `$ARGUMENTS`
-2. `patent/INVENTION_BRIEF.md` if it exists
-3. `patent/PRIOR_ART_REPORT.md` — prior art landscape
-4. `patent/NOVELTY_ASSESSMENT.md` — novelty analysis
+`$ARGUMENTS`, `patent/INVENTION_BRIEF.md`, `patent/PRIOR_ART_REPORT.md`,
+`patent/NOVELTY_ASSESSMENT.md` (whichever exist).
 
-## Step 1: Problem-Solution-Advantage Framework
+## Step 1: Problem-Solution-Advantage
 
-Structure the invention using the universal patent framework:
+- **Technical problem (要解决的技术问题)** — derived from the prior-art
+  deficiencies in `NOVELTY_ASSESSMENT.md`; technical, not commercial or social:
+  "how to [technical objective] given [technical constraint]".
+- **Technical solution (技术方案)** — the mechanism, not the result, at the level
+  of the intended claim scope; mark which features are known and which inventive.
+- **Advantages (有益效果)** — effects that follow from the inventive features,
+  argued structurally ("由于采用了…结构，因此…").
 
-**Technical Problem (要解决的技术问题)**:
-- Derived from prior art deficiencies identified in NOVELTY_ASSESSMENT.md
-- Must be a specific, technical problem (not a commercial or social problem)
-- Statement format: "The technical problem to be solved is how to [specific technical objective] given [specific technical constraint]."
+## Step 2: Decomposition
 
-**Technical Solution (技术方案)**:
-- The invention's specific technical contribution
-- Focus on the mechanism, not the result
-- Must be described at a level that matches the intended claim scope
-- Identify which features are known vs. inventive
+| Layer | Definition | Becomes |
+|---|---|---|
+| Core inventive concept (核心发明构思) | Minimal feature set that makes it patentable — remove one and it is no longer novel | Independent claims |
+| Supporting features (支撑性特征) | Make it work well in practice; each independently valuable | Dependent claims |
+| Optional features (可选特征) | Parameters, alternatives, implementation details | Embodiments |
 
-**Advantages (有益效果)**:
-- Measurable or quantifiable improvements over prior art
-- Must result from the inventive features, not just good engineering
-- Include specific technical effects if known (e.g., "reduces processing time by 40%")
+## Step 3: Claim categories
 
-## Step 2: Invention Decomposition
+Method/process (steps), system/apparatus (components), product (physical
+structure), computer-readable medium (software, US), product-by-process (structure
+hard to define). Utility models: apparatus only.
 
-Break the invention into three layers:
+## Step 4: Drawing plan
 
-**Core Inventive Concept (核心发明构思)**:
-- The minimal set of features that make the invention patentable
-- This maps to the independent claim scope
-- Test: if you remove this feature, the invention is no longer novel
-
-**Supporting Features (支撑性特征)**:
-- Features that make the invention work well in practice
-- These become dependent claim material
-- They narrow the scope but add practical value
-
-**Optional Features (可选特征)**:
-- Implementation details, preferred parameters, alternatives
-- These become embodiment material
-- They support broader claim interpretation
-
-## Step 3: Claimable Subject Matter Identification
-
-For the core inventive concept, determine what categories of claims to draft:
-
-| Category | Applicability | Content |
-|----------|-------------|---------|
-| Method/process | If invention involves steps | Process flow, algorithm, workflow |
-| System/apparatus | If invention involves components | Hardware structure, modules, connections |
-| Product | If invention is a physical device | Shape, structure, composition |
-| Computer-readable medium | If software invention (US) | Stored instructions, non-transitory medium |
-| Product-by-process | If structure is hard to define | Product defined by how it is made |
-
-## Step 4: Drawing Plan
-
-Plan what figures are needed to support the claims and specification:
-
-| Figure | Type | Shows | Supports Claim Elements |
-|--------|------|-------|------------------------|
+| Figure | Type | Shows | Supports claim elements |
+|---|---|---|---|
 | FIG. 1 | Block diagram | System architecture | System claim components |
 | FIG. 2 | Flowchart | Method steps | Method claim steps |
-| FIG. 3 | Sequence diagram | Interaction between components | Specific implementation details |
 
-If the user has provided figures, reference them here. If figures are missing, note what is needed.
+Reference user figures if provided; otherwise list what is needed.
 
-## Step 5: Dependency Mapping
-
-Map feature dependencies to plan the claim hierarchy:
+## Step 5: Dependency map
 
 ```
-Independent Claim 1 (method, broadest scope)
-├── Core inventive feature A
-├── Core inventive feature B
-└── Known feature C (for context)
-
-Dependent Claim 2 → narrows feature A with specific implementation
-Dependent Claim 3 → narrows feature B with specific parameters
-Dependent Claim 4 → depends on 2, adds optional feature D
-Dependent Claim 5 → alternative implementation of feature A
+Independent claim 1 (method, broadest): core feature A, core feature B, known feature C (context)
+  Claim 2 → narrows A;  Claim 3 → narrows B;  Claim 4 → on 2, adds optional D;  Claim 5 → alternative A
 ```
 
-## Step 6: Cross-Model Validation
-
-Call `REVIEWER_MODEL` via `LlmReview`:
+## Step 6: Review
 
 ```
 LlmReview:
   prompt: |
     You are a patent attorney reviewing an invention disclosure.
-    Evaluate the structuring choices:
-
-    INVENTION: [Problem-Solution-Advantage summary]
-    DECOMPOSITION: [Core/Supporting/Optional features]
-    CLAIM PLAN: [intended claim categories and hierarchy]
-
-    Please assess:
-    1. Is the Problem-Solution-Advantage framework correctly applied?
-    2. Is the core inventive concept correctly identified? Are there features that should be core but are listed as supporting (or vice versa)?
-    3. Are the planned claim categories sufficient to protect the invention?
-    4. Is the drawing plan adequate for enablement?
-    5. Are there any claimable aspects being missed?
+    INVENTION: [Problem-Solution-Advantage]
+    DECOMPOSITION: [core / supporting / optional features]
+    CLAIM PLAN: [categories and hierarchy]
+    Assess: 1) is the framework applied correctly; 2) is the core concept right —
+    anything misplaced between core and supporting; 3) are the claim categories
+    sufficient; 4) is the drawing plan adequate for enablement; 5) any claimable
+    aspect missed?
 ```
 
-## Step 7: Output
+## Step 7: Output — `patent/INVENTION_DISCLOSURE.md`
 
-Write `patent/INVENTION_DISCLOSURE.md`:
-
-```markdown
-## Invention Disclosure
-
-### Title
-[invention title]
-
-### Technical Problem
-[formal problem statement]
-
-### Technical Solution
-[formal solution description]
-
-### Advantages
-[measurable advantages]
-
-### Feature Decomposition
-
-#### Core Inventive Concept
-[features that define independent claim scope]
-
-#### Supporting Features
-[features for dependent claims]
-
-#### Optional Features
-[features for embodiments]
-
-### Claimable Subject Matter
-[method, system, product, medium claims planned]
-
-### Drawing Plan
-[figures needed, what each shows]
-
-### Dependency Map
-[claim hierarchy plan]
-
-### Inventor Information
-[names, contributions]
-
-### Target Jurisdiction
-[CN/US/EP/ALL]
-```
-
-## Stage Rules
-
-- The Problem must come from prior art deficiencies, not from commercial needs.
-- The Solution must describe the technical mechanism, not just the result.
-- The core inventive concept must be the minimum set of features for patentability.
-- Supporting features should be independently valuable — each should provide a meaningful technical benefit even if other supporting features are removed.
+Sections: Title · Technical Problem · Technical Solution · Advantages · Feature
+Decomposition (core / supporting / optional) · Claimable Subject Matter · Drawing
+Plan · Dependency Map · Inventor Information · Target Jurisdiction · Review summary.

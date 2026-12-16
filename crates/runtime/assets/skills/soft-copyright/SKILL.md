@@ -1,6 +1,6 @@
 ---
 name: soft-copyright
-description: "Generate a complete Chinese software copyright registration (计算机软件著作权登记) package for a codebase: the application-form field content ready to paste into 中国版权保护中心's system, the 60-page source-code listing PDF, and the 60-page user manual PDF. Use when user says \"写软著\", \"软件著作权\", \"软著登记\", \"申请软著\", \"software copyright registration\", \"软著材料\", or needs to register copyright for software they wrote."
+description: "Build a Chinese software copyright (软著) package for a codebase: application-form fields, 60-page source listing PDF, user manual PDF. Use for \"写软著\", \"软著登记\", \"软件著作权\", \"software copyright registration\"."
 argument-hint: "[软件中文全称 — 著作权人（可留空，会逐项询问）]"
 allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, AskUserQuestion
 ---

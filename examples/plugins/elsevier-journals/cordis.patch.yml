@@ -1,0 +1,20 @@
+# The journal database as MCP tools the agent calls, and the skill that tells
+# it to ask them before recommending an Elsevier journal. The server reaches
+# only Elsevier's journal list and OpenAlex, when a catalog sync is asked for;
+# it reads no project files, and everything lives in its own data directory.
+- insert:
+    - id: mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        transport: stdio
+        serverName: elsevier
+        command: python
+        args:
+          - ./server.py
+        toolCallTimeoutMs: 180000
+    - id: skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        includeDefaultRoots: false
+        customSkillDirs:
+          - ./skills

@@ -1,7 +1,7 @@
 //! Read/write `~/.config/SomniQ/config.json` for the Settings page.
 //!
 //! Operates on the raw JSON object (snake_case keys) so unmodelled fields
-//! (e.g. `meta_logging`) survive a round trip,
+//! survive a round trip,
 //! and so the schema can't drift. Account keys live in the OS credential store;
 //! Desktop does not accept third-party API keys.
 
@@ -837,7 +837,8 @@ fn config_update_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub(crate) fn set_somni_image_preferences(enabled: bool, model: Option<String>) -> Result<(), String> {
+/// `size`/`quality: None` keep the saved defaults; callers validate them.
+pub(crate) fn set_somni_image_preferences(enabled: bool, model: Option<String>, size: Option<String>, quality: Option<String>) -> Result<(), String> {
     let _guard = config_update_lock();
     let mut obj = load_object();
     obj.insert("somni_image_enabled".into(), Value::Bool(enabled));
@@ -845,6 +846,12 @@ pub(crate) fn set_somni_image_preferences(enabled: bool, model: Option<String>) 
         obj.insert("somni_image_model".into(), Value::String(model.trim().to_string()));
     } else {
         obj.remove("somni_image_model");
+    }
+    if let Some(size) = size {
+        obj.insert("somni_image_size".into(), Value::String(size));
+    }
+    if let Some(quality) = quality {
+        obj.insert("somni_image_quality".into(), Value::String(quality));
     }
     save_object(&obj)
 }

@@ -87,6 +87,50 @@ fn replay_updates_a_streamed_question_when_its_answer_channel_becomes_ready() {
     assert_eq!(replay.turns[0]["blocks"][0]["ready"], json!(true));
 }
 
+/// A turn rebuilt from the log keeps the card a waiting call announced, so the
+/// answered call still renders as that card rather than a bare tool row.
+#[test]
+fn replay_keeps_the_confirmation_card_a_schedule_call_announced() {
+    let card = json!({ "action": "create", "digest": "00ab", "task": { "title": "Daily summary" } });
+    let events = vec![
+        event(
+            1,
+            "tool_call",
+            json!({ "sessionId":"chat-test", "id":"sched-1", "name":"ScheduleCreate", "input":"{}" }),
+        ),
+        event(
+            2,
+            "tool_call",
+            json!({
+                "sessionId":"chat-test",
+                "id":"sched-1",
+                "name":"ScheduleCreate",
+                "input":"{}",
+                "ready":true,
+                "scheduleApproval": card,
+            }),
+        ),
+    ];
+
+    let replay = replay_events("chat-test", &events);
+    let block = &replay.turns[0]["blocks"][0];
+    assert_eq!(block["scheduleApproval"], card);
+    assert_eq!(block["ready"], json!(true));
+}
+
+#[test]
+fn replay_keeps_the_card_a_job_start_call_announced() {
+    let card = json!({ "title": "Fill review speed", "itemCount": 12, "digest": "00cd" });
+    let events = vec![event(
+        1,
+        "tool_call",
+        json!({ "sessionId":"chat-test", "id":"job-1", "name":"JobStart", "input":"{}", "ready":true, "jobApproval": card }),
+    )];
+
+    let replay = replay_events("chat-test", &events);
+    assert_eq!(replay.turns[0]["blocks"][0]["jobApproval"], card);
+}
+
 #[test]
 fn replay_preserves_a_timeout_if_the_final_tool_result_was_not_written() {
     let events = vec![

@@ -223,23 +223,18 @@ export function formatElapsed(elapsedMs: number) {
 const COPY = {
   cn: {
     title: "项目摘要",
-    mission: "项目使命",
-    goal: "当前目标",
+    mission: "使命",
     criteria: "成功标准",
-    status: "最近状态",
-    noGoal: "发送第一条实质性请求后，SomniQ 会从你的问题中提炼当前目标。",
     hide: "收回项目摘要",
-    collapse: "折叠项目摘要",
-    expand: "展开项目摘要",
-    active: "进行中",
-    paused: "已暂停",
-    complete: "已完成",
     review: "自动审核",
+    reviewShort: "审核",
     reviewOn: "已开启",
     reviewOff: "已关闭",
     reviewToggle: "切换自动审核",
     reviewHintOn: "实质性任务完成后由独立 Reviewer 核验",
     reviewHintOff: "后续聊天将跳过自动 Reviewer",
+    context: "本对话上下文",
+    contextShort: "上下文",
     running: "后台运行中",
     runningHint: "由代理启动；退出应用时会连同它启动的子进程一起结束",
     runningStop: "停止",
@@ -247,33 +242,21 @@ const COPY = {
     runningLog: "日志",
     runningNoLog: "无输出日志（由 shell 的 & 启动，未重定向）",
     runningAdopted: "shell 遗留",
-    repository: "版本状态",
-    branch: "分支",
-    detached: "游离 HEAD",
-    noUpstream: "未关联上游分支",
-    clean: "工作区干净",
-    changes: "项变更",
-    conflicts: "项冲突",
   },
   en: {
     title: "Project summary",
     mission: "Mission",
-    goal: "Current goal",
     criteria: "Success criteria",
-    status: "Recent status",
-    noGoal: "After the first substantive request, SomniQ will summarize the current goal from your question.",
     hide: "Hide project summary",
-    collapse: "Collapse project summary",
-    expand: "Expand project summary",
-    active: "Active",
-    paused: "Paused",
-    complete: "Complete",
     review: "Automatic review",
+    reviewShort: "Review",
     reviewOn: "On",
     reviewOff: "Off",
     reviewToggle: "Toggle automatic review",
     reviewHintOn: "An independent Reviewer checks substantive completed work",
     reviewHintOff: "Future chat turns will skip the automatic Reviewer",
+    context: "This chat's context",
+    contextShort: "Context",
     running: "Running in background",
     runningHint: "Started by the agent; stops with its child processes when the app quits",
     runningStop: "Stop",
@@ -281,33 +264,21 @@ const COPY = {
     runningLog: "Log",
     runningNoLog: "No output log (started in the background with & and not redirected)",
     runningAdopted: "left by the shell",
-    repository: "Version status",
-    branch: "Branch",
-    detached: "Detached HEAD",
-    noUpstream: "No upstream branch",
-    clean: "Working tree clean",
-    changes: "changes",
-    conflicts: "conflicts",
   },
   es: {
     title: "Resumen del proyecto",
     mission: "Misión",
-    goal: "Objetivo actual",
     criteria: "Criterios de éxito",
-    status: "Estado reciente",
-    noGoal: "Tras la primera solicitud sustantiva, SomniQ resumirá el objetivo actual a partir de tu pregunta.",
     hide: "Ocultar el resumen del proyecto",
-    collapse: "Contraer el resumen del proyecto",
-    expand: "Expandir el resumen del proyecto",
-    active: "Activo",
-    paused: "En pausa",
-    complete: "Completado",
     review: "Revisión automática",
+    reviewShort: "Revisión",
     reviewOn: "Activada",
     reviewOff: "Desactivada",
     reviewToggle: "Activar o desactivar la revisión automática",
     reviewHintOn: "Un Revisor independiente verifica el trabajo sustantivo completado",
     reviewHintOff: "Los próximos turnos del chat omitirán el Revisor automático",
+    context: "Contexto de este chat",
+    contextShort: "Contexto",
     running: "En ejecución en segundo plano",
     runningHint: "Iniciado por el agente; se detiene junto con sus procesos hijos al cerrar la app",
     runningStop: "Detener",
@@ -315,13 +286,6 @@ const COPY = {
     runningLog: "Registro",
     runningNoLog: "Sin registro de salida (lanzado por la shell con &, sin redirigir)",
     runningAdopted: "dejado por la shell",
-    repository: "Estado de versiones",
-    branch: "Rama",
-    detached: "HEAD separado",
-    noUpstream: "Sin rama upstream",
-    clean: "Árbol de trabajo limpio",
-    changes: "cambios",
-    conflicts: "conflictos",
   },
 } satisfies Record<Language, Record<string, string>>;
 
@@ -331,7 +295,16 @@ function intentStatusLabel(status: ProjectIntentStatus | undefined, language: La
     : tr(language, "识别中", "Emerging", "En formación");
 }
 
-function RowIcon({ kind }: { kind: "mission" | "goal" | "criteria" | "status" | "running" | "git" }) {
+/** The backend's stand-in when AGENTS.md has no mission section
+ * (`project_brief` in crates/runtime/src/project_goal.rs). It carries no
+ * information, so the summary leaves it out. */
+const PLACEHOLDER_MISSION_SUFFIX = ": define the durable project mission in AGENTS.md.";
+
+export function isPlaceholderMission(mission: string) {
+  return mission.trim().endsWith(PLACEHOLDER_MISSION_SUFFIX);
+}
+
+function RowIcon({ kind }: { kind: "goal" | "status" | "running" }) {
   const common = {
     width: 16,
     height: 16,
@@ -343,11 +316,8 @@ function RowIcon({ kind }: { kind: "mission" | "goal" | "criteria" | "status" | 
     strokeLinejoin: "round" as const,
     "aria-hidden": true,
   };
-  if (kind === "mission") return <svg {...common}><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /><path d="M12 2v3M22 12h-3M12 22v-3M2 12h3" /></svg>;
   if (kind === "goal") return <svg {...common}><path d="M5 4h14v16H5z" /><path d="m8 12 2.2 2.2L16 8.5" /></svg>;
-  if (kind === "criteria") return <svg {...common}><path d="M8 6h11M8 12h11M8 18h11" /><path d="m3.5 6 .8.8L6 5M3.5 12l.8.8L6 11M3.5 18l.8.8L6 17" /></svg>;
   if (kind === "running") return <svg {...common}><rect x="3" y="4.5" width="18" height="15" rx="2.5" /><path d="m7.5 10 2.5 2-2.5 2M12.5 14h4" /></svg>;
-  if (kind === "git") return <svg {...common}><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="9" r="2" /><path d="M6 7v10M8 15c5 0 8-1 8-4" /></svg>;
   return <svg {...common}><path d="M4 18V6M4 18h16" /><path d="m7 14 4-4 3 2 5-6" /></svg>;
 }
 
@@ -385,15 +355,59 @@ function transferSize(bytes: number, language: Language) {
   return `${value.toFixed(value >= 10 || Number.isInteger(value) ? 0 : 1)} ${units[unit]}`;
 }
 
+function formatTokens(value: number): string {
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(Math.round(value));
+}
+
+/** Same thresholds and rounding as the composer's context ring. */
+function contextUse(used: number, max: number) {
+  const ratio = max > 0 ? used / max : 0;
+  return {
+    percent: Math.min(100, Math.max(0, ratio * 100)),
+    label: used === 0 ? "0%" : ratio < 0.01 ? "<1%" : `${Math.round(ratio * 100)}%`,
+    tone: ratio < 0.5 ? "ok" : ratio < 0.8 ? "warn" : "full",
+  };
+}
+
+/** A one-line row that opens a detail block below it. */
+function Disclosure({ open, onToggle, className, children }: {
+  open: boolean;
+  onToggle: () => void;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className={`project-brief-disclosure${className ? ` ${className}` : ""}`}
+      aria-expanded={open}
+      onClick={onToggle}
+    >
+      <SvgIcon name="chevronRight" size={11} className="project-brief-disclosure-chevron" />
+      {children}
+    </button>
+  );
+}
+
+/**
+ * The summary answers two questions: what is this project doing now, and does
+ * anything need me. Live items that may need the user (drift, running
+ * processes, agents, image assist) come first and only when present; then the
+ * current focus; then one combined goal section. Detail that was always open
+ * before (related work, success criteria, recent progress, reviewer coverage)
+ * is one click or one hover away. The repository state is not repeated here:
+ * the window header's Git menu already shows it.
+ */
 export default function ProjectBriefCard({
   brief,
-  repository,
   language,
   onHide,
   reviewEnabled,
   reviewSaving,
   reviewError,
   onReviewEnabledChange,
+  contextUsed,
+  contextMax,
   agentTasks,
   glances,
   backgroundProcesses = [],
@@ -406,13 +420,15 @@ export default function ProjectBriefCard({
   /** Null before the first substantive request; the card can still be shown
    * for background processes alone. */
   brief: ProjectBriefView | null;
-  repository?: GitWorkspaceSnapshot | null;
   language: Language;
   onHide: () => void;
   reviewEnabled: boolean;
   reviewSaving?: boolean;
   reviewError?: string | null;
   onReviewEnabledChange: (enabled: boolean) => void;
+  /** This chat's context window use; `null`/absent hides the row. */
+  contextUsed?: number;
+  contextMax?: number | null;
   agentTasks?: ReactNode;
   /** Plugin glances (the `chat.brief` slot). */
   glances?: ReactNode;
@@ -425,40 +441,53 @@ export default function ProjectBriefCard({
 }) {
   const copy = COPY[language];
   const labels = tr(language, {
-      goal: "长期目标",
-      milestone: "当前里程碑",
+      goal: "目标",
+      milestone: "里程碑",
       status: "最近进展",
       coreFocus: "当前核心工作",
       relatedWork: "相关工作",
       drift: "偏离主线",
+      criteriaProgress: (verified: number, total: number) => `标准 ${verified}/${total}`,
       reviewCoverage: (conversations: number, questions: number, messages: number) =>
         `Reviewer 按上下文 Token 增量复核 · 已覆盖 ${conversations} 个对话、${questions} 次提问，共 ${messages} 条可见消息`,
       noGoal: "SomniQ 正在从持续对话中识别本项目的长期目标。",
+      noCriteria: "尚未记录可核验的成功标准",
     }, {
-      goal: "Long-term goal",
-      milestone: "Current milestone",
+      goal: "Goal",
+      milestone: "Milestone",
       status: "Recent progress",
       coreFocus: "Current core work",
       relatedWork: "Related work",
       drift: "Off the main line",
+      criteriaProgress: (verified: number, total: number) => `${verified}/${total} criteria`,
       reviewCoverage: (conversations: number, questions: number, messages: number) =>
         `Incremental Reviewer update by context tokens · ${conversations} conversations, ${questions} questions, ${messages} visible messages`,
       noGoal: "SomniQ is identifying this project's long-term goal from your ongoing conversations.",
+      noCriteria: "No verifiable success criteria recorded",
     }, {
-      goal: "Objetivo a largo plazo",
-      milestone: "Hito actual",
+      goal: "Objetivo",
+      milestone: "Hito",
       status: "Progreso reciente",
       coreFocus: "Trabajo principal actual",
       relatedWork: "Trabajo relacionado",
       drift: "Fuera de la línea principal",
+      criteriaProgress: (verified: number, total: number) => `${verified}/${total} criterios`,
       reviewCoverage: (conversations: number, questions: number, messages: number) =>
         `Revisión incremental del Revisor por tokens de contexto · ${conversations} conversaciones, ${questions} preguntas, ${messages} mensajes visibles`,
       noGoal: "SomniQ está identificando el objetivo a largo plazo de este proyecto a partir de tus conversaciones.",
+      noCriteria: "No hay criterios de éxito verificables registrados",
     });
+  const [relatedOpen, setRelatedOpen] = useState(false);
+  const [milestoneOpen, setMilestoneOpen] = useState(false);
   const intent = brief?.intent ?? null;
   const activity = brief?.activity ?? null;
   const milestone = brief?.goal ?? null;
+  const mission = brief && !isPlaceholderMission(brief.mission) ? brief.mission : null;
   const running = backgroundProcesses;
+  const verifiedCriteria = milestone
+    ? milestone.successCriteria.filter((_, index) => milestone.verifiedCriteria?.some((item) => item.criterionIndex === index)).length
+    : 0;
+  const context = contextMax != null && contextMax > 0 ? contextUse(contextUsed ?? 0, contextMax) : null;
   const transferTotal = imageAssistActivity?.transferTotalBytes ?? 0;
   const transferReceived = Math.min(imageAssistActivity?.transferReceivedBytes ?? 0, transferTotal);
   const transferProgress = transferTotal > 0 ? Math.round((transferReceived / transferTotal) * 100) : 0;
@@ -471,7 +500,21 @@ export default function ProjectBriefCard({
           <RowIcon kind="goal" />
           <span className="project-brief-title">{copy.title}</span>
         </div>
-        {intent && <span className={`project-brief-status ${intent.status}`}>{intentStatusLabel(intent.status, language)}</span>}
+        <button
+          type="button"
+          role="switch"
+          className={`project-brief-review-switch${reviewEnabled ? " enabled" : ""}`}
+          aria-checked={reviewEnabled}
+          aria-label={copy.reviewToggle}
+          title={`${copy.review}: ${reviewEnabled ? copy.reviewOn : copy.reviewOff}\n${reviewEnabled ? copy.reviewHintOn : copy.reviewHintOff}`}
+          disabled={reviewSaving}
+          onClick={() => onReviewEnabledChange(!reviewEnabled)}
+        >
+          <span className="project-brief-review-switch-label">{copy.reviewShort}</span>
+          <span className="project-brief-review-switch-track" aria-hidden="true">
+            <span />
+          </span>
+        </button>
         <button type="button" className="project-brief-hide" onClick={onHide} title={copy.hide} aria-label={copy.hide}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <rect x="3.5" y="4" width="17" height="16" rx="2.5" />
@@ -479,30 +522,85 @@ export default function ProjectBriefCard({
           </svg>
         </button>
       </div>
-      <div className="project-brief-review-control">
-        <div className="project-brief-review-copy">
-          <strong>{copy.review}</strong>
-          <small>{reviewEnabled ? copy.reviewHintOn : copy.reviewHintOff}</small>
-          {reviewError && <small className="project-brief-review-error" role="alert">{reviewError}</small>}
-        </div>
-        <button
-          type="button"
-          role="switch"
-          className={`project-brief-review-switch${reviewEnabled ? " enabled" : ""}`}
-          aria-checked={reviewEnabled}
-          aria-label={copy.reviewToggle}
-          title={reviewEnabled ? copy.reviewOn : copy.reviewOff}
-          disabled={reviewSaving}
-          onClick={() => onReviewEnabledChange(!reviewEnabled)}
+      {reviewError && <p className="project-brief-review-error" role="alert">{reviewError}</p>}
+      {context && contextMax != null && (
+        <div
+          className={`project-brief-context is-${context.tone}`}
+          role="meter"
+          aria-label={copy.context}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(context.percent)}
+          title={`${copy.context}: ${formatTokens(contextUsed ?? 0)} / ${formatTokens(contextMax)} tokens`}
         >
-          <span className="project-brief-review-switch-track" aria-hidden="true">
-            <span />
+          <span>{copy.contextShort}</span>
+          <small>{`${formatTokens(contextUsed ?? 0)} / ${formatTokens(contextMax)}`}</small>
+          <span className="project-brief-context-bar" aria-hidden="true">
+            <span style={{ width: `${context.percent}%` }} />
           </span>
-          <span>{reviewSaving ? "…" : reviewEnabled ? copy.reviewOn : copy.reviewOff}</span>
-        </button>
-      </div>
-      {glances}
+          <strong>{context.label}</strong>
+        </div>
+      )}
       <div className="project-brief-body">
+        {activity?.drift && (
+          <div className="project-brief-row project-brief-tile project-brief-drift" role="status">
+            <SvgIcon name="warning" size={16} />
+            <div>
+              <span>{labels.drift}</span>
+              <p title={activity.drift.evidence}>{activity.drift.evidence}</p>
+              <p className="project-brief-drift-suggestion" title={activity.drift.suggestion}>{activity.drift.suggestion}</p>
+            </div>
+          </div>
+        )}
+        {running.length > 0 && (
+          <div className="project-brief-row project-brief-tile project-brief-running">
+            <RowIcon kind="running" />
+            <div>
+              {/* The lifetime note is a tooltip: it is the same for every
+                  process and used to cost two lines under the list. */}
+              <span title={copy.runningHint}>{`${copy.running} · ${running.length}`}</span>
+              <ul aria-label={copy.running} title={copy.runningHint}>
+                {running.map((process) => {
+                  const { shell, command, adopted } = describeBackgroundProcess(process.label);
+                  const stopping = stoppingBackgroundPids.includes(process.pid);
+                  const meta = [
+                    shell,
+                    formatElapsed(process.elapsedMs),
+                    adopted ? copy.runningAdopted : "",
+                  ].filter(Boolean).join(" · ");
+                  return (
+                    <li key={process.pid} title={`PID ${process.pid} · ${process.label}`}>
+                      <em aria-hidden="true" />
+                      <code>{command}</code>
+                      <small>{meta}</small>
+                      <div className="project-brief-running-actions">
+                        {process.logPath
+                          ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenBackgroundLog?.(process.logPath ?? "")}
+                              title={process.logPath}
+                            >
+                              {copy.runningLog}
+                            </button>
+                          )
+                          : <span title={copy.runningNoLog}>—</span>}
+                        <button
+                          type="button"
+                          className="project-brief-running-stop"
+                          disabled={stopping}
+                          onClick={() => onStopBackgroundProcess?.(process.pid)}
+                        >
+                          {stopping ? copy.runningStopping : copy.runningStop}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </div>
+        )}
         {agentTasks}
         {imageAssistActivity && (
           <section className={`project-brief-image-assist is-${imageAssistActivity.stage}`} aria-label={tr(language, "图片互助", "Image assist", "Image Assist")}>
@@ -560,154 +658,96 @@ export default function ProjectBriefCard({
             )}
           </section>
         )}
-        {repository?.isRepository && (
-          <div className="project-brief-row project-brief-git">
-            <RowIcon kind="git" />
-            <div>
-              <span>{copy.repository}</span>
-              <div className="project-brief-git-branch">
-                <strong>{repository.detached ? copy.detached : (repository.branch ?? copy.branch)}</strong>
-                <small>{repository.upstream ?? copy.noUpstream}</small>
-              </div>
-              <div className="project-brief-git-facts">
-                {(repository.ahead > 0 || repository.behind > 0) && (
-                  <small>{`↑${repository.ahead} ↓${repository.behind}`}</small>
-                )}
-                <small>{repository.files.length > 0 ? `${repository.files.length} ${copy.changes}` : copy.clean}</small>
-                {repository.hasConflicts && (
-                  <small className="conflict">{`${repository.files.filter((file) => file.conflicted).length} ${copy.conflicts}`}</small>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-        {running.length > 0 && (
-          <div className="project-brief-row project-brief-running">
-            <RowIcon kind="running" />
-            <div>
-              <span>{`${copy.running} · ${running.length}`}</span>
-              <ul aria-label={copy.running}>
-                {running.map((process) => {
-                  const { shell, command, adopted } = describeBackgroundProcess(process.label);
-                  const stopping = stoppingBackgroundPids.includes(process.pid);
-                  const meta = [
-                    shell,
-                    formatElapsed(process.elapsedMs),
-                    adopted ? copy.runningAdopted : "",
-                  ].filter(Boolean).join(" · ");
-                  return (
-                    <li key={process.pid} title={`PID ${process.pid} · ${process.label}`}>
-                      <em aria-hidden="true" />
-                      <code>{command}</code>
-                      <small>{meta}</small>
-                      <div className="project-brief-running-actions">
-                        {process.logPath
-                          ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenBackgroundLog?.(process.logPath ?? "")}
-                              title={process.logPath}
-                            >
-                              {copy.runningLog}
-                            </button>
-                          )
-                          : <span title={copy.runningNoLog}>—</span>}
-                        <button
-                          type="button"
-                          className="project-brief-running-stop"
-                          disabled={stopping}
-                          onClick={() => onStopBackgroundProcess?.(process.pid)}
-                        >
-                          {stopping ? copy.runningStopping : copy.runningStop}
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-              <small className="project-brief-running-hint">{copy.runningHint}</small>
-            </div>
-          </div>
-        )}
-        {brief && (
-          <div className="project-brief-row">
-            <RowIcon kind="mission" />
-            <div><span>{copy.mission}</span><p>{brief.mission}</p></div>
-          </div>
-        )}
         {activity && (
           <div className="project-brief-row project-brief-activity">
             <RowIcon kind="status" />
             <div>
-              <span>{labels.coreFocus}</span>
-              <p>{activity.coreFocus}</p>
+              <span
+                title={`${labels.reviewCoverage(activity.conversationCount, activity.questionCount ?? 0, activity.messageCount)}\n${activity.reviewer} · ${activity.reviewedAt}`}
+              >
+                {labels.coreFocus}
+              </span>
+              <p title={activity.coreFocus}>{activity.coreFocus}</p>
               {activity.relatedWork.length > 0 && (
                 <>
-                  <span className="project-brief-related-label">{labels.relatedWork}</span>
-                  <ul>{activity.relatedWork.map((item) => <li key={item}>{item}</li>)}</ul>
+                  <Disclosure open={relatedOpen} onToggle={() => setRelatedOpen((open) => !open)}>
+                    <span>{`${labels.relatedWork} · ${activity.relatedWork.length}`}</span>
+                  </Disclosure>
+                  {relatedOpen && (
+                    <ul className="project-brief-related">
+                      {activity.relatedWork.map((item) => <li key={item} title={item}>{item}</li>)}
+                    </ul>
+                  )}
                 </>
               )}
-              {activity.drift && (
-                <div className="project-brief-drift" role="status">
-                  <span className="project-brief-related-label">{labels.drift}</span>
-                  <p>{activity.drift.evidence}</p>
-                  <p className="project-brief-drift-suggestion">{activity.drift.suggestion}</p>
-                </div>
-              )}
-              <small
-                className="project-brief-coverage"
-                title={`${activity.reviewer}\n${activity.reviewedAt}`}
-              >
-                {labels.reviewCoverage(
-                  activity.conversationCount,
-                  activity.questionCount ?? 0,
-                  activity.messageCount,
-                )}
-              </small>
             </div>
           </div>
         )}
         {brief && (
-          <div className="project-brief-row">
+          <div className="project-brief-row project-brief-goal">
             <RowIcon kind="goal" />
-            <div><span>{labels.goal}</span><p>{intent?.objective ?? labels.noGoal}</p></div>
+            <div>
+              <span title={intent ? intentStatusLabel(intent.status, language) : undefined}>
+                {labels.goal}
+                {intent && intent.status !== "established" && (
+                  <em className="project-brief-goal-status">{intentStatusLabel(intent.status, language)}</em>
+                )}
+              </span>
+              <p className={intent ? undefined : "is-placeholder"} title={intent?.objective}>
+                {intent?.objective ?? labels.noGoal}
+              </p>
+              {mission && (
+                <div className="project-brief-mission">
+                  <small>{copy.mission}</small>
+                  <p title={mission}>{mission}</p>
+                </div>
+              )}
+              {milestone && (
+                <>
+                  <Disclosure
+                    open={milestoneOpen}
+                    onToggle={() => setMilestoneOpen((open) => !open)}
+                    className="project-brief-milestone"
+                  >
+                    <small className="project-brief-milestone-label">{labels.milestone}</small>
+                    <span className="project-brief-milestone-text">{milestone.objective}</span>
+                    {milestone.successCriteria.length > 0 && (
+                      <small className={`project-brief-milestone-progress${verifiedCriteria === milestone.successCriteria.length ? " done" : ""}`}>
+                        {labels.criteriaProgress(verifiedCriteria, milestone.successCriteria.length)}
+                      </small>
+                    )}
+                  </Disclosure>
+                  {milestoneOpen && (
+                    <div className="project-brief-milestone-details">
+                      <p className="project-brief-milestone-objective">{milestone.objective}</p>
+                      <span className="project-brief-related-label">{copy.criteria}</span>
+                      {milestone.successCriteria.length > 0 ? (
+                        <ul className="project-brief-criteria">
+                          {milestone.successCriteria.map((criterion, index) => {
+                            const verification = milestone.verifiedCriteria?.find((item) => item.criterionIndex === index);
+                            return (
+                              <li key={criterion} className={verification ? "verified" : "pending"}>
+                                <span aria-hidden="true"><SvgIcon name={verification ? "check" : "circle"} size={12} /></span>
+                                <span>{criterion}</span>
+                                {verification && <small title={verification.evidence.join("\n")}>{verification.reviewer}</small>}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <p>{labels.noCriteria}</p>
+                      )}
+                      <span className="project-brief-related-label">{labels.status}</span>
+                      <p title={milestone.recentStatus}>{milestone.recentStatus}</p>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         )}
-        {milestone && (
-          <>
-            <div className="project-brief-row">
-              <RowIcon kind="criteria" />
-              <div><span>{labels.milestone}</span><p>{milestone.objective}</p></div>
-            </div>
-            <div className="project-brief-row">
-              <RowIcon kind="criteria" />
-              <div>
-                <span>{copy.criteria}</span>
-                {milestone.successCriteria.length > 0 ? (
-                  <ul className="project-brief-criteria">
-                    {milestone.successCriteria.map((criterion, index) => {
-                      const verification = milestone.verifiedCriteria?.find((item) => item.criterionIndex === index);
-                      return (
-                        <li key={criterion} className={verification ? "verified" : "pending"}>
-                          <span aria-hidden="true"><SvgIcon name={verification ? "check" : "circle"} size={12} /></span>
-                          <span>{criterion}</span>
-                          {verification && <small title={verification.evidence.join("\n")}>{verification.reviewer}</small>}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <p>{tr(language, "尚未记录可核验的成功标准", "No verifiable success criteria recorded", "No hay criterios de éxito verificables registrados")}</p>
-                )}
-              </div>
-            </div>
-            <div className="project-brief-row">
-              <RowIcon kind="status" />
-              <div><span>{labels.status}</span><p>{milestone.recentStatus}</p></div>
-            </div>
-          </>
-        )}
       </div>
+      {glances}
     </section>
   );
 }

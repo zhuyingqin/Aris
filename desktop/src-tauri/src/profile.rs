@@ -421,7 +421,6 @@ fn load_profile_stats() -> Result<ProfileStats, String> {
     load_profile_stats_from_paths(
         usage_paths,
         session_dirs,
-        Some(&runtime::JsonlEventSink::default_path()),
         partial,
     )
 }
@@ -429,7 +428,6 @@ fn load_profile_stats() -> Result<ProfileStats, String> {
 fn load_profile_stats_from_paths(
     usage_paths: HashSet<PathBuf>,
     session_dirs: HashSet<PathBuf>,
-    meta_path: Option<&Path>,
     mut partial: bool,
 ) -> Result<ProfileStats, String> {
     let mut cache = LOG_CACHE
@@ -517,16 +515,7 @@ fn load_profile_stats_from_paths(
     }
     cache.retain(|path, _| used_paths.contains(path));
     drop(cache);
-    let (meta_skills, meta_calls, meta_available) = meta_path
-        .map(|path| read_meta_events(path, &activity.sessions, &mut partial))
-        .unwrap_or_default();
-    let mut stats = aggregate_activity(
-        entries,
-        activity,
-        meta_skills,
-        meta_calls,
-        activity_available || meta_available,
-    );
+    let mut stats = aggregate_activity(entries, activity, activity_available);
     stats.partial_data = partial;
     Ok(stats)
 }
@@ -534,16 +523,11 @@ fn load_profile_stats_from_paths(
 fn aggregate_activity(
     entries: Vec<UsageLogEntry>,
     activity: ActivityLog,
-    meta_skills: Vec<ProfileSkillCount>,
-    meta_calls: u64,
     available: bool,
 ) -> ProfileStats {
     let mut skill_counts = HashMap::new();
     for skill in activity.calls.values().flatten() {
         *skill_counts.entry(skill.clone()).or_default() += 1;
-    }
-    for skill in meta_skills {
-        *skill_counts.entry(skill.name).or_default() += skill.runs;
     }
     let mut skills: Vec<_> = skill_counts
         .into_iter()
@@ -553,7 +537,7 @@ fn aggregate_activity(
     let mut stats = aggregate(
         entries,
         skills,
-        activity.calls.len() as u64 + meta_calls,
+        activity.calls.len() as u64,
         available,
     );
     // A task includes tool execution and user approvals. Request latency alone
@@ -755,71 +739,6 @@ fn streaks(days: &[u64], today: u64) -> (u64, u64) {
     let last = *days.last().unwrap();
     let current = if last + 1 >= today { run } else { 0 };
     (current, longest)
-}
-
-fn read_meta_events(
-    path: &Path,
-    desktop_sessions: &HashSet<String>,
-    partial: &mut bool,
-) -> (Vec<ProfileSkillCount>, u64, bool) {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (Vec::new(), 0, false)
-        }
-        Err(_) => {
-            *partial = true;
-            return (Vec::new(), 0, false);
-        }
-    };
-
-    let mut skill_counts: HashMap<String, u64> = HashMap::new();
-    let mut tool_calls: u64 = 0;
-    for line in BufReader::new(file).lines() {
-        let line = match line {
-            Ok(line) => line,
-            Err(_) => {
-                *partial = true;
-                continue;
-            }
-        };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let value: serde_json::Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => {
-                *partial = true;
-                continue;
-            }
-        };
-        if value
-            .get("session")
-            .and_then(|session| session.as_str())
-            .is_some_and(|session| desktop_sessions.contains(session))
-        {
-            continue;
-        }
-        match value.get("event").and_then(|event| event.as_str()) {
-            Some("skill_invoke") => {
-                if let Some(skill) = value.get("skill").and_then(|skill| skill.as_str()) {
-                    let skill = skill.trim();
-                    if !skill.is_empty() {
-                        *skill_counts.entry(skill.to_string()).or_default() += 1;
-                    }
-                }
-            }
-            Some("tool_call" | "tool_failure") => tool_calls += 1,
-            _ => {}
-        }
-    }
-
-    let mut skills: Vec<ProfileSkillCount> = skill_counts
-        .into_iter()
-        .map(|(name, runs)| ProfileSkillCount { name, runs })
-        .collect();
-    skills.sort_by(|a, b| b.runs.cmp(&a.runs).then_with(|| a.name.cmp(&b.name)));
-    (skills, tool_calls, true)
 }
 
 fn now_secs() -> u64 {

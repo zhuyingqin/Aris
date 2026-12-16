@@ -179,6 +179,10 @@ pub fn levels_for_model(model: &str) -> &'static [&'static str] {
         return claude_levels(thinking);
     }
     if name.contains("gpt-6") {
+        // Astra requires reasoning, including on versioned and provider-prefixed IDs.
+        if name.contains("-astra") {
+            return &LOW_TO_MAX;
+        }
         return &NONE_TO_MAX;
     }
     if name.contains("gpt-5") {

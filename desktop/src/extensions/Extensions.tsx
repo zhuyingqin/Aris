@@ -15,6 +15,7 @@ import {
 import { useStore } from "../store";
 import { tr } from "../language";
 import { SvgIcon, type SvgIconName } from "../SvgIcon";
+import { confirmDialog } from "../ui/appDialog";
 import OracleWebSettings from "../settings/OracleWebSettings";
 import {
   EXTENSIONS_COPY,
@@ -331,7 +332,7 @@ export default function Extensions() {
   };
 
   const removeManagedPptMaster = async () => {
-    if (!window.confirm(copy.removePptMasterConfirm)) return;
+    if (!(await confirmDialog({ message: copy.removePptMasterConfirm, tone: "danger" }))) return;
     setPptMasterAction("remove");
     setPptMasterFailure(null);
     try {

@@ -2564,6 +2564,12 @@ pub fn performs_retrieval(tool_name: &str) -> bool {
     retrieval_role(tool_name).is_some()
 }
 
+/// Whether a tool call searches or fetches outside this machine, by the same
+/// rule the guard counts retrieval with.
+pub(crate) fn is_retrieval_call(tool_name: &str, input: &str) -> bool {
+    retrieval_kind(tool_name, input).is_some()
+}
+
 fn retrieval_kind(tool_name: &str, input: &str) -> Option<RetrievalKind> {
     match retrieval_role(tool_name)? {
         RetrievalRole::Discovery => Some(RetrievalKind::Discovery),

@@ -54,9 +54,6 @@
 .lit-pdf-reader-body.with-reading > .lit-paper-analysis { grid-column: 2; grid-row: 1; }
 .lit-pdf-reader-body.with-reading.with-annotations { grid-template-rows: minmax(0, 1fr) auto; }
 .lit-pdf-reader-body.with-reading > .lit-pdf-annotations { grid-column: 1 / -1; grid-row: 2; max-height: 180px; border-top: 1px solid var(--border); }
-.lit-paper-analysis-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.lit-paper-analysis-head h2 { font-size: 22px; letter-spacing: -.5px; margin: 5px 0 0; font-weight: 650; }
-.lit-paper-analysis-head > span { color: var(--text-dim); font-size: 11px; overflow-wrap: anywhere; }
 .lit-paper-analysis-progress { margin: 10px 0 0; color: var(--text-dim); }
 .lit-guide-stages { display: flex; list-style: none; margin: 18px 0 22px; padding: 0; gap: 12px; font-size: 12px; }
 .lit-guide-stages li { flex: 1; display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--text-dim); }
@@ -65,8 +62,6 @@
 .lit-guide-stages li.active { color: var(--accent); }
 .lit-guide-stages li.active > span { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); }
 .lit-guide-stages li.done > span { border-color: transparent; background: color-mix(in srgb, var(--accent) 10%, var(--bg-1)); color: var(--accent); }
-.lit-guide-intro { padding: 24px 0; line-height: 1.8; color: var(--text-dim); }
-.lit-guide-intro h3 { color: var(--text); font-size: 17px; font-weight: 600; line-height: 1.6; margin: 0 0 10px; }
 .lit-guide-tabs { display: flex; gap: 22px; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
 .lit-guide-tabs button { border: 0; background: none; border-radius: 0; padding: 5px 8px; border-bottom: 2px solid transparent; color: var(--text-dim); }
 .lit-guide-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 600; }
@@ -78,9 +73,6 @@
   .lit-pdf-reader-body.with-reading > .lit-paper-analysis { grid-column: 1; grid-row: 2; border-left: 0; border-top: 1px solid var(--border); }
   .lit-pdf-reader-body.with-reading > .lit-pdf-annotations { grid-row: 3; }
 }
-
-.lit-guide-eyebrow { color: var(--accent); font-size: 10px; letter-spacing: 1.6px; font-weight: 600; }
-.lit-guide-model { border: 1px solid var(--border); border-radius: 20px; padding: 4px 9px; align-self: center; }
 .lit-guide-paper-title { margin: 0 0 20px; font-size: 12px; line-height: 1.6; color: var(--text-dim); overflow-wrap: anywhere; }
 .lit-guide-summary { display: flex; align-items: center; gap: 28px; padding: 16px 18px; margin: 0 0 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-2); }
 .lit-guide-summary > div { display: flex; flex-direction: column; gap: 5px; }
@@ -125,8 +117,6 @@
 .lit-paper-analysis.has-essay .lit-paper-analysis-results { margin: 0; }
 .lit-paper-analysis.has-essay .lit-paper-analysis-coverage { margin: 48px auto 0; max-width: 1160px; width: 100%; }
 .paper-reader-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 0 12px; margin: 0 0 24px; border-bottom: 1px solid var(--border); font-size: var(--lit-control-font-size, 13px); }
-.paper-reader-toolbar-brand { font-weight: 650; letter-spacing: .3px; color: var(--text); display: flex; align-items: center; gap: 9px; }
-.paper-reader-toolbar-brand svg { width: 16px; height: 16px; color: var(--text-dim); }
 .paper-reader-toolbar-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .lit-paper-analysis .paper-reader-toolbar button { background: none; border: 0; border-bottom: 2px solid transparent; height: var(--lit-control-height, 32px); padding: 0 8px; color: var(--text-dim); border-radius: 0; }
 .lit-paper-analysis .paper-reader-toolbar button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
@@ -184,7 +174,6 @@
   line-height: var(--lit-control-line-height, 20px);
 }
 .lit-pdf-toolbar :is(.lit-pdf-pager, .lit-pdf-zoom, .lit-pdf-layout, .lit-pdf-page-input) { height: var(--lit-control-height, 32px); }
-.lit-pdf-toolbar .lit-pdf-toolbar-right { height: auto; }
 .lit-pdf-toolbar button.lit-pdf-icon-button { width: var(--lit-control-height, 32px); min-width: var(--lit-control-height, 32px); }
 .lit-pdf-toolbar button > .svg-icon { width: var(--lit-control-icon-size, 16px); height: var(--lit-control-icon-size, 16px); }
 .lit-pdf-page-input, .lit-pdf-zoom-value { font-size: var(--lit-control-font-size, 13px); }

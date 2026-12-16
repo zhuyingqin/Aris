@@ -6,6 +6,8 @@
 //! `write_to` it runs a copy and leaves the source untouched.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -25,6 +27,9 @@ pub struct RunOptions {
     pub parameters: Option<Map<String, Value>>,
     /// Run + write outputs to this path instead of in place (source untouched).
     pub write_to: Option<PathBuf>,
+    /// Set by the caller to stop the run (the user pressed Stop, a job was
+    /// cancelled): the running cell is interrupted and no further cell starts.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for RunOptions {
@@ -35,6 +40,44 @@ impl Default for RunOptions {
             kernel: None,
             parameters: None,
             write_to: None,
+            cancel: None,
+        }
+    }
+}
+
+/// While a run is in flight, interrupts its kernel once the cancel flag is
+/// set. A blocked `execute` cannot look at the flag itself.
+struct CancelWatcher {
+    done: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CancelWatcher {
+    fn spawn(session_id: &str, cancel: Arc<AtomicBool>) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let thread_done = Arc::clone(&done);
+        let session_id = session_id.to_string();
+        let handle = std::thread::spawn(move || {
+            while !thread_done.load(Ordering::SeqCst) {
+                if cancel.load(Ordering::SeqCst) {
+                    let _ = KernelManager::interrupt(&session_id);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        Self {
+            done,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for CancelWatcher {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
         }
     }
 }
@@ -84,6 +127,15 @@ pub fn run_all(
     // artifact exists even if the first cell fails.
     doc.save(&target)?;
 
+    let cancelled = || {
+        opts.cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    };
+    let _watcher = opts
+        .cancel
+        .clone()
+        .map(|flag| CancelWatcher::spawn(session_id, flag));
     let mut cells = Vec::new();
     let mut worst = ExecStatus::Ok;
     // Snapshot the cell list once; indices are stable for this run.
@@ -95,6 +147,9 @@ pub fn run_all(
         .collect();
 
     for (index, code) in plan {
+        if cancelled() {
+            return Err(NotebookError::Kernel("interrupted by user".into()));
+        }
         let outcome = KernelManager::execute(session_id, &code, opts.timeout)?;
         doc.set_outputs(index, &outcome.outputs, outcome.execution_count)?;
         doc.save(&target)?; // checkpoint after each cell
@@ -110,6 +165,9 @@ pub fn run_all(
         if stop {
             break;
         }
+    }
+    if cancelled() {
+        return Err(NotebookError::Kernel("interrupted by user".into()));
     }
 
     Ok(RunReport {

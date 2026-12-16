@@ -1,250 +1,141 @@
 ---
 name: research-pipeline
-description: "Full research pipeline: Workflow 1 (idea discovery) → implementation → Workflow 2 (auto review loop) → Workflow 3 (paper writing, optional). Goes from a broad research direction all the way to a polished PDF. Use when user says \"全流程\", \"full pipeline\", \"从找idea到投稿\", \"end-to-end research\", or wants the complete autonomous research lifecycle."
-argument-hint: [research-direction]
+description: "End-to-end research: idea discovery → experiments → independent review → paper (optional). Use when user says \"全流程\", \"full pipeline\", \"从找idea到投稿\", \"end-to-end research\"."
+argument-hint: [research-direction] [— resume]
 allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, WebSearch, WebFetch, LlmReview, Agent, Skill
 ---
 
 # Full Research Pipeline: Idea → Experiments → Submission
 
-End-to-end autonomous research workflow for: **$ARGUMENTS**
+End-to-end workflow for: **$ARGUMENTS**
+
+```
+/idea-discovery → /experiment-bridge → /experiment-audit → /auto-review-loop → /paper-writing (optional)
+   Workflow 1        Workflow 1.5         (advisory)          Workflow 2           Workflow 3
+```
+
+This skill sequences the stage skills and carries state between them. Each stage's procedure, gates and budgets live in its own skill; don't restate or bypass them here.
 
 ## Constants
 
-- **AUTO_PROCEED = true** — When `true`, Gate 1 auto-selects the top-ranked idea (highest pilot signal + novelty confirmed) and continues to implementation. When `false`, always waits for explicit user confirmation before proceeding.
-- **ARXIV_DOWNLOAD = false** — When `true`, `/research-lit` downloads the top relevant arXiv PDFs during literature survey. When `false` (default), only fetches metadata via arXiv API. Passed through to `/idea-discovery` → `/research-lit`.
-- **HUMAN_CHECKPOINT = false** — When `true`, the auto-review loops (Stage 4) pause after each round's review to let you see the score and provide custom modification instructions before fixes are implemented. When `false` (default), loops run fully autonomously. Passed through to `/auto-review-loop`.
-- **REVIEWER_DIFFICULTY = medium** — How adversarial the reviewer is. `medium` (default): standard review. `hard`: adds reviewer memory + debate protocol. `nightmare`: GPT reads repo directly via `reviewer exec` + memory + debate. Passed through to `/auto-review-loop`.
-- **AUTO_WRITE = false** — When `true`, automatically invoke Workflow 3 (`/paper-writing`) after Stage 5. Requires `VENUE` to be set. When `false` (default), Stage 5 generates `NARRATIVE_REPORT.md` and stops — user invokes `/paper-writing` manually.
-- **VENUE = ICLR** — Target venue for paper writing (Stage 6). Only used when `AUTO_WRITE=true`. Options: `ICLR`, `NeurIPS`, `ICML`, `CVPR`, `ACL`, `AAAI`, `ACM`, `IEEE_CONF`, `IEEE_JOURNAL`.
+- **AUTO_PROCEED = true** — selection checkpoints are informational (see below). `false` → ask and end the turn at each checkpoint.
+- **ARXIV_DOWNLOAD = false** — passed to `/idea-discovery` → `/research-lit`.
+- **HUMAN_CHECKPOINT = false** — passed to `/auto-review-loop` (pause after each review round).
+- **REVIEWER_DIFFICULTY = medium** — `medium` | `hard` | `nightmare`, passed to `/auto-review-loop`.
+- **CODE_REVIEW = true**, **BASE_REPO = false**, **COMPACT = false** — passed to `/experiment-bridge` (`COMPACT` also to `/idea-discovery`).
+- **AUTO_WRITE = false** — run `/paper-writing` after Stage 4; otherwise stop with `NARRATIVE_REPORT.md`.
+- **VENUE = (unset)** — `ICLR`, `NeurIPS`, `ICML`, `CVPR`, `ACL`, `AAAI`, `ACM`, `IEEE_CONF`, `IEEE_JOURNAL`. Needed only when Stage 5 begins; never guessed.
 
-> 💡 Override via argument, e.g., `/research-pipeline "topic" — AUTO_PROCEED: false, human checkpoint: true, difficulty: nightmare, auto_write: true, venue: NeurIPS`.
+> Override: `/research-pipeline "topic" — AUTO_PROCEED: false, difficulty: nightmare, code review: false, auto_write: true, venue: NeurIPS`
 
-## Overview
+## Checkpoint rule
 
-This skill chains the entire research lifecycle into a single pipeline:
+Resolve `AUTO_PROCEED` once and pass it to every nested workflow.
 
-```
-/idea-discovery → implement → /run-experiment → /auto-review-loop → /paper-writing (optional)
-├── Workflow 1 ──┤            ├────────── Workflow 2 ──────────────┤ ├── Workflow 3 ──┤
-```
+- **`true`:** a checkpoint is a progress update, not a question. State the result and the chosen next action, then continue in the same turn. Don't ask, sleep or wait for silence.
+- **`false`:** present the options, ask, and end the turn; resume only on an explicit reply.
 
-It orchestrates up to three major workflows plus the implementation bridge between them. Workflow 3 (paper writing) is optional and controlled by `AUTO_WRITE`.
+Never implement "ask, then continue if nobody answers" — once the turn ends, silence cannot resume the run.
 
-## Pipeline
+## Run state and resume
 
-### Stage 1: Idea Discovery (Workflow 1)
+Keep `refine-logs/PIPELINE_STATE.json`:
 
-If `RESEARCH_BRIEF.md` exists in the project root, it will be automatically loaded as detailed context (replaces one-line prompt). See `templates/RESEARCH_BRIEF_TEMPLATE.md`.
-
-Invoke the idea discovery pipeline:
-
-```
-/idea-discovery "$ARGUMENTS"
+```json
+{"run_id": "<direction-slug>-<date>", "phases": {
+  "idea-discovery": "pending", "experiment-bridge": "pending", "auto-review-loop": "pending",
+  "summary": "pending", "paper-writing": "pending"}, "gates": {}}
 ```
 
-This internally runs: `/research-lit` → `/idea-creator` → `/novelty-check` → `/research-review`
+Status per phase: `pending → running → done → accepted` (or `skipped`/`failed`). `done` means the stage wrote its artifact; `accepted` only when its gate passed, with the evidence recorded in `gates` (review trace path, verdict, or deterministic check):
 
-**Output:** `idea-stage/IDEA_REPORT.md` with ranked, validated, pilot-tested ideas.
+| Phase | Accepted when |
+|-------|---------------|
+| idea-discovery | an idea is selected with novelty check and review recorded in `idea-stage/IDEA_REPORT.md` |
+| experiment-bridge | the must-run jobs actually completed and their result files exist |
+| auto-review-loop | the loop's own termination rule ended in `ready` or `almost` |
+| summary | `NARRATIVE_REPORT.md` written |
+| paper-writing | `/paper-writing`'s submission checks passed |
 
-**🚦 Gate 1 — Human Checkpoint:**
+On `— resume`, read the file and start at the first phase that is not `accepted`/`skipped`; re-check the gate of any `done` phase before moving past it. With `AUTO_WRITE = false`, mark `paper-writing` `skipped` after `summary` is accepted.
 
-After `idea-stage/IDEA_REPORT.md` is generated, **pause and present the top ideas to the user**:
+An unattended schedule driving this run may restart a stalled stage (dead process, no progress), but never decides that work is good enough — every quality verdict comes from that stage's own reviewer gate.
 
-```
-📋 Idea Discovery complete. Top ideas:
+## Stages
 
-1. [Idea 1 title] — Pilot: POSITIVE (+X%), Novelty: CONFIRMED
-2. [Idea 2 title] — Pilot: WEAK POSITIVE (+Y%), Novelty: CONFIRMED
-3. [Idea 3 title] — Pilot: NEGATIVE, eliminated
-
-Recommended: Idea 1. Shall I proceed with implementation?
-```
-
-**If AUTO_PROCEED=false:** Wait for user confirmation before continuing. The user may:
-- **Approve an idea** → proceed to Stage 2.
-- **Pick a different idea** → proceed with their choice.
-- **Request changes** (e.g., "combine Idea 1 and 3", "focus more on X") → update the idea prompt with user feedback, re-run `/idea-discovery` with refined constraints, and present again.
-- **Reject all ideas** → collect feedback on what's missing, re-run Stage 1 with adjusted research direction. Repeat until the user commits to an idea.
-- **Stop here** → save current state to `idea-stage/IDEA_REPORT.md` for future reference.
-
-**If AUTO_PROCEED=true:** Present the top ideas, wait 10 seconds for user input. If no response, auto-select the #1 ranked idea (highest pilot signal + novelty confirmed) and proceed to Stage 2. Log: `"AUTO_PROCEED: selected Idea 1 — [title]"`.
-
-> ⚠️ **This gate waits for user confirmation when AUTO_PROCEED=false.** When `true`, it auto-selects the top idea after presenting results. The rest of the pipeline (Stages 2-4) is expensive (GPU time + multiple review rounds), so set `AUTO_PROCEED=false` if you want to manually choose which idea to pursue.
-
-### Stage 2: Implementation
-
-Once the user confirms which idea to pursue:
-
-1. **Read the idea details** from `idea-stage/IDEA_REPORT.md` (hypothesis, experimental design, pilot code) *(fall back to `./IDEA_REPORT.md` if not found)*
-
-2. **Implement the full experiment**:
-   - Extend pilot code to full scale (multi-seed, full dataset, proper baselines)
-   - Add proper evaluation metrics and logging (wandb if configured)
-   - Write clean, reproducible experiment scripts
-   - Follow existing codebase conventions
-
-3. **Code review**: Before deploying, do a self-review:
-   - Are all hyperparameters configurable via argparse?
-   - Is the random seed fixed and controllable?
-   - Are results saved to JSON/CSV for later analysis?
-   - Is there proper logging for debugging?
-
-### Stage 3: Deploy Experiments (Workflow 2 — Part 1)
-
-Deploy the full-scale experiments. **Route by job count**:
-
-**Small batch (≤5 jobs)** — direct deployment:
-```
-/run-experiment [experiment command]
-```
-
-**Large batch (≥10 jobs, multi-seed sweeps, teacher→student chains)** — `experiment-bridge` (Workflow 1.5) drives `/run-experiment` wave by wave: launch a wave, drain it via `/monitor-experiment`, then launch the next. Per-job status lives in `EXPERIMENT_TRACKER.md` so an interrupted run resumes from the tracker.
-
-**What this does:**
-- Check GPU availability on configured servers
-- Sync code to remote server
-- Launch experiments in screen sessions with proper CUDA_VISIBLE_DEVICES
-- Verify experiments started successfully
-
-**Monitor progress:**
+### Stage 1: Idea discovery
 
 ```
-/monitor-experiment [server]
+/idea-discovery "$ARGUMENTS" — AUTO_PROCEED: $AUTO_PROCEED
 ```
 
-Wait for experiments to complete. Collect results.
+Produces `idea-stage/IDEA_REPORT.md` plus, for the top idea, `refine-logs/FINAL_PROPOSAL.md` and `refine-logs/EXPERIMENT_PLAN.md`. (`RESEARCH_BRIEF.md` in the project root is picked up there.)
 
-### Stage 4: Auto Review Loop (Workflow 2 — Part 2)
+**Gate 1 — idea selection.** Show the top ideas with pilot signal and novelty status.
+- `AUTO_PROCEED = true`: "Selected Idea 1 — [title]. Continuing to Stage 2." and continue.
+- `AUTO_PROCEED = false`: recommend one and end the turn. The user may approve, pick another, ask for changes (re-run `/idea-discovery` with the feedback), reject all (re-run with an adjusted direction), or stop (state stays in `IDEA_REPORT.md`).
 
-Once initial results are in, start the autonomous improvement loop:
+Stages 2–3 spend GPU time and review rounds; set `AUTO_PROCEED = false` for a human decision before that.
+
+### Stage 2: Experiments
 
 ```
-/auto-review-loop "$ARGUMENTS — [chosen idea title], difficulty: $REVIEWER_DIFFICULTY"
+/experiment-bridge "$CHOSEN_IDEA_TITLE" — code review: $CODE_REVIEW, base repo: $BASE_REPO, compact: $COMPACT
 ```
 
-**What this does (within the resolved review budget; balanced: up to 4 rounds):**
-1. the reviewer reviews the work (score, weaknesses, minimum fixes)
-2. Claude Code implements fixes (code changes, new experiments, reframing)
-3. Deploy fixes, collect new results
-4. Re-review → use `/auto-review-loop` Phase B exact verdict and blocking-issue rule, within its resolved finite round budget (balanced: 4). Scores are advisory.
+It implements the plan, reviews the code, runs sanity then the full suite through `/run-experiment` (batches included), collects results into `refine-logs/EXPERIMENT_RESULTS.md` and the tracker, and plans ablations when results are positive. Wait for its handoff.
 
-**Output:** `review-stage/AUTO_REVIEW.md` with full review history and final assessment.
+Then run `/experiment-audit` once. It is advisory: WARN/FAIL tags travel with the claims into Stage 3; the pipeline does not stop.
 
-### Stage 5: Research Summary & Writing Handoff
+### Stage 3: Review loop
 
-After the auto-review loop completes, prepare the handoff for paper writing.
+```
+/auto-review-loop "$ARGUMENTS — [chosen idea], difficulty: $REVIEWER_DIFFICULTY, human checkpoint: $HUMAN_CHECKPOINT — generate claims from results"
+```
 
-**Step 1:** Write a final research status report (same as before).
+The loop owns its reviewer calls, round budget and termination rule, and at the end runs `/result-to-claim` → `CLAIMS_FROM_RESULTS.md`. Output: `review-stage/AUTO_REVIEW.md`. If it ends without `ready`/`almost`, report the actual verdict, termination reason and open blockers; don't restart it or describe the review as passed. A `verdict: REVIEW_UNAVAILABLE` claims file stays unadjudicated.
 
-**Step 2:** Generate `NARRATIVE_REPORT.md` from:
-- `IDEA_REPORT.md` (chosen idea, hypothesis, novelty justification)
-- Implementation details from the repo
-- Experiment configs and final results
-- `AUTO_REVIEW.md` (review history, weaknesses fixed, remaining limitations)
+### Stage 4: Summary and writing handoff
 
-The narrative report must contain:
-- Problem statement and core claim
-- Method summary
-- Key quantitative results with evidence for each claim
-- Figure/table inventory (which exist, which need manual creation)
-- Limitations and remaining follow-up items
+Write `NARRATIVE_REPORT.md` from the chosen idea, the implementation, experiment configs and final results, `AUTO_REVIEW.md` and `CLAIMS_FROM_RESULTS.md`. It contains: problem and core claim; method summary; key quantitative results with the evidence file for each claim and its integrity tag; figure/table inventory (existing vs to be made); limitations and open items.
 
-**Output:** `NARRATIVE_REPORT.md` + research pipeline report.
+Append the pipeline report:
 
 ```markdown
 # Research Pipeline Report
-
-**Direction**: $ARGUMENTS
-**Chosen Idea**: [title]
-**Date**: [start] → [end]
-**Pipeline**: idea-discovery → implement → run-experiment → auto-review-loop
-
-## Journey Summary
-- Ideas generated: X → filtered to Y → piloted Z → chose 1
-- Implementation: [brief description of what was built]
-- Experiments: [number of GPU experiments, total compute time]
-- Review rounds: N/MAX_ROUNDS, final verdict: [ready/almost/not_ready/unavailable], termination reason: [...], advisory score: X/10
-
-## Writing Handoff
-- NARRATIVE_REPORT.md: ✅ generated
-- Venue: [VENUE or "not set — run /paper-writing manually"]
-- Manual figures needed: [list or "none"]
-
-## Remaining TODOs (if any)
-- [items flagged by reviewer that weren't addressed]
+**Direction** / **Chosen idea** / **Dates**
+## Journey
+- Ideas: generated X → filtered Y → piloted Z → chose 1
+- Implementation: …
+- Experiments: N runs, total GPU-hours
+- Review: N rounds, final verdict, termination reason, advisory score
+- Integrity audit: PASS / WARN / FAIL / not run
+## Writing handoff
+- NARRATIVE_REPORT.md; venue (or "not set"); manual figures needed
+## Remaining TODOs
 ```
 
-### Stage 6: Paper Writing (Workflow 3 — Optional)
+### Stage 5: Paper writing (only if `AUTO_WRITE = true`)
 
-**Skip this stage if `AUTO_WRITE=false` (default).** Present the `/paper-writing` command for manual use:
+Otherwise print: `/paper-writing "NARRATIVE_REPORT.md" — venue: <VENUE>, AUTO_PROCEED: $AUTO_PROCEED` and finish.
 
-```
-📝 Research complete. To write the paper:
-/paper-writing "NARRATIVE_REPORT.md" — venue: ICLR
-```
-
-**If `AUTO_WRITE=true`:**
-
-🚦 **Gate 2 — Writing Checkpoint:**
+The venue binds here. If it is missing — or manual figures are still needed — ask when `AUTO_PROCEED = false`; when `true`, record "paper writing deferred (venue not set / manual figures: …)", leave the phase pending, and finish cleanly for a later resume. Then:
 
 ```
-📝 Research pipeline complete. Ready for Workflow 3.
-
-- Venue: [VENUE]
-- Input: NARRATIVE_REPORT.md
-- Manual figures required: [list or none]
-- Next step: /paper-writing "NARRATIVE_REPORT.md — venue: [VENUE]"
-
-Proceeding with paper writing...
+/paper-writing "NARRATIVE_REPORT.md" — venue: $VENUE, AUTO_PROCEED: $AUTO_PROCEED
 ```
 
-Checks before proceeding:
-- If `VENUE` is missing → stop and ask. Do NOT silently use a default venue.
-- If manual figures are required → pause and list them. Wait for user to add them.
+When it finishes, add to the report the final PDF path, improvement scores and remaining issues.
 
-Then invoke:
+Follow `../shared-references/output-versioning.md`, `../shared-references/output-manifest.md` and `../shared-references/output-language.md` for all outputs.
 
-```
-/paper-writing "NARRATIVE_REPORT.md" — venue: $VENUE
-```
+## Rules
 
-This delegates to Workflow 3 which handles its own phases:
-`/paper-plan → /paper-figure → /paper-write → /paper-compile → /auto-paper-improvement-loop`
+- Track GPU-hours across the whole run and flag when nearing the user's limit.
+- If a stage fails (no viable idea, experiments crash, review stuck), report what happened and the options; don't force the next stage.
 
-When Workflow 3 finishes, update the pipeline report with:
-- Paper writing completion status
-- Final PDF path (`paper/main.pdf`)
-- Improvement scores (round 0 → round N)
-- Remaining issues
-
-**Output:** `paper/` directory with LaTeX source, compiled PDF, and `PAPER_IMPROVEMENT_LOG.md`.
-
-## Output Protocols
-
-> Follow these shared protocols for all output files:
-> - **[Output Versioning Protocol](../shared-references/output-versioning.md)** — write timestamped file first, then copy to fixed name
-> - **[Output Manifest Protocol](../shared-references/output-manifest.md)** — log every output to MANIFEST.md
-> - **[Output Language Protocol](../shared-references/output-language.md)** — respect the project's language setting
-
-## Key Rules
-
-- **Large file handling**: If the Write tool fails due to file size, immediately retry using Bash (`cat << 'EOF' > file`) to write in chunks. Do NOT ask the user for permission — just do it silently.
-
-- **Human checkpoint after Stage 1 is controlled by AUTO_PROCEED.** When `false`, do not proceed without user confirmation. When `true`, auto-select the top idea after presenting results.
-- **Stages 2-4 can run autonomously** once the user confirms the idea. This is the "sleep and wake up to results" part.
-- **If Stage 4 ends without a valid ready/almost assessment**, report the actual verdict, termination reason, and remaining blockers. Do not automatically restart the review loop or claim review passed.
-- **Budget awareness**: Track total GPU-hours across the pipeline. Flag if approaching user-defined limits.
-- **Documentation**: Every stage updates its own output file. The full history should be self-contained.
-- **Fail gracefully**: If any stage fails (no good ideas, experiments crash, review loop stuck), report clearly and suggest alternatives rather than forcing forward.
-
-## Typical Timeline
-
-| Stage | Duration | Can sleep? |
-|-------|----------|------------|
-| 1. Idea Discovery | 30-60 min | Yes if AUTO_PROCEED=true |
-| 2. Implementation | 15-60 min | Yes (autonomous after Gate 1) |
-| 3. Deploy | 5 min + experiment time | Yes ✅ |
-| 4. Auto Review | 1-4 hours (depends on experiments) | Yes ✅ |
-
-**Sweet spot**: Run Stage 1-2 in the evening, launch Stage 3-4 before bed, wake up to a reviewed paper.
+| Stage | Typical duration |
+|-------|------------------|
+| 1. Idea discovery | 30–60 min |
+| 2. Experiments | 30–120 min + run time |
+| 3. Review loop | 1–4 h, depending on experiments |

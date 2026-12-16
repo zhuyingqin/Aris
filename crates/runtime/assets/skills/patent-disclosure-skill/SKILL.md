@@ -1,10 +1,10 @@
 ---
 name: patent-disclosure-skill
-description: "中国专利技能：挖掘专利点与编写交底书（发明/实用/外观），把已有交底改写成申请文件四件套，也可按材料交底申请一起做，按著录字段检索公布公告，通俗解读专利，基于已读库打开专利地图，对照审查口径出政策简报，辅助审查答复。| China patents skill: mine patent points and draft disclosures, rewrite an existing disclosure into application documents, or chain disclosure-then-application from inventor materials in one pass (ask when facts are missing; at most three issue-list rounds), search CNIPA bibliographic records, explain patents, open a local patent map from interpreted notes, brief examination-policy changes, and assist office-action responses."
+description: "中国专利：挖掘专利点、写交底书（发明/实用/外观）、交底→申请文件四件套、CNIPA 著录检索、专利解读、专利地图、政策简报、审查答复。Use for \"交底书\", \"专利挖掘\", \"申请底稿\", \"读专利\", \"审查意见\"."
 version: "4.13.0"
 user-invocable: true
 argument-hint: "[可选：项目路径 / 交底书 / 申请底稿 / 交底申请一起做 / 专利检索 / 专利号或 PDF / 专利地图 / 专利围栏 / 政策简报 / 审查答复]"
-allowed-tools: Read, Write, Edit, Grep, Glob, WebSearch, Bash
+allowed-tools: read_file, write_file, edit_file, grep_search, glob_search, WebSearch, WebFetch, bash, LlmReview, AskUserQuestion
 ---
 
 # 中国专利技能
@@ -90,8 +90,9 @@ skills/patent-exam-policy/        # 政策简报（技能进化为旁路）
 
 ## SomniQ integration
 
-- Use the Skill tool to load this router, then Read the selected nested SKILL.md. Resolve all nested paths against this skill's active installation directory, or `<cache_dir>/skills/patent-disclosure-skill/` from the helper resolution preamble. Never resolve them against the project by accident.
-- Keep invention materials and generated drafts local. Do not publish, commit, push, or upload them without explicit user authorization. Public searches should use minimal generic terms, not unpublished draft text.
-- Preserve SomniQ's independent Reviewer workflow. Do not represent self-review as independent review or promise a grant.
-- Python, browser, document, CAD, OCR and map dependencies are optional per workflow. Read requirements.txt and the selected subskill requirements before running helpers; report missing dependencies accurately. Do not claim a helper ran when it did not.
-- The bundled distribution omits upstream demonstration cases and test fixtures. Work from the user's real local materials; never fabricate missing technical facts.
+- **Relation to `/patent-pipeline`**: this pack owns Chinese-practice work (交底书, 交底 → 四件套, CNIPA 检索, 解读, 地图, 政策, 审查答复). Multi-jurisdiction (CN/US/EP) drafting with examiner review is `/patent-pipeline` → `/patent-novelty` + `/patent-draft`; do not run both on the same case without the user choosing.
+- Load this router with the Skill tool, then `read_file` the selected nested SKILL.md. Resolve nested paths against `$ARIS_CACHE_DIR/skills/patent-disclosure-skill/` (or this skill's active install directory), never against the project.
+- Keep invention materials and drafts local; publishing, committing, pushing or uploading needs the user's explicit approval. Public searches use minimal generic terms, not unpublished draft text.
+- Reviews of drafts go through `LlmReview`; never present self-review as independent review, and never promise a grant.
+- Dependencies are optional per workflow and not auto-installed. The `requirements*.txt` files are not shipped in the bundle; the core set is `python-docx latex2mathml PyYAML mammoth python-pptx pymupdf`, with `playwright` (uses system Chrome/Edge) for CNIPA crawling and figure rendering; patent-oa adds `sqlite-vec numpy sentence-transformers`, patent-map `fastembed`, STEP views `cadquery cairosvg`. `vendor/mermaid.min.js` is not shipped either, so `mermaid_render.py` is unavailable — draw flowcharts another way. Report missing dependencies accurately and never claim a helper ran when it did not.
+- Upstream demonstration cases and test fixtures are omitted. Work from the user's real materials; never fabricate missing technical facts.

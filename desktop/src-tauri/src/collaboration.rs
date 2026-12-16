@@ -87,6 +87,9 @@ pub(super) fn bind(
         );
 }
 
+/// Time a child has after its turn budget to deliver before it is cut off.
+const CHILD_DELIVERY_GRACE_SECS: u64 = 90;
+
 // No shells, file mutation, paid generation, arbitrary MCP or delegation.
 // The only coordination action separately added is send_message to /root.
 const CHILD_TOOLS: &[&str] = &[
@@ -146,6 +149,12 @@ pub(super) fn execute(
                 return Err("only this parent's children can be addressed".into());
             }
             let followup = name == "followup_task";
+            if followup {
+                // Waking an idle child takes a working slot, as a new one would.
+                host.control
+                    .ensure_can_start(&target.session_id)
+                    .map_err(|e| e.to_string())?;
+            }
             let receipt = host
                 .control
                 .send(SendRequest {
@@ -416,7 +425,12 @@ impl Host {
             .info(&handle.session_id)
             .and_then(|i| i.task)
             .ok_or("missing delegation contract")?;
-        let deadline = Instant::now() + Duration::from_secs(task.max_seconds);
+        // The turn's own time budget is `max_seconds`: then the child gets a
+        // delivery checkpoint and can still report and save what it found.
+        // Only after the grace period is it cut off. A deadline equal to the
+        // budget cancelled the child at the moment it should have delivered.
+        let deadline =
+            Instant::now() + Duration::from_secs(task.max_seconds + CHILD_DELIVERY_GRACE_SECS);
         let _binding = crate::chat_events::bind_session_event_dir(
             &handle.session_id,
             crate::agent_threads::agents_dir(&self.sessions_dir),
@@ -461,7 +475,7 @@ impl Host {
         };
         let policy =
             aris_chat::permission_policy_for_tools(self.tool_specs.clone(), self.permission);
-        let prompt=vec![format!("You are a read-only research child in {}. Complete only the delegated contract. Do not mutate files, run commands, contact people, spawn agents, change models or act as the formal Reviewer. Use send_message to target /root when you need to coordinate with your parent; this does not start a new parent turn. Use supplied evidence and read-only tools; report exact evidence locations, uncertainty and stopping conditions. Return a concise summary with findings, evidence and limitations. Stop at the contract's budget. Reason: {}",self.context.current_dir().display(),task.reason)];
+        let prompt=vec![format!("You are a read-only research child in {}. Complete only the delegated contract with the supplied evidence and your read-only tools; you are not the formal Reviewer. Use send_message to target /root when you need to coordinate with your parent; this does not start a new parent turn. Return a concise summary with findings, exact evidence locations and limitations, and stop at the contract's budget. Reason: {}",self.context.current_dir().display(),task.reason)];
         let runtime = aris_chat::build_conversation_runtime(
             session,
             self.config.clone(),
@@ -621,6 +635,16 @@ impl aris_executor::StreamObserver for ChildObserver {
         self.cancel.load(Ordering::SeqCst)
             || self.parent_cancel.load(Ordering::SeqCst)
             || Instant::now() >= self.deadline
+    }
+    fn cancel_probe(&self) -> Option<aris_executor::CancelProbe> {
+        let cancel = Arc::clone(&self.cancel);
+        let parent_cancel = Arc::clone(&self.parent_cancel);
+        let deadline = self.deadline;
+        Some(Arc::new(move || {
+            cancel.load(Ordering::SeqCst)
+                || parent_cancel.load(Ordering::SeqCst)
+                || Instant::now() >= deadline
+        }))
     }
     fn on_tool_call(&mut self, id: &str, name: &str, _input: &str) -> Result<(), RuntimeError> {
         if self.is_cancelled() || !self.control.is_current_turn(&self.session, &self.turn) {

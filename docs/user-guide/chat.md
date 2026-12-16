@@ -226,14 +226,16 @@ SomniQ Studio 的核心机制：执行模型完成工作后，由 **另一个模
 
 | 类别 | 技能 |
 | --- | --- |
-| 文献调研 | `research-lit`、`literature-search`、`literature-screen`、`literature-evidence`、`arxiv`、`openalex`、`novelty-check`、`research-wiki`、`wiki-enrich` |
+| 文献调研 | `research-lit`、`literature-search`、`literature-screen`、`literature-evidence`、`arxiv`、`openalex`、`novelty-check` |
 | 选题与规划 | `idea-creator`、`idea-discovery`、`research-refine`、`experiment-plan`、`formula-derivation`、`research-pipeline` |
 | 实验 | `experiment-bridge`、`run-experiment`、`monitor-experiment`、`training-check`、`analyze-results`、`result-to-claim`、`ablation-planner`、`experiment-audit`、`dse-loop` |
-| 论文写作 | `paper-plan`、`paper-write`、`paper-writing`、`paper-compile`、`paper-figure`、`figure-spec`、`mermaid-diagram`、`latex-diagrams`、`overleaf-sync` |
+| 论文写作 | `paper-plan`、`paper-write`、`paper-writing`、`paper-compile`、`latex-diagrams`、`overleaf-sync` |
 | 审查与修订 | `research-review`、`auto-review-loop`、`auto-paper-improvement-loop`、`kill-argument`、`citation-audit`、`paper-claim-audit`、`proof-checker`、`proof-writer`、`rebuttal`、`resubmit-pipeline` |
 | 学术报告 | `paper-slides`、`paper-talk`、`slides-polish` |
-| 专利与软著 | `patent-disclosure-skill`（中国专利）、`patent-draft`、`patent-novelty`、`patent-pipeline`、`soft-copyright` |
+| 专利与软著 | `patent-disclosure-skill`（中国专利）、`patent-draft`、`patent-novelty`、`patent-pipeline`、`soft-copyright`。属于“知识产权”官方插件，默认关闭，需先在 **设置 → 插件** 开启 |
 | 其他 | `grant-proposal`（基金申请）、`render-html`、`web-design` |
+
+画图只走 SomniQ 自带的路线：LaTeX 里的示意图用 `latex-diagrams`（TikZ），插画和场景图用 SomniImage，数据图由模型按真实数据写绘图代码。
 
 在 **设置 → 插件 → 技能** 中可以浏览技能说明，也可以安装受管技能（如 PPT Master）。
 
