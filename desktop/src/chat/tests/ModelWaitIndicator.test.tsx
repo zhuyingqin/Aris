@@ -154,15 +154,21 @@ describe("compaction progress", () => {
 });
 
 describe("ModelWaitIndicator", () => {
-  it("says the history is being compacted, with its own clock", () => {
+  it("shows one quiet line during compaction and removes it automatically", () => {
     vi.useFakeTimers();
+    useStore.setState({ language: "cn" });
     const turn = applyCompactionProgress(streamingTurn([], Date.now()), "started", Date.now());
-    renderTurn(turn);
-    act(() => { vi.advanceTimersByTime(2_000); });
-    expect(screen.getByText("Compacting context ·")).toBeTruthy();
-    expect(screen.getByText("0:02")).toBeTruthy();
-    expect(screen.getByText(/earlier history is being summarized/)).toBeTruthy();
-    expect(screen.queryByText(/Waiting for the model/)).toBeNull();
+    const view = renderTurn(turn);
+    expect(screen.queryByText("正在压缩…")).toBeNull();
+    act(() => { vi.advanceTimersByTime(90_000); });
+    expect(screen.getByRole("status").textContent).toBe("正在压缩…");
+    expect(screen.queryByText("1:30")).toBeNull();
+    expect(screen.queryByText(/等待模型响应/)).toBeNull();
+    view.rerender(
+      <ChatMessage turn={applyCompactionProgress(turn, "finished")} canRetry={false}
+        onEdit={() => undefined} onRetry={() => undefined} onContinue={() => undefined} />,
+    );
+    expect(screen.queryByText("正在压缩…")).toBeNull();
   });
 
   it("stops promising that reasoning just takes a while past the 10-minute limit", () => {

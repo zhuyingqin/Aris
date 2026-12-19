@@ -98,7 +98,7 @@ Chat 只保留与领域无关的底层能力：回合循环、工具调用与路
 | --- | --- | --- | --- |
 | Chat 内核 | 回合循环、动态路由与 ToolSearch、权限、压缩、会话存储与 `session_search`、`memory`、多 Agent（spawn/wait/followup）、电脑操作、文件与 Shell 工具、Web 检索与抓取、Skill 加载器、MCP 客户端、`AskUserQuestion`、`TodoWrite`、独立 Reviewer 循环与 `LlmReview` 后端、通用系统提示词 | 不能 | 进程内 |
 | 应用核心服务 | 项目、账号与会员、编辑历史、插件宿主与信任锚、定时任务、批量作业、研究证据库（`ProjectEvidenceSearch`、`LibraryRetrieve`、`Retrieval*`、知识库、证据账本）、PDF 阅读 | 不能 | 进程内 |
-| 官方插件包 | 写作、演示、构思与调研、实验、理论、知识产权、文档、文献检索、LaTeX、Figures、邮箱、研究团队、多机算力 | 能，默认按档位开启 | 进程内，编译进应用 |
+| 官方插件包 | 写作、演示、构思与调研、实验、理论、专利与软著、文档、文献检索、LaTeX、Figures、邮箱、研究团队、多机算力 | 能，默认按档位开启 | 进程内，编译进应用 |
 | 用户插件 | MCP 服务 + 页面 + Skill + 审查细则，例如选刊助手 | 能 | MCP 子进程、沙箱页面 |
 
 判断一样东西归哪层，按顺序问三个问题：
@@ -232,7 +232,7 @@ Chat 只保留与领域无关的底层能力：回合循环、工具调用与路
 | 实验 | experiment-plan、experiment-bridge、experiment-audit、run-experiment、monitor-experiment、training-check、analyze-results、ablation-planner、result-to-claim、dse-loop | — |
 | 多机算力（已有官方插件） | distributed-verification | 实验 |
 | 理论 | formula-derivation、proof-writer、proof-checker、lean-formalize | — |
-| 知识产权（官方插件 `ip`，默认关闭） | patent-disclosure-skill、patent-draft、patent-novelty、patent-pipeline、soft-copyright | — |
+| 专利与软著（官方插件 `ip`，默认关闭） | patent-disclosure-skill、patent-draft、patent-novelty、patent-pipeline、soft-copyright | — |
 | 研究团队（已有官方插件） | research-team | — |
 | 通用（不分包，内核保留） | web-design、somniq-plugin-development | — |
 
@@ -352,7 +352,7 @@ D1–D9 按建议值执行。与设计不同的地方都在下面写明。
 
 - **删除知识库 Skill**：`research-wiki`、`wiki-enrich`，以及只为它们服务的 `research_wiki.py`、`verify_wiki_coverage.sh`、`capture_filter.py`、`shared-references/wiki-helper-resolution.md`、`capture-antipatterns.md`。原因是它们把论文写进项目里的 `research-wiki/`，与产品的文献库、知识库（`LiteratureLibraryUpsert`、`KnowledgeUpsert`）并存，论文进了 wiki 却不在文献库里。另有 12 个 Skill 与共享参考资料中提到 wiki 的段落一并删除，`literature-evidence` 去掉 `wiki` 方案。
 - **画图只留 SomniQ 自带**：删除上游 ARIS 的 `paper-figure`、`figure-spec`、`mermaid-diagram` 及 `figure_renderer.py`、`paper_illustration_image2.py` 两个垫片。保留 SomniQ 自写的 `latex-diagrams`（TikZ）和 `SomniImage` 工具。`paper-writing` 的图表阶段改为按真实结果写绘图代码、LaTeX 表格，示意图走 `/latex-diagrams` 或 `SomniImage`；`ILLUSTRATION` 默认值改为 `tikz`。系统提示的图示段落只保留"聊天回答里用 mermaid 代码块"。研究团队 figure 角色只带 `latex-diagrams`。
-- **专利改为官方插件 `ip`（知识产权）**：5 个专利与软著 Skill 从 Skill 包移到 `BuiltinManifest`，默认关闭、按项目开关，插件页有卡片（中英西三语）。没有工具，只有 Skill；关闭时不出能力卡、不送描述、调用返回"插件已关闭"。安装包体积不变（专利资源约 5.7 MB 仍随应用发布），这是用户的选择：插件包目前只能从本地文件夹安装。
+- **专利改为官方插件 `ip`（专利与软著，原名知识产权）**：5 个专利与软著 Skill 从 Skill 包移到 `BuiltinManifest`，默认关闭、按项目开关，插件页有卡片（中英西三语）。没有工具，只有 Skill；关闭时不出能力卡、不送描述、调用返回"插件已关闭"。安装包体积不变（专利资源约 5.7 MB 仍随应用发布），这是用户的选择：插件包目前只能从本地文件夹安装。
 - **修了一处连带问题**：桌面路由原来传入全部官方包，靠"工具不在目录里"判断插件已关；`ip` 没有工具，会被误判为已接入。现在桌面路由改用 `connected_agent_packs`，按插件开关过滤。
 
 实测：内置 Skill 59 → 54 个；全部官方包开启时常驻 Skill 文本 2,690 → 2,355 字符（默认安装下 `ip` 关闭，还要再少一张卡）；评测 80 条，工具命中 972‰，Skill 描述可见 972‰ → 985‰；路由快照不变。

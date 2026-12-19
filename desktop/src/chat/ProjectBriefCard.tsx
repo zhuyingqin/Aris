@@ -408,6 +408,7 @@ export default function ProjectBriefCard({
   onReviewEnabledChange,
   contextUsed,
   contextMax,
+  compactionBudget,
   agentTasks,
   glances,
   backgroundProcesses = [],
@@ -429,6 +430,7 @@ export default function ProjectBriefCard({
   /** This chat's context window use; `null`/absent hides the row. */
   contextUsed?: number;
   contextMax?: number | null;
+  compactionBudget?: number | null;
   agentTasks?: ReactNode;
   /** Plugin glances (the `chat.brief` slot). */
   glances?: ReactNode;
@@ -531,7 +533,9 @@ export default function ProjectBriefCard({
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(context.percent)}
-          title={`${copy.context}: ${formatTokens(contextUsed ?? 0)} / ${formatTokens(contextMax)} tokens`}
+          title={[`${copy.context}: ${formatTokens(contextUsed ?? 0)} / ${formatTokens(contextMax)} tokens`,
+            compactionBudget ? `${tr(language, "自动压缩阈值", "Auto-compaction threshold", "Umbral de compactación")} ${compactionBudget / 1000}K` : "",
+          ].filter(Boolean).join(" · ")}
         >
           <span>{copy.contextShort}</span>
           <small>{`${formatTokens(contextUsed ?? 0)} / ${formatTokens(contextMax)}`}</small>

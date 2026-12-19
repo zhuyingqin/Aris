@@ -45,6 +45,17 @@ afterEach(() => {
 });
 
 describe("ChatComposer textarea and attachments", () => {
+  it.each(["papers.json", "runs.CSV"])("keeps the entire native table %s for local tools", async (name) => {
+    attachmentApiMocks.isTauri.mockReturnValue(true);
+    const path = `.somniq/uploads/123-${name}`;
+    attachmentApiMocks.chatImportAttachmentData.mockResolvedValue({ name, path, bytes: 4 });
+    const file = new File(["data"], name, { type: "text/plain" });
+    const attachment = await attachmentFromFile(file);
+    expect(attachment.path).toBe(path);
+    expect(attachment.content).toBeUndefined();
+    expect(Array.from(attachmentApiMocks.chatImportAttachmentData.mock.calls[0][1])).toEqual([100, 97, 116, 97]);
+  });
+
   it("caps composer auto-growth and enables textarea scrolling", () => {
     const textarea = document.createElement("textarea");
     Object.defineProperty(textarea, "scrollHeight", { configurable: true, value: 240 });
@@ -164,38 +175,6 @@ describe("ChatComposer textarea and attachments", () => {
       path: ".somniq/uploads/789-diagram.webp",
       mimeType: "image/webp",
     });
-  });
-
-  it("allows the context compaction notice to be dismissed", async () => {
-    const user = userEvent.setup();
-    const onContextStatusDismiss = vi.fn();
-    render(
-      <ChatComposer
-        input=""
-        commands={[]}
-        skills={[]}
-        attachments={[]}
-        busy={false}
-        ready
-        editing={false}
-        contextStatus={{
-          kind: "compacted",
-          message: "Context was compacted automatically.",
-          detail: "Earlier messages were summarized.",
-        }}
-        onContextStatusDismiss={onContextStatusDismiss}
-        onInputChange={() => undefined}
-        onAttachmentsChange={() => undefined}
-        onSubmit={() => undefined}
-        onStop={() => undefined}
-        onCancelEdit={() => undefined}
-        onHeightChange={() => undefined}
-      />,
-    );
-
-    await user.click(screen.getByRole("button", { name: "Dismiss context notice" }));
-
-    expect(onContextStatusDismiss).toHaveBeenCalledOnce();
   });
 
   it("queues with Enter while answering and lets queued messages be edited, removed or resumed", async () => {

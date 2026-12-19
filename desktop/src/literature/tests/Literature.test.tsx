@@ -2245,6 +2245,26 @@ describe("Literature library", () => {
     expect(saved.projectionMetadata?.hiddenSearchRunIds).toEqual(["run-grounded"]);
   });
 
+  it("filters long saved search lists by name or query without changing the library", async () => {
+    const library = fixtureLibrary();
+    library.searches = Array.from({ length: 8 }, (_, index) => ({
+      id: `saved-${index}`, name: `Topic ${index}`, query: `Catalyst ${index}`,
+      sources: ["scopus"], ranAt: "2026-06-03T00:00:00.000Z", resultCount: 1, newCount: 1,
+    }));
+    mocks.literatureLoad.mockResolvedValue(library);
+    render(<Literature />);
+    const filter = await screen.findByLabelText("筛选已保存的搜索…");
+    fireEvent.change(filter, { target: { value: "catalyst 3" } });
+    expect(screen.getByText("Topic 3")).toBeTruthy();
+    expect(screen.queryByText("Topic 2")).toBeNull();
+    fireEvent.change(filter, { target: { value: "topic 2" } });
+    expect(screen.getByText("Topic 2")).toBeTruthy();
+    fireEvent.change(filter, { target: { value: "missing" } });
+    expect(screen.getByText("没有匹配的搜索")).toBeTruthy();
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(document.querySelectorAll(".lit-search-row")).toHaveLength(8);
+  });
+
   it("deletes a saved search from the inline action and reports the result", async () => {
     const user = userEvent.setup();
     const library = fixtureLibrary();

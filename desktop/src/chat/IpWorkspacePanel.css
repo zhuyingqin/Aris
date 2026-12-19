@@ -1,0 +1,94 @@
+/* Patents & copyright side panel. Layers by surface, not outlines. */
+.ip-panel {
+  --art: #e5804e;
+  display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; overflow-y: auto;
+  padding: 12px 14px 18px; color: var(--text); font-size: 12.5px;
+}
+.ip-panel-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ip-panel-art {
+  flex: none; width: 64px; height: 40px; border-radius: 10px; overflow: hidden; display: grid; place-items: center;
+  background: linear-gradient(150deg, color-mix(in srgb, var(--art) 26%, var(--bg-2)), color-mix(in srgb, var(--art) 8%, var(--bg-2)));
+}
+.ip-panel-art { position: relative; }
+.ip-panel-art .official-art-svg { position: absolute; left: 50%; top: 50%; width: 100px; height: 50px; max-width: none; transform: translate(-50%, -50%); }
+.ip-panel-title { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.ip-panel-title strong { font-size: 14px; font-weight: 700; }
+.ip-panel-title span { color: var(--text-dim); font-size: 11.5px; }
+.ip-icon-btn {
+  display: inline-grid; place-items: center; width: 28px; height: 28px; flex: none; padding: 0;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text-dim); cursor: pointer;
+}
+.ip-icon-btn:hover:not(:disabled) { background: var(--bg-2); color: var(--text); }
+.ip-icon-btn:disabled { cursor: default; }
+
+.ip-muted { margin: 0; color: var(--text-dim); line-height: 1.6; }
+.ip-error { margin: 0; padding: 8px 10px; border-radius: 8px; color: var(--red); background: color-mix(in srgb, var(--red) 8%, transparent); }
+
+.ip-card { display: grid; gap: 10px; padding: 12px; border-radius: 12px; background: var(--bg-2); min-width: 0; }
+.ip-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }
+.ip-card-head strong { font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.ip-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; flex: none; }
+.ip-chip {
+  padding: 1px 7px; border-radius: 999px; background: var(--bg-3); color: var(--text-dim);
+  font-size: 10.5px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ip-chip.is-ok { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.ip-progress { height: 4px; border-radius: 99px; background: var(--bg-3); overflow: hidden; }
+.ip-progress span { display: block; height: 100%; border-radius: inherit; background: var(--art); transition: width .3s ease; }
+
+.ip-steps, .ip-checklist { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.ip-step { display: flex; gap: 10px; padding: 6px 4px; border-radius: 8px; min-width: 0; }
+.ip-step.is-current { background: color-mix(in srgb, var(--art) 10%, transparent); }
+.ip-step-mark {
+  display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%;
+  background: var(--bg-3); color: var(--text-dim); font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.is-done > .ip-step-mark { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); }
+.ip-step.is-current .ip-step-mark { background: var(--art); color: #fff; }
+.ip-step.is-optional .ip-step-mark, .ip-step.is-pending .ip-step-mark { opacity: .7; }
+.ip-step-body { flex: 1; min-width: 0; display: grid; gap: 5px; }
+.ip-step-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 22px; }
+.ip-step-title > span { font-weight: 600; }
+.ip-step.is-pending .ip-step-title > span, .ip-step.is-optional .ip-step-title > span { color: var(--text-dim); font-weight: 500; }
+.ip-step-title em { color: var(--text-dim); font-size: 10.5px; font-style: normal; }
+.ip-step-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0; color: var(--text-dim); font-size: 11.5px; line-height: 1.5; }
+.ip-step-note.is-warning { color: var(--amber); }
+
+.ip-continue {
+  display: inline-flex; align-items: center; gap: 5px; margin-left: auto; padding: 3px 10px; border: 0; border-radius: 999px;
+  background: var(--art); color: #fff; font: inherit; font-size: 11.5px; font-weight: 650; cursor: pointer;
+}
+.ip-continue:hover { filter: brightness(1.08); }
+.ip-continue.is-block { justify-self: start; margin-left: 0; padding: 5px 12px; }
+
+.ip-files { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.ip-file {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 8px; border: 0; border-radius: 6px;
+  background: var(--bg-1); color: var(--text); font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.ip-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ip-file svg { flex: none; color: var(--text-dim); }
+.ip-file:hover { background: color-mix(in srgb, var(--art) 14%, var(--bg-1)); }
+.ip-file.is-more { color: var(--text-dim); background: transparent; }
+
+.ip-checklist li { display: flex; align-items: center; gap: 10px; padding: 5px 4px; }
+.ip-checklist li.is-pending { color: var(--text-dim); }
+.ip-link { padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ip-link:hover { color: var(--art); text-decoration: underline; }
+
+.ip-group { display: grid; gap: 5px; }
+.ip-group-label { color: var(--text-dim); font-size: 11px; font-weight: 650; }
+
+.ip-start { gap: 8px; }
+.ip-start-option {
+  display: grid; gap: 2px; padding: 10px 12px; border: 0; border-radius: 10px; background: var(--bg-1);
+  color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.ip-start-option strong { font-size: 12.5px; font-weight: 650; }
+.ip-start-option span { color: var(--text-dim); font-size: 11.5px; }
+.ip-start-option:hover { background: color-mix(in srgb, var(--art) 12%, var(--bg-1)); }
+
+.ip-footnote { display: flex; gap: 6px; align-items: flex-start; margin: 0; color: var(--text-dim); font-size: 11px; line-height: 1.55; }
+.ip-footnote svg { flex: none; margin-top: 2px; }
+.ip-panel :is(button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .ip-progress span { transition: none; } }

@@ -55,6 +55,7 @@ export interface ConfigView {
   executorBaseUrl?: string | null;
   /** Model used to summarize context on compaction; empty/absent = "Auto". */
   summarizerModel?: string | null;
+  gptCompactionK?: string | null;
   /** Model used to generate retrieval cards; empty/absent follows the executor. */
   retrievalCardModel?: string | null;
   summarizerProvider?: string | null;
@@ -363,6 +364,7 @@ export interface ConfigPatch {
   executorBaseUrl?: string;
   summarizerProvider?: string;
   summarizerModel?: string;
+  gptCompactionK?: string;
   retrievalCardModel?: string;
   summarizerBaseUrl?: string;
   reviewerProvider?: string;

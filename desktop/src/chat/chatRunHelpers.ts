@@ -98,26 +98,6 @@ export function deferHeavyUiWork(callback: () => void): () => void {
 }
 
 export type ContextOverride = { tokens: number; anchor: number };
-export type ContextNotice = {
-  kind: "warning" | "compacted";
-  sessionId: string;
-  message: string;
-  detail?: string;
-  createdAt: number;
-};
-
-// The ContextRing's "used" value. When an authoritative backend count is pinned
-// (after each turn via the chat-done event with real API prompt_tokens), use it
-// directly — no local estimate stacking, which diverges from the backend's
-// compact_context_history truncation. Falls back to a transcript estimate only
-// before the first turn completes.
-export function ringTokens(turns: ChatTurn[], override: ContextOverride | undefined): number {
-  return override ? override.tokens : estimateTokens(turns);
-}
-
-export function formatCompactTokens(tokens: number): string {
-  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
-}
 
 function hasRenderableBlock(turn: ChatTurn) {
   return turn.blocks.some((block) => {
@@ -232,6 +212,13 @@ export async function outgoingMessage(text: string, attachments: ChatAttachment[
       const image = await imageInputFromAttachment(attachment).catch(() => null);
       if (image) images.push(image);
       else sections.push(attachment.content ?? "(Image could not be loaded from the project attachment.)");
+      continue;
+    }
+    // The desktop router can choose a bounded read or local aggregation.
+    // Inlining the first 500 lines here would pre-pay both reads, and could
+    // make a partial table look complete. Preserve explicitly supplied text.
+    if (attachment.path && /\.(csv|json)$/i.test(attachment.path) && attachment.content == null) {
+      sections.push(`[Attached file: ${attachment.path}]`);
       continue;
     }
     let content = attachment.content;

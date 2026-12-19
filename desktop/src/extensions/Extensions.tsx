@@ -415,11 +415,8 @@ export default function Extensions() {
     <div className="ext-page">
       <header className="ext-head">
         <div className="ext-head-inner">
-          <div className="ext-headline">
-            <h1>{copy.title}</h1>
-            <p>{copy.subtitle}</p>
-          </div>
           <div className="ext-head-controls">
+            <h1 className="ext-headline" title={copy.subtitle}>{copy.title}</h1>
             <div className="ext-tabs" role="tablist" aria-label={copy.tabsAriaLabel}>
               <button
                 type="button"

@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 pub mod figures;
+pub mod efficiency;
+mod table_routing;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -303,6 +305,25 @@ fn has_documented_million_token_window(m: &str) -> bool {
         || m.contains("doubao-seed-evolving")
 }
 
+pub const GPT_COMPACTION_DEFAULT_K: usize = 350;
+pub const GPT_COMPACTION_MIN_K: usize = 100;
+
+fn uses_gpt_400k_window(m: &str) -> bool {
+    m.contains("gpt-5") || m.contains("gpt-6") || m.contains("gpt-4.1")
+}
+
+/// The desktop preference can lower the gateway budget for this family only.
+/// Keep the model default for absent, stale or malformed preferences.
+pub fn configured_compaction_budget(model: &str, gpt_k: Option<usize>) -> usize {
+    let default = context_compaction_threshold_for_model(model);
+    if uses_gpt_400k_window(&model.to_ascii_lowercase()) {
+        if let Some(k) = gpt_k.filter(|k| (GPT_COMPACTION_MIN_K..=GPT_COMPACTION_DEFAULT_K).contains(k)) {
+            return default.min(k * 1_000);
+        }
+    }
+    default
+}
+
 /// Token budget at which the conversation should start compacting, per model
 /// family. This must sit comfortably below the model's *guaranteed* usable
 /// context window, leaving headroom for the system prompt + tool schemas
@@ -333,7 +354,7 @@ pub fn context_compaction_threshold_for_model(model: &str) -> usize {
     if has_documented_million_token_window(&m) {
         // ~1M window → compact near the top, reserving ~150k for prompt+output.
         850_000
-    } else if m.contains("gpt-5") || m.contains("gpt-6") || m.contains("gpt-4.1") {
+    } else if uses_gpt_400k_window(&m) {
         // Measured against the new-api gateway with gpt-5.6-luna (needle test,
         // 2026-07-25): 329,863 and 358,708 prompt tokens are accepted with the
         // needle at the head of the conversation still recalled verbatim, while
@@ -350,7 +371,7 @@ pub fn context_compaction_threshold_for_model(model: &str) -> usize {
         // budget above the gateway's wall turns every long session into a
         // rejected request, and above 272k input the official route bills the
         // whole request at a surcharge.
-        350_000
+        GPT_COMPACTION_DEFAULT_K * 1_000
     } else if m.contains("kimi-k3") {
         // Kimi K3 exposes a 1M-token window. Reserve sufficient room for the
         // system prompt, tool schemas, and a long completion.
@@ -413,7 +434,7 @@ pub fn context_window_for_model(model: &str) -> usize {
     } else if m.contains("minimax") || has_documented_million_token_window(&m) {
         // ~1M window.
         1_000_000
-    } else if m.contains("gpt-5") || m.contains("gpt-6") || m.contains("gpt-4.1") {
+    } else if uses_gpt_400k_window(&m) {
         // 400k total window, measured (see the budget above) rather than
         // assumed from the proxy route.
         400_000
@@ -1169,6 +1190,9 @@ fn intent_tool_groups(
     let terms = lowered
         .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
         .collect::<Vec<_>>();
+    if let Some(group) = table_routing::group(lowered, catalog) {
+        groups.push(group);
+    }
     if terms.contains(&"odt") {
         groups.push(ToolGroup {
             profile: "documents".into(),
@@ -1764,6 +1788,9 @@ fn resolve_contains(catalog: &BTreeSet<String>, terms: &[&str]) -> Vec<String> {
 /// person actually types. Deliberately literal: canonicalizing the whole prompt
 /// would drop CJK characters and fuse unrelated ASCII runs into false hits.
 fn mentions_tool(lowered_text: &str, name: &str) -> bool {
+    if table_routing::declined(lowered_text, name) {
+        return false;
+    }
     let candidates = [name, name.rsplit("__").next().unwrap_or(name)];
     candidates.iter().any(|candidate| {
         let candidate = candidate.to_lowercase();
@@ -3275,6 +3302,7 @@ where
     let per_tool_overhead = per_tool_schema_overhead_tokens(&tool_specs, enable_tools);
     let executor_tool_specs = executor_tool_specs_for_tools(tool_specs);
     let context_compaction_threshold = context_compaction_threshold_for_model(&model);
+    let single_threshold = uses_gpt_400k_window(&model.to_ascii_lowercase());
     // Best-effort cheap-model summarizer for compaction. Built before the main
     // client consumes `executor_config`/`model`; it reuses the same provider
     // auth with a small model and no tools. Any construction failure is
@@ -3315,12 +3343,10 @@ where
     )
     .with_max_iterations(turn_iteration_budget())
     .with_max_turn_duration(turn_duration_budget())
-    .with_context_compaction_estimated_tokens_threshold(context_compaction_threshold)
-    // Use the same model-derived budget for the real-token (API usage) signal
-    // so both triggers agree; clamp to u32 for the threshold field.
-    .with_auto_compaction_input_tokens_threshold(
-        u32::try_from(context_compaction_threshold).unwrap_or(u32::MAX),
-    );
+    .with_compaction_budget(context_compaction_threshold);
+    if single_threshold {
+        runtime = runtime.without_early_compaction();
+    }
     if let Some(summarizer) = summarizer {
         runtime = runtime.with_summarizer(summarizer);
     }

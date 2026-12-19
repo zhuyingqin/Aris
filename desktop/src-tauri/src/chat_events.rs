@@ -1236,25 +1236,9 @@ pub fn replay_events(session_id: &str, events: &[ChatEventLogEntry]) -> ChatEven
                 let blocks = ensure_assistant_turn(&mut turns, event.seq);
                 update_permission_block(blocks, &event.payload);
             }
-            "context_warning" => {
-                let blocks = ensure_assistant_turn(&mut turns, event.seq);
-                blocks.push(json!({
-                    "kind": "notice",
-                    "message": "Context is approaching the compaction budget.",
-                }));
-            }
-            "context_compacted" => {
-                let removed = event
-                    .payload
-                    .get("removedMessageCount")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_default();
-                let blocks = ensure_assistant_turn(&mut turns, event.seq);
-                blocks.push(json!({
-                    "kind": "notice",
-                    "message": format!("Context compacted; removed {removed} messages."),
-                }));
-            }
+            // Context telemetry stays in the audit log. Reopening a chat must
+            // not turn transient progress into extra assistant messages.
+            "context_warning" | "context_compacted" | "compaction_progress" => {}
             "error" => {
                 let message = event
                     .payload

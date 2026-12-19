@@ -213,18 +213,21 @@ function applyRemoteTurnBuffer(session: ChatSession, buffer: RemoteTurnBuffer): 
       ? existingAssistant?.blocks ?? []
       : buffer.text
       ? [{ kind: "text" as const, text: buffer.text }]
-      : buffer.activity
+      : buffer.activity && buffer.activity !== "compacting"
         ? [{
             kind: "notice" as const,
             message: buffer.activity === "tool"
               ? tr(useStore.getState().language, "SomniQ 正在运行工具…", "SomniQ is running a tool…", "SomniQ está ejecutando una herramienta…")
-              : buffer.activity === "compacting"
-                ? tr(useStore.getState().language, "SomniQ 正在压缩此对话…", "SomniQ is compacting this conversation…", "SomniQ está compactando esta conversación…")
-                : buffer.activity === "preparing"
-                  ? tr(useStore.getState().language, "SomniQ 正在准备本回合…", "SomniQ is preparing this turn…", "SomniQ está preparando este turno…")
-                  : tr(useStore.getState().language, "SomniQ 正在思考…", "SomniQ is thinking…", "SomniQ está pensando…"),
+              : buffer.activity === "preparing"
+                ? tr(useStore.getState().language, "SomniQ 正在准备本回合…", "SomniQ is preparing this turn…", "SomniQ está preparando este turno…")
+                : tr(useStore.getState().language, "SomniQ 正在思考…", "SomniQ is thinking…", "SomniQ está pensando…"),
           }]
         : [],
+    // Mirrored turns receive progress through the desktop stream. For a
+    // remote-only turn share its transient indicator, never a history block.
+    compactingSince: buffer.completed ? undefined
+      : buffer.desktopMirrored ? existingAssistant?.compactingSince
+      : buffer.activity === "compacting" ? existingAssistant?.compactingSince ?? Date.now() : undefined,
     streaming: !buffer.completed && !buffer.error,
     error: buffer.error,
     stopped: Boolean(buffer.stopped),

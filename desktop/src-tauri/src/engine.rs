@@ -25,6 +25,8 @@ pub(crate) mod collaboration;
 pub(crate) mod bulk_jobs;
 #[path = "question_input.rs"]
 mod question_input;
+#[path = "token_window.rs"]
+mod token_window;
 
 use crate::slash_commands::{slash_command_specs, SlashCommand};
 use crate::system_prompt::{
@@ -172,6 +174,7 @@ fn record_session_tool_carry_forward(session_id: &str, tools: BTreeSet<String>) 
 }
 
 pub(crate) fn forget_session_tool_carry_forward(session_id: &str) {
+    token_window::forget(session_id);
     if let Ok(mut map) = SESSION_TOOL_CARRY_FORWARD.get_or_init(Default::default).lock() {
         map.remove(session_id);
     }
@@ -1018,6 +1021,7 @@ const COMPUTER_USE_TOOLS: &[&str] = &[
 /// runners, and writers of the files that configure the next session (hooks
 /// in `.claude/settings.json`, the default permission mode).
 const COMPUTER_USE_HARD_BLOCKED_TOOLS: &[&str] = &[
+    "DataScript",
     "bash",
     "PowerShell",
     "REPL",
@@ -2735,6 +2739,33 @@ impl<T> ToolExecutor for DesktopToolExecutor<T>
 where
     T: ToolExecutor,
 {
+    fn begin_data_script(&mut self, id: &str) -> Result<(), ToolError> {
+        if self.source_only
+            || self.computer_use
+            || self.workflow.is_some()
+            || std::env::var("ARIS_DATA_SCRIPT").as_deref() == Ok("0")
+        {
+            return Err(ToolError::new("DataScript unavailable in this session"));
+        }
+        if let Some(message) = crate::membership::denied_tool_message("DataScript") {
+            return Err(ToolError::new(message));
+        }
+        self.announce_tool_start(id, "DataScript");
+        Ok(())
+    }
+
+    fn execute_script_query(&mut self, id: &str, input: &str) -> Result<ToolOutput, ToolError> {
+        // The kernel still enforces membership, plugin state and cancellation.
+        // Do not send a child start event, render a preview or inject memories
+        // into a machine-readable page. Only the parent has a UI tool card.
+        validate_source_only_tool_access(self.source_only, "DataQuery")?;
+        validate_computer_use_tool_access(self.computer_use, "DataQuery")?;
+        with_bound_project_environment(&self.workspace, &self.project_id, || {
+            self.inner.execute_output_with_id(id, "DataQuery", input)
+        })
+        .map_err(ToolError::new)?
+    }
+
     fn execute(&mut self, tool_name: &str, input: &str) -> Result<String, ToolError> {
         self.execute_with_id("", tool_name, input)
     }
@@ -3094,6 +3125,7 @@ fn emit_workflow_turn_progress(
 }
 
 struct DesktopWireTraceSink {
+    diagnostics: Arc<Mutex<token_window::Turn>>,
     app: AppHandle,
     session_id: String,
     cancelled: Arc<AtomicBool>,
@@ -3111,6 +3143,12 @@ struct DesktopRuntimeEventSink {
 impl runtime::EventSink for DesktopRuntimeEventSink {
     fn emit(&mut self, event: &runtime::RuntimeEvent) {
         match &event.event_type {
+            runtime::EventType::DataScriptQuery { parent_id, child_id, input_hash, table_id, is_error } => {
+                crate::chat_events::record_wire_event(&self.session_id, "tool.data_query", json!({
+                    "sessionId": &self.session_id, "parentId": parent_id, "id": child_id,
+                    "tool": "DataQuery", "inputHash": input_hash, "tableId": table_id, "isError": is_error,
+                }));
+            }
             runtime::EventType::EvidenceObservation {
                 tool_name,
                 novelty,
@@ -3204,6 +3242,20 @@ impl runtime::EventSink for DesktopRuntimeEventSink {
 }
 
 impl aris_executor::ExecutorTraceSink for DesktopWireTraceSink {
+    fn observe_compaction(&self) {
+        if let Ok(turn) = self.diagnostics.lock() {
+            turn.compacted();
+        }
+    }
+
+    fn observe_send(&self, protocol: &str, body: &Value) {
+        if let Ok(mut turn) = self.diagnostics.lock() { turn.send(protocol, body); }
+    }
+
+    fn observe_result(&self, ok: bool, usage: Option<TokenUsage>) {
+        if let Ok(mut turn) = self.diagnostics.lock() { turn.finish(ok, usage); }
+    }
+
     fn record(&self, kind: &str, payload: Value) {
         crate::chat_events::record_wire_event(&self.session_id, kind, payload.clone());
         // Exact matches: `llm.response_start` is the headers arriving, not the
@@ -4423,6 +4475,9 @@ pub(crate) fn delete_project_sessions(project_id: &str, session_ids: &[String]) 
         if validate_session_id(id).is_err() {
             continue;
         }
+        if let Err(error) = runtime::session_tables::clear_session_tables(&directory, id) {
+            eprintln!("SomniQ desktop: could not clear session tables: {error}");
+        }
         for suffix in ["json", "events.jsonl", "wire.jsonl", "timeline.json"] {
             let _ = fs::remove_file(directory.join(format!("{id}.{suffix}")));
         }
@@ -4954,8 +5009,8 @@ fn context_window_for_model(model: &str) -> u64 {
     u64::try_from(aris_chat::context_window_for_model(model)).unwrap_or(u64::MAX)
 }
 
-fn compaction_budget_for_model(model: &str) -> u64 {
-    u64::try_from(aris_chat::context_compaction_threshold_for_model(model)).unwrap_or(u64::MAX)
+fn compaction_budget_for_model(model: &str, config: &serde_json::Map<String, Value>) -> usize {
+    aris_chat::configured_compaction_budget(model, crate::config::gpt_compaction_k(config))
 }
 
 /// Auto-compaction thresholds, as a fraction of the model-derived compaction
@@ -5049,6 +5104,7 @@ fn maybe_auto_compact(
     app: &AppHandle,
     session_id: &str,
     model: &str,
+    compaction_budget: usize,
     executor_config: aris_chat::ChatExecutorConfig,
     summarizer_model: Option<String>,
     summarizer_config: Option<aris_chat::SummarizerConfig>,
@@ -5058,7 +5114,7 @@ fn maybe_auto_compact(
     cancelled: &Arc<AtomicBool>,
 ) -> Result<Session, String> {
     let window = context_window_for_model(model);
-    let budget = compaction_budget_for_model(model);
+    let budget = compaction_budget as u64;
     let used = runtime::estimate_session_tokens(&session) as u64;
     match context_action(used, budget) {
         ContextAction::None => Ok(session),
@@ -5080,6 +5136,7 @@ fn maybe_auto_compact(
                 session.clone(),
                 executor_config,
                 model.to_string(),
+                compaction_budget,
                 summarizer_model,
                 summarizer_config,
                 CompactionConfig::default(),
@@ -5140,6 +5197,7 @@ fn compact_session_with_runtime(
     session: Session,
     executor_config: aris_chat::ChatExecutorConfig,
     model: String,
+    compaction_budget: usize,
     summarizer_model: Option<String>,
     summarizer_config: Option<aris_chat::SummarizerConfig>,
     compaction: CompactionConfig,
@@ -5166,6 +5224,7 @@ fn compact_session_with_runtime(
         summarizer_config,
     )?;
     Ok(runtime
+        .with_compaction_budget(compaction_budget)
         .with_event_sink(Box::new(DesktopRuntimeEventSink {
             session_id: session_id.to_string(),
             // The pre-turn caller reports this compaction's progress itself.
@@ -5178,7 +5237,7 @@ fn compact_session_with_runtime(
 fn chat_status_for(model: String, provider: String) -> ChatStatus {
     let memory_files = memory_file_count();
     let cw = context_window_for_model(&model);
-    let budget = compaction_budget_for_model(&model);
+    let budget = compaction_budget_for_model(&model, &crate::config::load_object()) as u64;
     ChatStatus {
         ready: true,
         model: Some(model),
@@ -5796,11 +5855,13 @@ fn run_chat_command(
                     None
                 }
             };
+            let compaction_budget = compaction_budget_for_model(&model, &config_obj);
             let result = compact_session_with_runtime(
                 &session_id,
                 session,
                 executor_config,
                 model,
+                compaction_budget,
                 summarizer_model,
                 summarizer_config,
                 CompactionConfig::manual(instruction.clone()),
@@ -5852,6 +5913,8 @@ fn run_chat_command(
                 ));
             }
             let fresh = Session::new();
+            runtime::session_tables::clear_session_tables(&session_storage_dir(&session_id), &session_id)
+                .map_err(|error| error.to_string())?;
             store_chat_session(&state, session_id.clone(), fresh.clone())?;
             clear_retrieval_continuation(&state, &session_id);
             forget_session_tool_carry_forward(&session_id);
@@ -9815,6 +9878,8 @@ async fn run_chat_turn_with_context(
     // retain the configured compaction/summarizer behavior instead of forcing
     // a slower, different remote-only fallback.
     let config_obj = crate::config::load_object();
+    // Freeze one budget for preflight, tool limits and the entire running turn.
+    let compaction_budget = compaction_budget_for_model(&model, &config_obj);
     let summarizer_model = if session_summarizer_circuit_open(&session_id) {
         Some("off".to_string())
     } else {
@@ -9898,6 +9963,7 @@ async fn run_chat_turn_with_context(
                 &preflight_app,
                 &preflight_session_id,
                 &preflight_model,
+                compaction_budget,
                 preflight_executor_config,
                 preflight_summarizer_model,
                 preflight_summarizer_config,
@@ -10048,6 +10114,8 @@ async fn run_chat_turn_with_context(
         .unwrap_or_else(crate::state::workspace_dir);
     let worker_workflow = workflow_runtime.clone();
     let worker_paper_reading = paper_reading_runtime.clone();
+    let diagnostics = Arc::new(Mutex::new(token_window::Turn::default()));
+    let worker_diagnostics = diagnostics.clone();
     let worker_executor_model = model.clone();
     let worker_executor_provider = provider.clone();
     let worker_user_text = render_user_prompt_message(&user_message).0;
@@ -10147,6 +10215,9 @@ async fn run_chat_turn_with_context(
             ),
             None => {
                 let mut specs = tool_specs_for(extra_blocked_tools, worker_plugin_run.set());
+                if computer_use || worker_workflow.is_some() || !specs.iter().any(|s| s.name == "DataQuery") {
+                    specs.retain(|s| s.name != "DataScript");
+                }
                 if worker_retrieval_follow_up == InterruptedResearchFollowUp::Summarize {
                     specs.retain(|spec| spec.name == "RetrievalLedger");
                 }
@@ -10195,7 +10266,7 @@ async fn run_chat_turn_with_context(
                 &progress,
             );
         });
-        let mcp_bundle = aris_chat::attach_mcp_tools_with_cancel(
+        let mut mcp_bundle = aris_chat::attach_mcp_tools_with_cancel(
             KernelToolExecutor {
                 session_id: worker_session_id.clone(),
                 turn_id: worker_audit_turn_id.clone(),
@@ -10203,10 +10274,7 @@ async fn run_chat_turn_with_context(
                 extra_blocked_tools,
                 cancelled: Some(worker_cancelled.clone()),
                 progress_sink: Some(progress_sink),
-                max_output_tokens: Some(
-                    (aris_chat::context_compaction_threshold_for_model(&worker_executor_model) / 4)
-                        .clamp(4_000, 25_000),
-                ),
+                max_output_tokens: Some((compaction_budget / 4).clamp(4_000, 25_000)),
                 project_execution_context: worker_project_context.clone(),
             },
             tool_specs,
@@ -10217,9 +10285,24 @@ async fn run_chat_turn_with_context(
         for warning in &mcp_bundle.warnings {
             eprintln!("SomniQ desktop: {warning}");
         }
-        let tool_routing = (!autonomous_workflow
-            && worker_retrieval_follow_up != InterruptedResearchFollowUp::Summarize)
-            .then(|| {
+        let policy = aris_chat::efficiency::Policy::for_model(&model);
+        let ordinary = !workflow_mode && worker_paper_reading.is_none() && !computer_use;
+        let routing_mode = aris_chat::dynamic_tool_routing_mode();
+        let routed = !autonomous_workflow
+            && worker_retrieval_follow_up != InterruptedResearchFollowUp::Summarize;
+        let stable = ordinary && routed && routing_mode == aris_chat::ToolRoutingMode::Active
+            && policy.stabilize && !policy.shadow;
+        let previous = worker_diagnostics.lock().ok().and_then(|mut turn| turn.begin(
+            &worker_session_id,
+            format!("{:?}", (&worker_workspace, &worker_project_id, &worker_executor_provider,
+                &model, executor_server_label(&executor_config), routing_mode,
+                ordinary, permission_mode, worker_workflow.is_some())),
+            session.compactions.len(),
+            stable,
+        ));
+        let mut direct_table_read = false;
+        let mut selected = BTreeSet::new();
+        let tool_routing = routed.then(|| {
                 let mut carry_forward = session_tool_carry_forward(&worker_session_id);
                 carry_forward.extend(aris_chat::derive_session_tool_carry_forward(&session, 4));
                 if let Some(agent) = worker_turn_agent.as_ref() {
@@ -10243,15 +10326,35 @@ async fn run_chat_turn_with_context(
                 // no tools for the catalog to leave out. The Chat switches
                 // them on from their declarations alone.
                 let packs = runtime::connected_agent_packs(&worker_workspace);
-                aris_chat::route_chat_tools_with_packs(
+                let mut plan = aris_chat::route_chat_tools_with_packs(
                     &worker_user_text,
                     &mcp_bundle.tool_specs,
-                    aris_chat::dynamic_tool_routing_mode(),
+                    routing_mode,
                     &carry_forward,
                     &packs,
                     &aris_chat::derive_session_skill_carry_forward(&session, 4),
-                )
+                );
+                if ordinary {
+                    if !policy.shadow {
+                        direct_table_read = plan.adapt_table_route(
+                            &worker_user_text, &mcp_bundle.tool_specs, &worker_workspace,
+                            previous.as_ref(), &carry_forward,
+                        );
+                    }
+                    if stable {
+                        selected = plan.active_names.clone();
+                    }
+                    aris_chat::efficiency::apply(&mut plan, &mcp_bundle.tool_specs, &worker_user_text, previous.as_ref(), &carry_forward, policy);
+                }
+                plan
             });
+        let table_guidance = tool_routing.as_ref()
+            .filter(|_| ordinary)
+            .map(|plan| {
+                let allow_system = worker_diagnostics.lock().is_ok_and(|turn| turn.allow_table_system());
+                policy.table_guidance(plan, &worker_user_text, allow_system)
+            })
+            .unwrap_or_default();
         reset_model_request_timings(&worker_session_id);
         if let Some(routing) = &tool_routing {
             crate::chat_events::record_wire_event(
@@ -10261,6 +10364,8 @@ async fn run_chat_turn_with_context(
                     "sessionId": &worker_session_id,
                     "mode": routing.mode.as_str(),
                     "profile": &routing.profile,
+                    "tableQueryPreferred": table_guidance.system.is_some() || table_guidance.turn.is_some(),
+                    "smallTableDirectRead": direct_table_read,
                     "catalogToolCount": routing.catalog_names.len(),
                     "activeToolCount": routing.active_names.len(),
                     "deferredToolCount": routing.deferred_names.len(),
@@ -10288,6 +10393,7 @@ async fn run_chat_turn_with_context(
         );
         let trace_sink: Arc<dyn aris_executor::ExecutorTraceSink> =
             Arc::new(DesktopWireTraceSink {
+                diagnostics: worker_diagnostics.clone(),
                 app: worker_app.clone(),
                 session_id: worker_session_id.clone(),
                 cancelled: worker_cancelled.clone(),
@@ -10400,6 +10506,15 @@ async fn run_chat_turn_with_context(
             || build_system_prompt_inner_with_memory(&model, full_tool_registry, true),
             |workflow| build_workflow_system_prompt(&workflow.binding, autonomous_workflow),
         ) };
+        if ordinary {
+            if let Some(plan) = &tool_routing {
+                if let Ok(mut turn) = worker_diagnostics.lock() {
+                    if let Some(delta) = turn.project(&mut system_prompt, policy, plan) {
+                        user_side_recall = Some(user_side_recall.map_or_else(|| delta.clone(), |old| format!("{old}\n\n{delta}")));
+                    }
+                }
+            }
+        }
         if !workflow_mode {
             // Delegation tools are not in the computer-use allow-list, so
             // their policy would only describe calls that will be refused.
@@ -10470,6 +10585,9 @@ async fn run_chat_turn_with_context(
                 system_prompt.push(status);
             }
         }
+        if let Some(hint) = table_guidance.system {
+            system_prompt.push(hint.to_owned());
+        }
         if let Some(recalled_memory) = recalled_memory {
             // This is intentionally the final dynamic system section: stable
             // prompt instructions remain cacheable and recalled history cannot
@@ -10482,6 +10600,12 @@ async fn run_chat_turn_with_context(
         // turn silently lose the user's request.
         let mut build_failure_session = session.clone();
         build_failure_session.messages.push(user_message.clone());
+        let cache_scope = tool_routing.as_ref().filter(|plan| ordinary && policy.stable_routing(plan))
+            .and_then(|plan| {
+                let turn = worker_diagnostics.lock().ok()?;
+                turn.order_catalog(&mut mcp_bundle.tool_specs, &plan.active_names);
+                turn.cache_scope()
+            });
         let runtime = aris_chat::build_conversation_runtime_with_trace(
             session,
             executor_config,
@@ -10500,7 +10624,12 @@ async fn run_chat_turn_with_context(
         .map_err(|error| ChatTurnWorkerFailure {
             message: error.to_string(),
             session: Some(build_failure_session),
-        })?;
+        })?
+        .with_compaction_budget(compaction_budget);
+        let runtime = match cache_scope {
+            Some(scope) => runtime.with_prompt_cache_scope(scope),
+            None => runtime,
+        };
         let runtime = if worker_paper_reading.is_some() {
             runtime.without_retrieval_guard()
                 .with_max_iterations(2)
@@ -10520,6 +10649,7 @@ async fn run_chat_turn_with_context(
             .filter(|routing| routing.mode == aris_chat::ToolRoutingMode::Active)
         {
             runtime.with_dynamic_tool_routing(routing.runtime_routing())
+                .with_schema_budget(if ordinary && !policy.shadow { policy.schemas } else { None })
         } else {
             runtime
         };
@@ -10640,19 +10770,21 @@ async fn run_chat_turn_with_context(
         // the recall block: on this request only, never in the session, so
         // earlier turns keep their cached prefix.
         let pack_skills = runtime::render_pack_skill_briefs(&active_pack_ids);
-        let turn_context = match (pack_skills, user_side_recall.take()) {
-            (Some(skills), Some(recall)) => Some(format!("{skills}\n\n{recall}")),
-            (skills, recall) => skills.or(recall),
-        };
-        runtime.set_turn_context(turn_context);
+        let turn_context = [pack_skills, user_side_recall.take(), table_guidance.turn.map(str::to_owned)]
+            .into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        runtime.set_turn_context((!turn_context.is_empty()).then_some(turn_context));
         let summary_result = runtime.run_turn_message(user_message, permission_prompter!());
+        let used_tools = runtime.dynamic_tool_routing_carry_forward();
+        if stable {
+            if let (Some(names), Ok(turn)) = (runtime.active_schema_names(), worker_diagnostics.lock()) {
+                selected.extend(used_tools.iter().cloned());
+                turn.save(names, &selected, table_guidance.system.is_some());
+            }
+        }
         // Recorded before the error branch: a turn that failed still published
         // tool schemas and still reached for deferred tools, and re-cutting the
         // array on the retry would throw that away at full re-cache price.
-        record_session_tool_carry_forward(
-            &worker_session_id,
-            runtime.dynamic_tool_routing_carry_forward(),
-        );
+        record_session_tool_carry_forward(&worker_session_id, used_tools);
         let summary = match summary_result {
             Ok(summary) => summary,
             Err(error) => {
@@ -10969,6 +11101,12 @@ async fn run_chat_turn_with_context(
             session: None,
         }),
     };
+    let token_report = diagnostics.lock().ok().map(|turn| turn.report());
+    if outcome.is_err() || cancelled.load(Ordering::SeqCst) {
+        crate::chat_events::record_event(&session_id, "token_diagnostics", json!({
+            "turnId": &audit_turn_id, "tokenReport": &token_report,
+        }));
+    }
     let (text, updated, auto_compaction, turn_usages, reviewer_usages): (
         String,
         Session,
@@ -11218,6 +11356,7 @@ async fn run_chat_turn_with_context(
             "turnUsages": crate::chat_events::token_usages_to_value(&turn_usages),
             "reviewerUsages": crate::chat_events::token_usages_to_value(&reviewer_usages),
             "providerUsage": provider_usage,
+            "tokenReport": &token_report,
         }),
     );
     if let Some(compaction) = auto_compaction {
@@ -11252,6 +11391,7 @@ async fn run_chat_turn_with_context(
         "projectId": &capture_project_id,
         "contextTokens": context_tokens,
         "providerUsage": provider_usage,
+        "tokenReport": &token_report,
         "changeSet": change_set,
     });
     if emit_desktop_chat_events {
@@ -11474,6 +11614,8 @@ fn rewind_chat_context(
     let tokens = runtime::estimate_session_tokens(&current) as u64;
     store_chat_session(&state, session_id.clone(), current.clone())?;
     clear_retrieval_continuation(&state, &session_id);
+    // A rewind can discard turns without changing the number of summaries.
+    forget_session_tool_carry_forward(&session_id);
     crate::chat_events::record_event(
         &session_id,
         "context_rewind",
@@ -11630,6 +11772,8 @@ pub fn chat_delete(
     // Out of search (and so out of later recall blocks) now, not at the next
     // project activation. A failure here is repaired by that background sync.
     if let Some(sessions_dir) = path.parent() {
+        runtime::session_tables::clear_session_tables(sessions_dir, &session_id)
+            .map_err(|error| error.to_string())?;
         if let Err(error) = runtime::forget_indexed_session(sessions_dir, &session_id) {
             eprintln!("SomniQ desktop: deleted chat stays in the search index until repair: {error}");
         }

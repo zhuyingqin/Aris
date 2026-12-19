@@ -33,6 +33,100 @@ fn routing_spec(name: &str) -> ChatToolSpec {
 }
 
 #[test]
+fn data_query_is_discoverable_and_survives_a_tight_schema_budget() {
+    let mut specs = desktop_like_catalog();
+    specs.extend([routing_spec("DataQuery"),routing_spec("DataPublish")]);
+    for text in ["把论文按 DOI 去重", "aggregate results.csv by dataset", "trace table:abc"] {
+        let mut plan = route_chat_tools(text, &specs, ToolRoutingMode::Active);
+        let policy = super::efficiency::Policy {
+            schemas: Some(1), skills: None, stabilize: true, shadow: false,
+        };
+        super::efficiency::apply(&mut plan,&specs,text,None,&BTreeSet::new(),policy);
+        assert!(plan.active_names.contains("DataQuery"), "{plan:?}");
+        assert!(plan.active_names.contains("ToolSearch"));
+    }
+    let neutral = route_chat_tools("hello", &specs, ToolRoutingMode::Active);
+    assert!(neutral.deferred_names.contains("DataQuery"));
+}
+
+#[test]
+fn data_query_guidance_tracks_the_task_even_when_schemas_carry_over() {
+    let mut specs = desktop_like_catalog();
+    specs.extend([routing_spec("DataQuery"), routing_spec("DataPublish")]);
+    let mut previous = BTreeSet::new();
+    for (task, expected) in [
+        ("Revision 1 of sample.json. 按 DOI 去重，统计非空 DOI 的唯一数、缺失数、丢弃的重复数。", "normalize"),
+        ("Revision 2 of sample.json. 按 group 分组统计，每组给出记录数和 score 最大值。", "group_by"),
+        ("Count unique DOIs in papers.CSV", "missingKey"),
+        ("Compute mean and standard deviation for runs.csv grouped by dataset", "aggregate"),
+        ("筛选 metrics.json 中成功的记录", "filter"),
+        ("列出 results.csv 的列名", "view=columns"),
+        ("检查 table:abc 的来源", "trace"),
+        ("在刚才的结果表中按标题去重", "deduplicate"),
+    ] {
+        let plan = super::route_chat_tools_with_carry_forward(task, &specs, ToolRoutingMode::Active, &previous);
+        assert!(plan.pinned_names.contains("DataQuery"), "{task}");
+        assert!(plan.active_names.contains("read_files"));
+        assert!(!plan.active_names.contains("DataPublish"));
+        let hint = plan.table_query_hint(task).unwrap();
+        assert!(hint.contains("DataQuery") && hint.contains(expected), "{task}: {hint}");
+        assert!(!hint.contains(".json"));
+        previous = plan.active_names;
+    }
+    for text in [
+        "帮我润色摘要", "讨论 CSV 格式", "原样显示 results.csv 的表头", "用 Python 给 runs.csv 分组统计",
+        "用 read_files 读取并汇总 runs.csv", "不要用 DataQuery 对 CSV 去重",
+        "How to deduplicate a CSV using pandas?", "解释 SQL GROUP BY 子句",
+        "对 results.xlsx 分组统计并导出 JSON", "从 https://example.org/a.csv 筛选记录",
+    ] {
+        let plan = super::route_chat_tools_with_carry_forward(text, &specs, ToolRoutingMode::Active, &previous);
+        assert!(plan.active_names.contains("DataQuery"));
+        assert!(!plan.pinned_names.contains("DataQuery"), "{text}");
+        assert_eq!(plan.table_query_hint(text), None, "{text}");
+    }
+}
+
+#[test]
+fn data_query_hint_needs_an_active_and_visible_tool() {
+    let task = "对 results.csv 分组统计";
+    let mut specs = desktop_like_catalog();
+    let missing = route_chat_tools(task, &specs, ToolRoutingMode::Active);
+    assert!(missing.table_query_hint(task).is_none());
+    specs.push(routing_spec("DataQuery"));
+    for mode in [ToolRoutingMode::Off, ToolRoutingMode::Shadow] {
+        let plan = route_chat_tools(task, &specs, mode);
+        assert!(plan.table_query_hint(task).is_none());
+    }
+    let deferred = route_chat_tools("hello", &specs, ToolRoutingMode::Active);
+    assert!(deferred.table_query_hint(task).is_none());
+}
+
+#[test]
+fn data_query_pins_publication_only_on_export_even_with_a_small_budget() {
+    let pair = [routing_spec("DataQuery"), routing_spec("DataPublish")];
+    let mut small = vec![routing_spec("ToolSearch"), routing_spec("read_files")];
+    let mut full = desktop_like_catalog();
+    small.extend(pair.clone());
+    full.extend(pair);
+    for specs in [&small, &full] {
+        for (task, export) in [
+            ("统计 runs.csv 的均值，不要导出", false),
+            ("按 DOI 去重 papers.json 并导出结果", true),
+            ("export table:abc to evidence.json", true),
+        ] {
+            let mut plan = route_chat_tools(task, specs, ToolRoutingMode::Active);
+            let policy = super::efficiency::Policy {
+                schemas: Some(1), skills: None, stabilize: true, shadow: false,
+            };
+            super::efficiency::apply(&mut plan, specs, task, None, &BTreeSet::new(), policy);
+            assert!(plan.table_query_hint(task).is_some());
+            assert_eq!(plan.active_names.contains("DataPublish"), export, "{task}");
+            assert_eq!(plan.pinned_names.contains("DataPublish"), export, "{task}");
+        }
+    }
+}
+
+#[test]
 fn dynamic_tool_router_keeps_a_bounded_relevant_subset() {
     let names = [
         "ToolSearch",
@@ -2402,4 +2496,64 @@ fn per_tool_schema_overhead_tokens_maps_each_tool_individually() {
     let map = super::per_tool_schema_overhead_tokens(&tools, true);
     assert_eq!(map.len(), 2);
     assert!(map["beta"] > map["alpha"]);
+}
+
+#[test]
+fn configured_compaction_budget_limits_only_gpt_400k_models() {
+    for model in ["gateway/GPT-6.1-sol", "gpt-5.6-luna", "gpt-4.1-mini"] {
+        for k in [None, Some(99), Some(351), Some(usize::MAX)] {
+            assert_eq!(super::configured_compaction_budget(model, k), 350_000);
+        }
+        for k in [100, 200, 272, 317, 320, 350] {
+            assert_eq!(super::configured_compaction_budget(model, Some(k)), k * 1_000);
+        }
+    }
+    for model in ["gpt-4o", "o3", "kimi-k3", "deepseek-v4", "unknown"] {
+        assert_eq!(
+            super::configured_compaction_budget(model, Some(110)),
+            super::context_compaction_threshold_for_model(model)
+        );
+    }
+}
+
+#[test]
+fn data_script_routes_only_dependent_local_analysis() {
+    let mut specs = desktop_like_catalog();
+    specs.extend([
+        routing_spec("DataQuery"),
+        routing_spec("DataScript"),
+        routing_spec("DataPublish"),
+    ]);
+    for text in [
+        "合并 a.csv 和 b.json 并按 DOI 去重",
+        "compare runs.csv and other.csv",
+        "计算 runs.csv 提升率并排名",
+        "用 DataScript 分析 a.csv",
+    ] {
+        let mut plan = route_chat_tools(text, &specs, ToolRoutingMode::Active);
+        let policy = super::efficiency::Policy {
+            schemas: Some(1),
+            skills: None,
+            stabilize: true,
+            shadow: false,
+        };
+        super::efficiency::apply(&mut plan, &specs, text, None, &BTreeSet::new(), policy);
+        assert!(
+            plan.active_names.contains("DataScript") && plan.active_names.contains("DataQuery"),
+            "{text} {plan:?}"
+        );
+        let hint = policy.table_guidance(&plan, text, true);
+        assert!(hint.turn.unwrap().contains("DataScript") && hint.system.is_some());
+        assert!(!plan.active_names.contains("DataPublish"));
+    }
+    for text in [
+        "统计 x.csv 记录数",
+        "不要用 DataScript 合并 a.csv 和 b.csv",
+        "compare https://sample/a.csv and b.csv",
+        "用 Python 合并 a.csv 和 b.csv",
+        "hello",
+    ] {
+        let plan = route_chat_tools(text, &specs, ToolRoutingMode::Active);
+        assert!(!plan.active_names.contains("DataScript"), "{text}");
+    }
 }

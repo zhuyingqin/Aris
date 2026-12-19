@@ -2384,6 +2384,62 @@ fn desktop_chat_registers_ask_user_question_gated_read_only() {
     );
 }
 
+#[test]
+fn desktop_data_query_adapts_to_the_current_file_and_reuses_cached_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runs.csv");
+    let specs = aris_chat::chat_tool_specs(all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS));
+    let task = "筛选 score 大于 3 的记录\n\n[Attached file: runs.csv]";
+    let route = |previous: Option<&std::collections::BTreeSet<String>>| {
+        let mut plan = aris_chat::route_chat_tools(task, &specs, aris_chat::ToolRoutingMode::Active);
+        let carried = std::collections::BTreeSet::new();
+        plan.adapt_table_route(task, &specs, dir.path(), previous, &carried);
+        aris_chat::efficiency::apply(&mut plan, &specs, task, previous, &carried,
+            aris_chat::efficiency::Policy::for_model("test"));
+        plan
+    };
+    std::fs::write(&path, "model,score\nA,4\nB,2\n").unwrap();
+    let small = route(None);
+    assert!(small.active_names.contains("read_files"));
+    assert!(small.deferred_names.contains("DataQuery"), "{small:?}");
+    assert!(!small.pinned_names.contains("DataQuery"));
+    assert!(small.table_query_hint(task).is_none());
+    std::fs::write(&path, format!("model,score\n{}", "A,4\n".repeat(500))).unwrap();
+    let large = route(Some(&small.active_names));
+    assert!(large.pinned_names.contains("DataQuery"));
+    assert!(large.table_query_hint(task).is_some());
+    std::fs::write(&path, "model,score\nA,4\n").unwrap();
+    assert!(route(Some(&large.active_names)).active_names.contains("DataQuery"));
+}
+
+#[test]
+fn desktop_data_query_routes_locally_without_granting_publication() {
+    let specs = all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS);
+    let policy = desktop_permission_policy(&specs, PermissionMode::ReadOnly);
+    assert_eq!(policy.required_mode_for("DataQuery"), PermissionMode::ReadOnly);
+    assert_eq!(
+        policy.required_mode_for("DataPublish"),
+        PermissionMode::WorkspaceWrite
+    );
+    assert_ne!(
+        policy.authorize("DataPublish", "{}", None),
+        runtime::PermissionOutcome::Allow
+    );
+    let task = "按数据集分组统计 results.csv 的 RMSE";
+    let plan = aris_chat::route_chat_tools(
+        task,
+        &aris_chat::chat_tool_specs(specs),
+        aris_chat::ToolRoutingMode::Active,
+    );
+    assert!(plan.pinned_names.contains("DataQuery"));
+    assert!(plan.table_query_hint(task).unwrap().contains("aggregate"));
+    assert!(!plan.active_names.contains("DataPublish"));
+    for name in ["DataQuery", "DataPublish"] {
+        assert!(!COMPUTER_USE_TOOLS.contains(&name));
+        assert!(!workflow_stage_tools("primary-library").contains(&name));
+    }
+}
+
 /// The schedule tools reach the model in ordinary Chat and are dispatched by
 /// the desktop executor, which gates changes itself (card, unattended runs,
 /// Plan mode) — so the runtime policy must let every mode reach them. They are
@@ -3231,19 +3287,32 @@ fn context_action_picks_warn_then_compact_by_usage() {
 }
 
 #[test]
+fn gpt_compaction_setting_drives_preflight_without_changing_the_window() {
+    let mut config = serde_json::Map::new();
+    config.insert("gpt_compaction_k".into(), serde_json::Value::from(272));
+    let budget = compaction_budget_for_model("gpt-6", &config) as u64;
+    assert_eq!(budget, 272_000);
+    assert_eq!(context_window_for_model("gpt-6"), 400_000);
+    assert_eq!(context_action(210_000, budget), ContextAction::None);
+    assert_eq!(context_action(271_999, budget), ContextAction::Warn);
+    assert_eq!(context_action(272_000, budget), ContextAction::Compact);
+    assert_eq!(compaction_budget_for_model("kimi-k3", &config), 850_000);
+}
+
+#[test]
 fn modern_gpt_context_window_uses_proxy_budget() {
     // Measured against the gateway (needle test, 2026-07-25): 358,708 prompt
     // tokens accepted, ~395k rejected — a 400k total window, not the 300k the
     // proxy route was assumed to have.
     assert_eq!(context_window_for_model("gpt-5.6-luna"), 400_000);
-    assert_eq!(compaction_budget_for_model("gpt-5.6-luna"), 350_000);
+    assert_eq!(compaction_budget_for_model("gpt-5.6-luna", &Default::default()), 350_000);
     assert_eq!(context_window_for_model("gpt-6-astra"), 400_000);
-    assert_eq!(compaction_budget_for_model("gpt-6-astra"), 350_000);
+    assert_eq!(compaction_budget_for_model("gpt-6-astra", &Default::default()), 350_000);
     assert_eq!(context_window_for_model("gpt-4.1"), 400_000);
     assert_eq!(context_window_for_model("MiniMax-M3"), 1_000_000);
-    assert_eq!(compaction_budget_for_model("MiniMax-M3"), 800_000);
+    assert_eq!(compaction_budget_for_model("MiniMax-M3", &Default::default()), 800_000);
     assert_eq!(context_window_for_model("MiniMax-M2.7"), 204_800);
-    assert_eq!(compaction_budget_for_model("MiniMax-M2.7"), 160_000);
+    assert_eq!(compaction_budget_for_model("MiniMax-M2.7", &Default::default()), 160_000);
     assert_eq!(context_window_for_model("kimi-k3"), 1_000_000);
     assert_eq!(context_window_for_model("claude-sonnet-4-6"), 1_000_000);
     assert_eq!(context_window_for_model("claude-opus-4-7"), 1_000_000);
@@ -3545,6 +3614,14 @@ fn reasoning_effort_answers_for_the_caller_model_not_the_configured_executor() {
     let view = reasoning_effort_capability_at("MiniMax-M3", Some("https://gateway.example.com/v1"));
     assert!(!view.supported && !view.applied);
     assert_eq!(view.transport, "unsupported");
+
+    // The gateway's thinking-mode families offer what was measured on them.
+    let view = reasoning_effort_capability_at("glm-5.3", Some("https://gateway.example.com/v1"));
+    assert!(view.supported && view.applied);
+    assert_eq!(view.options, ["none", "low", "medium", "high", "max"]);
+    let view = reasoning_effort_capability_at("mimo-v2.6-flash", Some("https://gateway.example.com/v1"));
+    assert!(view.supported && view.applied);
+    assert_eq!(view.options, ["none", "high"]);
 }
 
 /// The Responses-API note is about the endpoint that serves this model, which
@@ -3973,7 +4050,7 @@ fn computer_use_policy_refuses_unlisted_tools_under_the_default_full_access_mode
     )));
     let policy = aris_chat::permission_policy_for_tools(catalog, PermissionMode::DangerFullAccess)
         .with_catalog_only();
-    for unlisted in ["bash", "PowerShell", "REPL", "NotebookExecute", "mcp__playwright__browser_run_code_unsafe", "spawn_agent"] {
+    for unlisted in ["DataScript", "bash", "PowerShell", "REPL", "NotebookExecute", "mcp__playwright__browser_run_code_unsafe", "spawn_agent"] {
         assert!(
             matches!(policy.authorize(unlisted, "{}", None), runtime::PermissionOutcome::Deny { .. }),
             "{unlisted} was allowed"

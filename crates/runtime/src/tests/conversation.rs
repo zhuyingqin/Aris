@@ -10,6 +10,56 @@ use super::{
 use crate::compact::CompactionTokenEstimateSource;
 
 #[test]
+fn cache_scope_is_main_only_and_compaction_notifies_only_on_commit() {
+    #[derive(Default)]
+    struct Client {
+        scope: Option<u128>,
+        commits: usize,
+    }
+    impl ApiClient for Client {
+        fn set_prompt_cache_scope(&mut self, scope: u128) {
+            self.scope = Some(scope);
+        }
+
+        fn on_session_compacted(&mut self, removed: usize) {
+            assert!(removed > 0);
+            self.commits += 1;
+        }
+
+        fn stream(&mut self, _: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            assert_eq!(self.scope, None, "only the summarizer should run");
+            Ok(vec![
+                AssistantEvent::TextDelta("<summary>Current focus: continue the compaction work and preserve the evidence.</summary>".into()),
+                AssistantEvent::MessageStop,
+            ])
+        }
+    }
+
+    for config in [
+        CompactionConfig::manual(None),
+        CompactionConfig { max_estimated_tokens: 0, ..Default::default() },
+        CompactionConfig::overflow(2),
+    ] {
+        let mut runtime = ConversationRuntime::new(
+            preloaded_session_over_budget(), Client::default(), StaticToolExecutor::new(),
+            PermissionPolicy::new(PermissionMode::ReadOnly), vec!["stable".into()],
+        )
+        .with_summarizer(Client::default())
+        .with_prompt_cache_scope(123)
+        .with_compaction_session_id("same-model");
+        let noop = runtime.compact(CompactionConfig { max_estimated_tokens: usize::MAX, ..Default::default() });
+        assert_eq!(noop.removed_message_count, 0);
+        assert_eq!(runtime.api_client.commits, 0);
+        let compacted = runtime.compact(config);
+        assert!(compacted.removed_message_count > 0);
+        assert_eq!(runtime.api_client.scope, Some(123));
+        assert_eq!(runtime.api_client.commits, 1);
+        assert_eq!(runtime.summarizer.as_ref().unwrap().scope, None);
+        assert_eq!(runtime.summarizer.as_ref().unwrap().commits, 0);
+    }
+}
+
+#[test]
 fn stable_session_id_is_propagated_to_main_and_summarizer_clients() {
     #[derive(Clone)]
     struct SessionAwareClient {
@@ -5309,6 +5359,19 @@ fn active_but_unused_browser_tool_is_not_carried_to_the_next_turn() {
 }
 
 #[test]
+fn dynamic_tool_routing_schema_budget_protects_discovery() {
+    let mut state = routing_state(&["ToolSearch", "read_file", "grep_search"], &["ToolSearch"], 8);
+    let costs = ["ToolSearch", "read_file", "grep_search", "browser_click"]
+        .into_iter().map(|name| (name.to_owned(), 100)).collect();
+    let (_, evicted) = state.activate_budgeted(
+        vec!["read_file".into(), "browser_click".into()], &costs, Some(200),
+    );
+    assert_eq!(evicted, vec!["grep_search"]);
+    assert!(state.active.contains("ToolSearch") && state.active.contains("read_file"));
+    assert!(state.active.contains("browser_click"));
+}
+
+#[test]
 fn dynamic_tool_routing_evicts_the_least_recently_used_unpinned_tool() {
     let mut state = routing_state(
         &["ToolSearch", "read_file", "grep_search", "glob_search"],
@@ -5768,6 +5831,42 @@ fn many_tool_calls_in_a_roomy_window_do_not_compact_the_session() {
         runtime.session().messages.len(),
         earlier_messages + 1 + 45 * 2 + 1
     );
+}
+
+#[test]
+fn single_threshold_preserves_history_through_tool_loops_until_budget() {
+    for at_budget in [false, true] {
+        let mut session = Session::new();
+        for turn in 0..12 {
+            session.messages.push(ConversationMessage::user_text(format!("question {turn}")));
+            session.messages.push(ConversationMessage::assistant(vec![ContentBlock::Text {
+                text: "answer ".repeat(2_000),
+            }]));
+        }
+        let tokens = crate::estimate_session_tokens(&session);
+        let budget = if at_budget { tokens } else { tokens * 4 / 3 };
+        let mut runtime = ConversationRuntime::new(
+            session,
+            ToolLoopClient {
+                calls: 0,
+                tool_calls: 45,
+            },
+            echo_tools(),
+            PermissionPolicy::new(PermissionMode::WorkspaceWrite),
+            Vec::new(),
+        )
+        .with_max_iterations(100)
+        .with_compaction_budget(budget)
+        .without_early_compaction();
+
+        let summary = runtime.run_turn("keep going", None).expect("turn completes");
+        assert_eq!(summary.auto_compaction.is_some(), at_budget);
+        assert_eq!(runtime.session().compactions.len(), usize::from(at_budget));
+        if at_budget {
+            // The ordinary preservation target keeps more than the emergency tail.
+            assert!(runtime.session().compactions[0].preserved_message_count > 8);
+        }
+    }
 }
 
 #[test]
@@ -6675,4 +6774,103 @@ fn file_change_echoes_are_shortened_in_requests_but_kept_in_the_session() {
     assert!(sent_output.contains("\"lines\": \"+300/-300\""));
     assert!(sent_output.contains("rev-1"));
     assert!(sent_output.len() < stored_output.len() / 5);
+}
+
+#[test]
+fn single_threshold_rejects_an_expanding_auto_summary_without_altering_history() {
+    let mut session = Session::new();
+    for _ in 0..3 {
+        session.messages.push(ConversationMessage::user_text("a"));
+        session.messages.push(ConversationMessage::assistant(vec![ContentBlock::Text {
+            text: "b".into(),
+        }]));
+    }
+    let mut runtime = ConversationRuntime::new(
+        session.clone(),
+        ToolLoopClient { calls: 0, tool_calls: 0 },
+        echo_tools(),
+        PermissionPolicy::new(PermissionMode::WorkspaceWrite),
+        Vec::new(),
+    )
+    .without_early_compaction();
+    let result = runtime.compact(CompactionConfig {
+        max_estimated_tokens: 0,
+        ..CompactionConfig::default()
+    });
+    assert_eq!(result.removed_message_count, 0);
+    assert_eq!(runtime.session().messages, session.messages);
+    assert!(runtime.session().compactions.is_empty());
+}
+
+#[test]
+fn data_script_uses_child_permissions_and_both_hooks() {
+    let call = |policy: PermissionPolicy, hooks: RuntimeHookConfig, should_execute: bool| {
+        let mut rt = ConversationRuntime::new_with_features(
+            Session::new(),
+            ScriptedApiClient { call_count: 0 },
+            StaticToolExecutor::new().register("DataQuery", move |_| {
+                assert!(should_execute);
+                Ok("private page".into())
+            }),
+            policy,
+            vec![],
+            RuntimeFeatureConfig::default().with_hooks(hooks),
+        );
+        let result = rt.execute_script_query(
+            "p:query:1",
+            r#"{"source":"a.csv"}"#,
+            &mut None,
+            std::time::Instant::now() + std::time::Duration::from_secs(20),
+        );
+        let err = result.unwrap_err().to_string();
+        assert!(!err.contains("private page"));
+    };
+    let allow = PermissionPolicy::new(PermissionMode::ReadOnly)
+        .with_tool_requirement("DataQuery", PermissionMode::ReadOnly);
+    call(
+        PermissionPolicy::new(PermissionMode::ReadOnly),
+        RuntimeHookConfig::new(vec![], vec![]),
+        false,
+    );
+    let deny = shell_snippet("printf 'blocked'; exit 2");
+    call(
+        allow.clone(),
+        RuntimeHookConfig::new(vec![deny.clone()], vec![]),
+        false,
+    );
+    call(allow, RuntimeHookConfig::new(vec![], vec![deny]), true);
+}
+
+#[test]
+fn data_script_requires_explicit_catalog_and_host_opt_in() {
+    for include_query in [false, true] {
+        let mut policy = PermissionPolicy::new(PermissionMode::Allow)
+            .with_tool_requirement("DataScript", PermissionMode::ReadOnly);
+        if include_query {
+            policy = policy.with_tool_requirement("DataQuery", PermissionMode::ReadOnly);
+        }
+        let mut rt = ConversationRuntime::new(
+            Session::new(),
+            ScriptedApiClient { call_count: 0 },
+            StaticToolExecutor::new(),
+            policy,
+            vec![],
+        );
+        let err = rt
+            .execute_data_script(
+                &ToolInvocation {
+                    tool_name: "DataScript".into(),
+                    tool_use_id: "parent".into(),
+                    input: "{}".into(),
+                },
+                &mut None,
+                &mut 0,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains(if include_query {
+            "unavailable"
+        } else {
+            "both be enabled"
+        }));
+    }
 }

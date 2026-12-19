@@ -75,10 +75,11 @@ describe("ProjectBriefCard", () => {
   it("shows this chat's context use only when it is tracked", () => {
     const { rerender } = render(
       <ProjectBriefCard brief={null} language="cn" onHide={vi.fn()} reviewEnabled onReviewEnabledChange={vi.fn()}
-        contextUsed={309_300} contextMax={350_000} />,
+        contextUsed={309_300} contextMax={350_000} compactionBudget={320_000} />,
     );
     const meter = screen.getByLabelText("本对话上下文");
     expect(meter.getAttribute("aria-valuenow")).toBe("88");
+    expect(meter.title).toContain("自动压缩阈值 320K");
     expect(meter.className).toContain("is-full");
     expect(screen.getByText("309.3k / 350.0k")).toBeTruthy();
     expect(screen.getByText("88%")).toBeTruthy();

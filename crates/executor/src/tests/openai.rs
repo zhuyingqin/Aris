@@ -54,7 +54,7 @@ fn uncapped_artifact_request_follows_chat_and_keeps_light_reasoning() {
         write_mock_http_response(&mut stream, "400 Bad Request", "rejected");
         request
     });
-    let mut client = OpenAIRuntimeClient::new(OpenAIExecutorConfig { api_key: "k".into(), base_url: format!("http://{address}/v1") }, "deepseek-v4.1-flash".into(), false, vec![], Box::new(crate::NoopStreamObserver)).unwrap().with_transport(OpenAiTransport::ChatCompletions).with_single_request_limit(None);
+    let mut client = OpenAIRuntimeClient::new(OpenAIExecutorConfig { api_key: "k".into(), base_url: format!("http://{address}/v1") }, "glm-5.3".into(), false, vec![], Box::new(crate::NoopStreamObserver)).unwrap().with_transport(OpenAiTransport::ChatCompletions).with_single_request_limit(None);
     client.stream(ApiRequest { system_prompt: vec![], messages: vec![ConversationMessage::user_blocks(vec![ContentBlock::Text { text: "reconstruct".into() }])] }).unwrap_err();
     let request = server.join().unwrap();
     let payload: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
@@ -759,6 +759,34 @@ fn strip_reasoning_items_removes_only_reasoning_and_reports_change() {
     // No `input` key (chat/completions body) → no change.
     let mut chat = json!({ "model": "gpt-5.6-sol", "messages": [] });
     assert!(!strip_reasoning_items_from_responses_body(&mut chat));
+}
+
+#[test]
+fn responses_cache_survives_compaction_without_reusing_old_input() {
+    let mut client = OpenAIRuntimeClient::new(
+        OpenAIExecutorConfig { api_key: "test".into(), base_url: "http://localhost".into() },
+        "test-model".into(), true, vec![], Box::new(crate::NoopStreamObserver),
+    ).unwrap();
+    let old = [ConversationMessage::user_text("private-original")];
+    let new = [ConversationMessage::user_text("fresh-continuation")];
+    let key = |client: &OpenAIRuntimeClient, input: &[ConversationMessage]| {
+        scoped_responses_cache_key(client.prompt_cache_scope, &client.model, Some("instructions"), input)
+    };
+    assert_ne!(key(&client, &old), key(&client, &new));
+    client.set_prompt_cache_scope(123);
+    let before = key(&client, &old);
+    client.on_session_compacted(2);
+    let after = key(&client, &new);
+    assert_eq!(before, after);
+    let body = build_responses_body(
+        "test-model", convert_messages_responses(&new, "test-model"), &[], true,
+        Some("updated instructions"), &after, "low",
+    );
+    assert_eq!(body["prompt_cache_key"], before);
+    assert!(body.to_string().contains("fresh-continuation"));
+    assert!(!body.to_string().contains("private-original"));
+    client.set_prompt_cache_scope(124);
+    assert_ne!(key(&client, &new), before);
 }
 
 #[test]
@@ -3130,7 +3158,10 @@ fn artifact_accepts_late_headers_with_one_streamed_submission() {
     let wire = server.join().unwrap();
     let body: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body["stream"], true);
-    assert_eq!(body["reasoning_effort"], "low");
+    // DeepSeek V4 only switches thinking on or off; "low" narrows to "on",
+    // which leaves the provider default and sends no reasoning field.
+    assert!(body.get("reasoning_effort").is_none(), "{body}");
+    assert!(body.get("thinking").is_none(), "{body}");
     assert!(body.get("max_tokens").is_none());
 }
 
@@ -3286,6 +3317,7 @@ fn image_input_rejection_separates_text_only_models_from_bad_images() {
         r#"{"error":{"message":"Invalid content type. image_url is only supported by certain models.","type":"invalid_request_error"}}"#,
         r#"{"object":"error","message":"qwen3-coder is not a multimodal model","type":"BadRequestError"}"#,
         r#"{"error":{"message":"This model does not support image input."}}"#,
+        r#"{"error":{"message":"messages.content.type is invalid, allowed values: [\"text\"]"}}"#,
     ] {
         assert!(is_image_input_rejected(body), "{body}");
         assert!(is_image_input_unsupported(body), "{body}");
@@ -3301,6 +3333,9 @@ fn image_input_rejection_separates_text_only_models_from_bad_images() {
     // Not about images, or an overflow the conversation loop must compact for.
     for body in [
         r#"{"error":{"message":"Unsupported parameter: 'reasoning_effort'"}}"#,
+        "messages.content.type is invalid, allowed values: ['text', 'audio']",
+        "response_format.type is invalid, allowed values: ['text']",
+        "context_length_exceeded: messages.content.type is invalid, allowed values: ['text']",
         r#"{"error":{"message":"This model's maximum context length is 128000 tokens; the request is too large (including images).","code":"context_length_exceeded"}}"#,
         "",
     ] {
@@ -3402,6 +3437,19 @@ fn text_only_endpoint_gets_tool_images_as_notes_for_the_rest_of_the_process() {
     for request in &later {
         assert!(!request.contains("image_url"), "{request}");
         assert!(request.contains("Image omitted"), "{request}");
+    }
+}
+
+#[test]
+fn text_only_content_allowlist_retries_and_remembers_without_an_image_keyword() {
+    let (rejected, later) = run_image_rejection_gateway(
+        "text-only-allowlist-model",
+        "status_code=400, Upstream request failed: [invalid_request_error] messages.content.type is invalid, allowed values: ['text'] (request_id: gw-9ef1658118e1-1b12a)",
+    );
+    assert!(rejected.contains("image_url"));
+    for request in later {
+        assert!(!request.contains("image_url"));
+        assert!(request.contains("Image omitted"));
     }
 }
 
@@ -3527,4 +3575,44 @@ fn the_reasoning_wish_reaches_both_transports_narrowed_to_the_model() {
         "low",
     );
     assert_eq!(body["reasoning"]["effort"], "low");
+}
+
+/// Thinking-switch families (measured 2026-12-16 on the account gateway) only
+/// stop thinking on `thinking: {"type": "disabled"}`; `reasoning_effort:
+/// "none"` would leave them thinking. GLM still reads the other levels as
+/// effort, DeepSeek V4 / MiMo get nothing for "on".
+#[test]
+fn thinking_switch_families_get_the_switch_on_both_transports() {
+    let chat = |model: &str, wish: &str| {
+        build_chat_completions_body(
+            model,
+            vec![json!({ "role": "user", "content": "hi" })],
+            &[],
+            false,
+            chat_reasoning_effort_for(model, "http://gateway.local/v1", false, wish),
+        )
+    };
+    for model in ["glm-5.3", "deepseek-v4.1-flash", "mimo-v2.6-flash"] {
+        let off = chat(model, "none");
+        assert_eq!(off["thinking"], json!({ "type": "disabled" }), "{model}");
+        assert!(off.get("reasoning_effort").is_none(), "{model}: {off}");
+    }
+    let glm = chat("glm-5.3", "low");
+    assert_eq!(glm["reasoning_effort"], "low");
+    assert!(glm.get("thinking").is_none());
+    for model in ["deepseek-v4.1-flash", "mimo-v2.6-flash"] {
+        let on = chat(model, "max");
+        assert!(on.get("reasoning_effort").is_none(), "{model}: {on}");
+        assert!(on.get("thinking").is_none(), "{model}: {on}");
+    }
+    let gpt = chat("gpt-5.6-luna", "none");
+    assert_eq!(gpt["reasoning_effort"], "none");
+    assert!(gpt.get("thinking").is_none());
+
+    let responses = |model: &str, wish: &str| {
+        build_responses_body(model, Vec::new(), &[], false, None, "cache-key", wish)
+    };
+    assert_eq!(responses("glm-5.3", "max")["reasoning"]["effort"], "max");
+    assert!(responses("glm-5.3", "none")["reasoning"].get("effort").is_none());
+    assert!(responses("deepseek-v4.1-flash", "high")["reasoning"].get("effort").is_none());
 }

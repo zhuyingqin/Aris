@@ -42,7 +42,7 @@ function useDismiss(open: boolean, ref: RefObject<HTMLElement | null>, close: ()
   }, [open, ref, close]);
 }
 
-export function ContextRing({ used, max }: { used: number; max: number }) {
+export function ContextRing({ used, max, budget }: { used: number; max: number; budget?: number | null }) {
   const language = useStore((state) => state.language);
   const rawPct = max > 0 ? used / max : 0;
   const pct = Math.min(1, Math.max(0, rawPct));
@@ -53,8 +53,10 @@ export function ContextRing({ used, max }: { used: number; max: number }) {
   const label = used === 0 ? "0%" : rawPct < 0.01 ? "<1%" : `${Math.round(rawPct * 100)}%`;
   const usedK = used >= 1000 ? `${(used / 1000).toFixed(0)}k` : String(used);
   const maxK = max >= 1000 ? `${(max / 1000).toFixed(0)}k` : String(max);
+  const usage = tr(language, `上下文已用 ${label}（${usedK} / ${maxK} tokens）`, `Context window: ${label} used (${usedK} / ${maxK} tokens)`, `Ventana de contexto: ${label} usado (${usedK} / ${maxK} tokens)`);
+  const hint = budget ? tr(language, "自动压缩阈值", "Auto-compaction threshold", "Umbral de compactación") : "";
   return (
-    <div className="ctx-ring" title={tr(language, `上下文已用 ${label}（${usedK} / ${maxK} tokens）`, `Context window: ${label} used (${usedK} / ${maxK} tokens)`, `Ventana de contexto: ${label} usado (${usedK} / ${maxK} tokens)`)}>
+    <div className="ctx-ring" title={budget ? `${usage} · ${hint} ${budget / 1000}K` : usage}>
       <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
         <circle cx="11" cy="11" r={radius} fill="none" stroke="var(--border)" strokeWidth="2.5" />
         {pct > 0 && (

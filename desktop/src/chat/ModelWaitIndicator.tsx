@@ -26,9 +26,9 @@ export default function ModelWaitIndicator({ turn }: { turn: ChatTurn }) {
   const copy = CHAT_COPY[language];
   const compacting = compactionElapsedMs(turn, now);
   if (compacting != null) {
-    return (
-      <WaitStatus label={copy.compactingContext} elapsed={compacting} hint={copy.compactionHint} />
-    );
+    // Reuse the wait clock: fast local compactions should not flash a label.
+    if (compacting < 500) return null;
+    return <small className="chat-model-wait" role="status">{copy.compactingContext}</small>;
   }
   const elapsed = modelWaitElapsedMs(turn, now);
   if (elapsed == null) return null;

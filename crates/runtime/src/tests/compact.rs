@@ -1438,3 +1438,24 @@ fn non_overflow_compaction_skips_summary_only_removal() {
         "must not plan a non-overflow compaction that only removes a prior compaction summary"
     );
 }
+
+#[test]
+fn compaction_stops_at_the_closest_complete_turn_without_dragging_in_a_huge_reply() {
+    let mut session = Session::new();
+    for turn in 0..4 {
+        session.messages.push(ConversationMessage::user_text(format!("request {turn}")));
+        session.messages.push(ConversationMessage::assistant(vec![ContentBlock::Text {
+            text: "answer ".repeat(if turn == 1 { 20_000 } else { 200 }),
+        }]));
+    }
+    let recent: usize = session.messages[4..].iter().map(super::estimate_message_tokens).sum();
+    for target in [recent, recent + 100, recent / 2] {
+        let config = CompactionConfig {
+            preserve_target_tokens: Some(target),
+            ..CompactionConfig::manual(None)
+        };
+        let plan = plan_compaction(&session, &config).expect("older turns should be summarized");
+        assert_eq!(plan.split_index, 4);
+        assert_eq!(plan.preserved, session.messages[4..]);
+    }
+}

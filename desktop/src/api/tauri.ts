@@ -2908,7 +2908,27 @@ export const onChatPermissionResolved = (handler: (event: ChatPermissionResolved
   listen<ChatPermissionResolvedEvent>("chat-permission-resolved", (e) => handler(e.payload));
 export const onChatReview = (handler: (event: IndependentReviewEvent) => void) =>
   listen<IndependentReviewEvent>("chat-review", (e) => handler(e.payload));
+export interface TokenReport {
+  tokens: number;
+  measured: number;
+  estimatedUsd?: number | null;
+  projection?: { shadow?: boolean; schemaBudget?: number | null; skillBefore?: number; skillAfter?: number };
+  attempts: Array<{
+    request: number;
+    send: number;
+    protocol: string;
+    model?: string;
+    outcome: string;
+    estimate: {
+      tools: number; skills: number; instructions: number; system: number; messages: number;
+      calls: number; results: number; images: number; commonPrefix: number; change: string;
+    };
+    usage?: { prompt: number; output: number; read: number; write: number; fresh: number };
+  }>;
+}
+
 export interface ChatDoneEvent {
+  tokenReport?: TokenReport | null;
   sessionId: string;
   turnId?: string;
   projectId?: string;

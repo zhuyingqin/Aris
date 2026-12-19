@@ -1,4 +1,6 @@
 pub mod collaboration;
+mod data_query;
+pub use data_query::{small_table_profile, SmallTableProfile};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub mod figures;
 use std::fs;
@@ -1631,6 +1633,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
     // enforces LiteratureSearch first for paper-identification requests.
     specs
         .into_iter()
+        .chain(data_query::specs())
         .chain(collaboration::tool_specs())
         .collect()
 }
@@ -1834,6 +1837,7 @@ fn execute_tool_with_cancel_and_progress_in_context(
                 .map_err(io_to_string)?,
             )
         }),
+        "DataQuery" | "DataPublish" => data_query::run(name, input, context, should_cancel),
         "read_files" => from_value::<ReadFilesInput>(input).and_then(run_read_files),
         "ReadMediaFile" => from_value::<ReadFileInput>(input).and_then(run_read_media_file),
         "read_pdf_pages" => from_value::<runtime::pdf_render::ReadPdfPagesInput>(input)

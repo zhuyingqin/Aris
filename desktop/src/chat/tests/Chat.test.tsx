@@ -495,7 +495,7 @@ describe("Chat export action", () => {
     expect(clampSidePanelWidth(900, 600)).toBe(320);
   });
 
-  it("offers the patent starter only while the Intellectual property plugin is on", () => {
+  it("offers the patent starter only while the Patents & copyright plugin is on", () => {
     for (const language of ["cn", "en", "es"] as const) {
       const on = chatStarters(language, false).map((starter) => starter.id);
       const off = chatStarters(language, true).map((starter) => starter.id);

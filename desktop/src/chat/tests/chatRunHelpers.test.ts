@@ -12,6 +12,7 @@ import {
 } from "../chatRunHelpers";
 
 const apiMocks = vi.hoisted(() => ({
+  fileRead: vi.fn(),
   fileReadBytes: vi.fn(),
 }));
 
@@ -21,10 +22,29 @@ vi.mock("../../api/tauri", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
+  apiMocks.fileRead.mockReset();
   apiMocks.fileReadBytes.mockReset();
 });
 
 describe("chatRunHelpers", () => {
+  it.each(["runs.CSV", "papers.json"])("sends only the persisted table path for %s", async (name) => {
+    const file = { id: "table", kind: "file" as const, name, path: `.somniq/uploads/${name}` };
+    const request = await outgoingMessage("统计", [file]);
+    expect(request.text).toBe(`统计\n\n[Attached file: ${file.path}]`);
+    expect(apiMocks.fileRead).not.toHaveBeenCalled();
+    for (const path of [undefined, file.path]) {
+      const inline = await outgoingMessage("统计", [{ ...file, path, content: "unsaved cells" }]);
+      expect(inline.text).toContain("unsaved cells");
+    }
+  });
+
+  it("preserves previews for other text attachments", async () => {
+    apiMocks.fileRead.mockResolvedValue("methods");
+    const request = await outgoingMessage("", [{ id: "a", kind: "file", name: "a.md", path: "a.md" }]);
+    expect(request.text).toContain("methods");
+    expect(apiMocks.fileRead).toHaveBeenCalledWith("a.md", 500);
+  });
+
   it("passes an uploaded image directly and exposes its exact tool path without inviting search", async () => {
     apiMocks.fileReadBytes.mockResolvedValue(Uint8Array.from([102, 97, 107, 101]).buffer);
     const message = await outgoingMessage("What is shown?", [{

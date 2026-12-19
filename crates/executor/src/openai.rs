@@ -546,16 +546,26 @@ const IMAGE_PAYLOAD_PROBLEMS: &[&str] = &[
     "mime",
 ];
 
-/// A 4xx body that rejects the request because of its image content — either
-/// the model takes no images or this image is unusable. Requires both an image
-/// term and a refusal/problem phrase, and never claims a context-window
-/// overflow, which the conversation loop must see to compact.
+/// Some gateways name only the allowed content type, omitting the rejected
+/// type. The retry path also requires an actual image in the outgoing body.
+fn allows_only_text_content(lower: &str) -> bool {
+    lower
+        .split_once("messages.content.type is invalid, allowed values:")
+        .is_some_and(|(_, values)| {
+            let values = values.trim_start();
+            values.starts_with("['text']")
+                || values.starts_with(r#"["text"]"#)
+                || values.starts_with(r#"[\"text\"]"#)
+        })
+}
+
+/// Leave context-window errors to the conversation loop for compaction.
 pub(crate) fn is_image_input_rejected(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
-    IMAGE_PAYLOAD_TERMS.iter().any(|term| lower.contains(term))
+    let image_error = IMAGE_PAYLOAD_TERMS.iter().any(|term| lower.contains(term))
         && (IMAGE_INPUT_REFUSALS.iter().any(|phrase| lower.contains(phrase))
-            || IMAGE_PAYLOAD_PROBLEMS.iter().any(|phrase| lower.contains(phrase)))
-        && !is_context_window_exceeded_error(body)
+            || IMAGE_PAYLOAD_PROBLEMS.iter().any(|phrase| lower.contains(phrase)));
+    (image_error || allows_only_text_content(&lower)) && !is_context_window_exceeded_error(body)
 }
 
 /// Narrower than [`is_image_input_rejected`]: the endpoint accepts no image
@@ -563,7 +573,8 @@ pub(crate) fn is_image_input_rejected(body: &str) -> bool {
 pub(crate) fn is_image_input_unsupported(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     is_image_input_rejected(body)
-        && IMAGE_INPUT_REFUSALS.iter().any(|phrase| lower.contains(phrase))
+        && (allows_only_text_content(&lower)
+            || IMAGE_INPUT_REFUSALS.iter().any(|phrase| lower.contains(phrase)))
         && !IMAGE_PAYLOAD_PROBLEMS.iter().any(|phrase| lower.contains(phrase))
 }
 
@@ -1372,6 +1383,41 @@ on a compatible third-party proxy, or select the Responses transport for this mo
     None
 }
 
+/// Write an already-clamped reasoning `level` into a chat/completions body in
+/// the shape `model` reads (see [`crate::reasoning_effort::ThinkingWire`]).
+/// Families with a thinking switch get `thinking: {"type": "disabled"}` for
+/// `none`, because `reasoning_effort: "none"` does not turn their thinking off.
+fn apply_chat_reasoning_level(body: &mut Value, model: &str, level: &str) {
+    use crate::reasoning_effort::ThinkingWire;
+    let object = body.as_object_mut().expect("request object");
+    object.remove("reasoning_effort");
+    object.remove("thinking");
+    match crate::reasoning_effort::thinking_wire(model) {
+        ThinkingWire::Effort => {
+            object.insert("reasoning_effort".to_string(), json!(level));
+        }
+        ThinkingWire::SwitchAndEffort | ThinkingWire::SwitchOnly if level == "none" => {
+            object.insert("thinking".to_string(), json!({ "type": "disabled" }));
+        }
+        ThinkingWire::SwitchAndEffort => {
+            object.insert("reasoning_effort".to_string(), json!(level));
+        }
+        ThinkingWire::SwitchOnly => {}
+    }
+}
+
+/// The `reasoning.effort` to put on a `/v1/responses` request. That shape has
+/// no thinking switch, so for switch families it carries only the levels the
+/// model reads as effort; anything else is left to the provider default.
+fn responses_reasoning_level<'a>(model: &str, level: &'a str) -> Option<&'a str> {
+    use crate::reasoning_effort::ThinkingWire;
+    match crate::reasoning_effort::thinking_wire(model) {
+        ThinkingWire::Effort => Some(level),
+        ThinkingWire::SwitchAndEffort if level != "none" => Some(level),
+        ThinkingWire::SwitchAndEffort | ThinkingWire::SwitchOnly => None,
+    }
+}
+
 /// Build a `/v1/chat/completions` request body. Kept a free function so the
 /// transport fallback can rebuild it mid-request without re-borrowing the
 /// client.
@@ -1400,8 +1446,8 @@ fn build_chat_completions_body(
             .collect::<Vec<_>>());
         body["tool_choice"] = json!("auto");
     }
-    if let Some(effort) = reasoning_effort_value {
-        body["reasoning_effort"] = json!(effort);
+    if let Some(level) = reasoning_effort_value {
+        apply_chat_reasoning_level(&mut body, model, &level);
     }
     if let Some(max_tokens) = openai_max_tokens_override() {
         body["max_tokens"] = json!(max_tokens);
@@ -1546,7 +1592,9 @@ fn build_responses_body(
         "prompt_cache_key": prompt_cache_key,
         "reasoning": { "summary": "auto" },
     });
-    if let Some(level) = reasoning_level_for(model, reasoning_wish) {
+    if let Some(level) = reasoning_level_for(model, reasoning_wish)
+        .and_then(|level| responses_reasoning_level(model, level))
+    {
         body["reasoning"]["effort"] = json!(level);
     }
     if let Some(prompt) = system_prompt {
@@ -1625,7 +1673,7 @@ fn responses_reasoning_items_from_blocks(
         .collect()
 }
 
-/// Stable, opaque bucketing key for provider-side prompt-cache routing.
+/// Fallback for clients without an explicit conversation cache scope.
 ///
 /// The system prompt plus the first user message are stable for an ordinary
 /// session and naturally change after a compaction rewrites the prefix. FNV-1a
@@ -1920,6 +1968,9 @@ async fn stream_restart_send(
                 "maxAttempts": RESTART_MAX_ATTEMPTS,
             }),
         );
+        if let Some(sink) = trace_sink {
+            sink.observe_send(if body.get("input").is_some() { "responses" } else { "chat" }, body);
+        }
         let http_request = http
             .post(url)
             .bearer_auth(api_key)
@@ -2076,6 +2127,7 @@ pub struct OpenAIRuntimeClient {
     api_key: String,
     base_url: String,
     session_id: String,
+    prompt_cache_scope: Option<u128>,
     model: String,
     enable_tools: bool,
     tool_specs: Vec<ExecutorToolSpec>,
@@ -2126,6 +2178,7 @@ impl OpenAIRuntimeClient {
             api_key: config.api_key,
             base_url: config.base_url,
             session_id: crate::new_routing_session_id(),
+            prompt_cache_scope: None,
             model,
             enable_tools,
             tool_specs,
@@ -2205,11 +2258,30 @@ impl OpenAIRuntimeClient {
     }
 }
 
+fn scoped_responses_cache_key(
+    scope: Option<u128>,
+    model: &str,
+    system: Option<&str>,
+    messages: &[ConversationMessage],
+) -> String {
+    scope.map_or_else(
+        || responses_prompt_cache_key(model, system, messages),
+        |scope| format!("aris-{scope:032x}"),
+    )
+}
+
 impl ApiClient for OpenAIRuntimeClient {
-    // No `on_session_compacted` override: reasoning is now persisted as session
-    // Thinking blocks (not a side cache keyed by message index), so compaction
-    // rewrites and drops it along with the messages it removes — no index remap
-    // to invalidate. The trait's default no-op is correct.
+    fn set_prompt_cache_scope(&mut self, scope: u128) {
+        self.prompt_cache_scope = Some(scope);
+    }
+
+    fn on_session_compacted(&mut self, _removed_count: usize) {
+        // Reasoning follows the rewritten messages. Only the routing hint
+        // survives, never old reasoning, tool output or summary content.
+        if let Some(sink) = &self.trace_sink {
+            sink.observe_compaction();
+        }
+    }
 
     fn set_session_id(&mut self, session_id: &str) {
         if !session_id.trim().is_empty() {
@@ -2236,6 +2308,7 @@ impl ApiClient for OpenAIRuntimeClient {
             api_key: self.api_key.clone(),
             base_url: self.base_url.clone(),
             session_id: self.session_id.clone(),
+            prompt_cache_scope: self.prompt_cache_scope,
             model: self.model.clone(),
             enable_tools: self.enable_tools,
             tool_specs: self.tool_specs.clone(),
@@ -2284,6 +2357,9 @@ impl ApiClient for OpenAIRuntimeClient {
         );
         if self.single_request && self.transport != OpenAiTransport::Auto { use_responses_api = self.transport == OpenAiTransport::Responses; }
 
+        let cache_key = || scoped_responses_cache_key(
+            self.prompt_cache_scope, &self.model, system_prompt.as_deref(), &request.messages,
+        );
         let mut body = if use_responses_api {
             build_responses_body(
                 &self.model,
@@ -2291,11 +2367,7 @@ impl ApiClient for OpenAIRuntimeClient {
                 &active_tool_specs,
                 self.enable_tools,
                 system_prompt.as_deref(),
-                &responses_prompt_cache_key(
-                    &self.model,
-                    system_prompt.as_deref(),
-                    &request.messages,
-                ),
+                &cache_key(),
                 &reasoning_wish,
             )
         } else {
@@ -2326,8 +2398,10 @@ impl ApiClient for OpenAIRuntimeClient {
             // An artifact job must leave room for visible SVG/JSON rather
             // than inheriting a chat's high reasoning budget.
             if let Some(level) = crate::reasoning_effort::closest_level(&self.model, "low") {
-                if use_responses_api { body["reasoning"]["effort"] = json!(level); }
-                else if chat_reasoning_effort_for(&self.model, &self.base_url, false, "low").is_some() { body["reasoning_effort"] = json!(level); }
+                if use_responses_api {
+                    if let Some(level) = responses_reasoning_level(&self.model, level) { body["reasoning"]["effort"] = json!(level); }
+                }
+                else if chat_reasoning_effort_for(&self.model, &self.base_url, false, "low").is_some() { apply_chat_reasoning_level(&mut body, &self.model, level); }
             }
         }
         // A model already known to take no images gets its image parts as text
@@ -2432,6 +2506,9 @@ impl ApiClient for OpenAIRuntimeClient {
                         "stream": true,
                     }),
                 );
+                if let Some(sink) = &trace_sink {
+                    sink.observe_send(if use_responses_api { "responses" } else { "chat" }, &body);
+                }
                 let http_request = self
                     .http
                     .post(&url)
@@ -2658,11 +2735,7 @@ impl ApiClient for OpenAIRuntimeClient {
                                 &active_tool_specs,
                                 self.enable_tools,
                                 system_prompt.as_deref(),
-                                &responses_prompt_cache_key(
-                                    &self.model,
-                                    system_prompt.as_deref(),
-                                    &request.messages,
-                                ),
+                                &cache_key(),
                                 &reasoning_wish,
                             );
                             if strip_images {
@@ -3736,6 +3809,12 @@ impl ApiClient for OpenAIRuntimeClient {
             Ok(events)
         });
         self.api_key = api_key;
+        if let Some(sink) = &self.trace_sink {
+            let usage = result.as_ref().ok().and_then(|events| events.iter().rev().find_map(|event| {
+                if let AssistantEvent::Usage(value) = event { Some(*value) } else { None }
+            }));
+            sink.observe_result(result.is_ok(), usage);
+        }
         match &result {
             Ok(events) => trace_record(
                 &self.trace_sink,

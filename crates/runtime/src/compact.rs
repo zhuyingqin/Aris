@@ -390,37 +390,40 @@ fn carry_forward_user_images(
     carried
 }
 
-/// Number of newest messages to try to preserve so that their cumulative token
-/// estimate reaches `preserve_target_tokens` *and* they span at least
-/// [`MIN_PRESERVED_USER_TURNS`] complete, non-internal user turns. This is a
-/// lower bound handed to [`recent_window_safe_split`], which snaps it to a safe
-/// tool-pair boundary — so it does not need to land exactly on a user message.
+/// Pick the complete-turn boundary closest to the token target, always
+/// keeping the latest two real user turns. Stop as soon as a boundary meets
+/// the target: scanning into the previous reply can pull an entire large tool
+/// loop back into the tail when the safe-split search finds its user message.
 fn token_turn_aware_preserve_count(
     messages: &[ConversationMessage],
     preserve_target_tokens: usize,
 ) -> usize {
     let mut tokens = 0usize;
     let mut user_turns = 0usize;
-    let mut count = 0usize;
-    for message in messages.iter().rev() {
-        let starts_user_turn =
-            message.role == MessageRole::User && !is_internal_user_message(message);
-        // Both targets met and we are at the start of an older user turn: stop
-        // so the extra turn stays in the summarized range, not the preserved
-        // tail. Checked before counting so the boundary turn is excluded.
-        if tokens >= preserve_target_tokens
-            && user_turns >= MIN_PRESERVED_USER_TURNS
-            && starts_user_turn
-        {
-            break;
-        }
-        count += 1;
+    let mut shorter_tail: Option<(usize, usize)> = None;
+    for (index, message) in messages.iter().enumerate().rev() {
         tokens = tokens.saturating_add(estimate_message_tokens(message));
-        if starts_user_turn {
-            user_turns += 1;
+        if message.role != MessageRole::User || is_internal_user_message(message) {
+            continue;
         }
+        user_turns += 1;
+        if user_turns < MIN_PRESERVED_USER_TURNS {
+            continue;
+        }
+        let count = messages.len() - index;
+        if tokens >= preserve_target_tokens {
+            if let Some((previous_count, previous_tokens)) = shorter_tail {
+                // Keeping the entire session would make compaction a no-op.
+                if index == 0 || tokens - preserve_target_tokens > preserve_target_tokens - previous_tokens {
+                    return previous_count;
+                }
+            }
+            return count;
+        }
+        shorter_tail = Some((count, tokens));
     }
-    count.min(messages.len())
+    // A prior summary or internal message can itself exceed the target.
+    shorter_tail.map_or(messages.len(), |(count, _)| count)
 }
 
 /// Number of newest messages spanning the last `n` complete, non-internal user

@@ -72,13 +72,10 @@ import {
   deferHeavyUiWork,
   emptyAssistantResponse,
   estimateTokens,
-  formatCompactTokens,
   needsBackendContextReset,
   outgoingMessage,
-  ringTokens,
   userTurn,
   visibleTurnError,
-  type ContextNotice,
   type ContextOverride,
 } from "./chatRunHelpers";
 
@@ -189,7 +186,6 @@ export function useChatRun({
   // Visible history survives compaction. Keep a live pin here and persist the
   // same backend value on the ChatSession for reloads and app restarts.
   const [contextOverrides, setContextOverrides] = useState<Map<string, ContextOverride>>(() => new Map());
-  const [contextNotice, setContextNotice] = useState<ContextNotice | null>(null);
   const [estimatedContext, setEstimatedContext] = useState<{ sessionId: string; tokens: number }>({
     sessionId: "",
     tokens: 0,
@@ -216,8 +212,6 @@ export function useChatRun({
   const backendContextNeedsReset = useRef(new Set<string>());
   const unsavedBackendTurns = useRef(new Map<string, ChatTurn[]>());
   const contextHydrationRequests = useRef(new Set<string>());
-  const contextOverridesRef = useRef(contextOverrides);
-  contextOverridesRef.current = contextOverrides;
 
   const acquireSendLock = useCallback((sessionId: string): number | null => {
     if (sendLocks.current.has(sessionId)) return null;
@@ -239,10 +233,6 @@ export function useChatRun({
     );
     sendLocks.current.delete(sessionId);
   }, []);
-
-  useEffect(() => {
-    setContextNotice((notice) => notice && notice.sessionId === currentId ? notice : null);
-  }, [currentId]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -464,11 +454,7 @@ export function useChatRun({
     );
   }, [patchAssistant]);
 
-  // Pin the ContextRing to an authoritative backend token count — reported
-  // after every turn (real usage) and after compaction — anchored at the
-  // current turn count so later turns still accrue on top. Same override the
-  // `/compact` path uses; the anchor guard in `ringTokens` self-heals if the
-  // transcript is later truncated.
+  // Keep the meter in sync without adding compaction messages to the transcript.
   const applyContextTokens = useCallback((sessionId: string, tokens: number) => {
     const session = allSessionsRef.current.find((item) => item.id === sessionId);
     const anchor = session ? session.turns.length : 0;
@@ -487,51 +473,9 @@ export function useChatRun({
   const handleContextCompacted = useCallback((sessionId: string, tokensAfter: number) => {
     compactedActivitySessions.current.add(sessionId);
     applyContextTokens(sessionId, tokensAfter);
-    // useChatStream already records the compaction in the conversation.
-    // Clear the resolved warning instead of showing a duplicate popup.
-    setContextNotice((notice) => notice?.sessionId === sessionId ? null : notice);
   }, [applyContextTokens]);
 
-  const handleContextWarning = useCallback((event: {
-    sessionId: string;
-    usedTokens: number;
-    contextWindow?: number | null;
-    compactionBudget?: number | null;
-  }) => {
-    const budget = event.compactionBudget ?? event.contextWindow ?? status?.compactionBudget ?? status?.contextWindow ?? null;
-    const pct = budget && budget > 0 ? Math.round((event.usedTokens / budget) * 100) : null;
-    setContextNotice({
-      kind: "warning",
-      sessionId: event.sessionId,
-      message: tr(
-        language,
-        "上下文已接近自动压缩预算。",
-        "Context is close to the auto-compact budget.",
-        "El contexto está cerca del presupuesto de compactación automática.",
-      ),
-      detail: budget
-        ? `${formatCompactTokens(event.usedTokens)} / ${formatCompactTokens(budget)} tokens${pct != null ? ` (${pct}%)` : ""}${tr(language, "。", ".", ".")}`
-        : tr(
-          language,
-          `上下文中有 ${formatCompactTokens(event.usedTokens)} tokens。`,
-          `${formatCompactTokens(event.usedTokens)} tokens in context.`,
-          `${formatCompactTokens(event.usedTokens)} tokens en el contexto.`,
-        ),
-      createdAt: Date.now(),
-    });
-  }, [language, status?.compactionBudget, status?.contextWindow]);
-
-  // Current ring value for a session, so the compaction notice can report how
-  // much context was freed (before → after).
-  const readContextTokens = useCallback((sessionId: string): number | null => {
-    const session = allSessionsRef.current.find((item) => item.id === sessionId);
-    if (!session) return null;
-    return contextOverridesRef.current.get(sessionId)?.tokens
-      ?? session.contextTokens
-      ?? ringTokens(session.turns, undefined);
-  }, [allSessionsRef]);
-
-  const { run, stop, runningSessionIds } = useChatStream({
+  const { run, stop, runningSessionIds, tokenReports } = useChatStream({
     language,
     patchAssistant,
     patchToolTurn,
@@ -539,8 +483,6 @@ export function useChatRun({
     onError,
     onContextCompacted: handleContextCompacted,
     onContextTokens: applyContextTokens,
-    onContextWarning: handleContextWarning,
-    getContextTokens: readContextTokens,
   });
   const runningSessionIdsRef = useRef(runningSessionIds);
   runningSessionIdsRef.current = runningSessionIds;
@@ -554,11 +496,6 @@ export function useChatRun({
   const contextMax = status?.ready
     ? (status.contextWindow ?? status.compactionBudget ?? null)
     : null;
-  const currentContextNotice = contextNotice?.sessionId === currentId ? contextNotice : null;
-  const dismissContextNotice = useCallback(() => {
-    setContextNotice((notice) => notice?.sessionId === currentId ? null : notice);
-  }, [currentId]);
-
   useEffect(() => {
     if (authoritativeContextTokens != null) {
       setEstimatedContext({ sessionId: currentId, tokens: authoritativeContextTokens });
@@ -1227,10 +1164,9 @@ export function useChatRun({
     // context accounting
     contextOverrides,
     applyContextTokens,
+    tokenReport: currentSession ? tokenReports?.get(currentSession.id) : undefined,
     estimatedTokens,
     contextMax,
-    currentContextNotice,
-    dismissContextNotice,
     // turn execution
     beginRun,
     retry,

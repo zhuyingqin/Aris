@@ -124,6 +124,11 @@ impl StreamObserver for CancelProbeObserver {
 }
 
 pub trait ExecutorTraceSink: Send + Sync {
+    /// Synchronous inspection only. Never log the request through this hook.
+    fn observe_send(&self, _protocol: &str, _body: &Value) {}
+    fn observe_result(&self, _ok: bool, _usage: Option<runtime::TokenUsage>) {}
+    /// A new continuation was committed, including fallback summaries.
+    fn observe_compaction(&self) {}
     fn record(&self, kind: &str, payload: Value);
 
     /// A narrow lifecycle signal that must remain available to interactive
@@ -152,6 +157,12 @@ struct ApiTraceSinkAdapter {
 }
 
 impl api::ApiTraceSink for ApiTraceSinkAdapter {
+    fn observe_send(&self, request: &api::MessageRequest) {
+        if let Ok(body) = serde_json::to_value(request) {
+            self.inner.observe_send("messages", &body);
+        }
+    }
+
     fn record(&self, kind: &str, payload: Value) {
         let retry_lifecycle_event = matches!(kind, "llm.retry" | "llm.request_adjusted");
         if wire_trace_enabled() {
@@ -468,9 +479,15 @@ impl ApiClient for ExecutorClient {
         }
     }
 
+    fn set_prompt_cache_scope(&mut self, scope: u128) {
+        if let Self::OpenAI(client) = self {
+            client.set_prompt_cache_scope(scope);
+        }
+    }
+
     fn on_session_compacted(&mut self, removed_count: usize) {
         match self {
-            Self::Anthropic(_) => {}
+            Self::Anthropic(client) => client.on_session_compacted(removed_count),
             Self::OpenAI(client) => client.on_session_compacted(removed_count),
         }
     }
@@ -722,6 +739,12 @@ fn anthropic_open_error(error: &api::ApiError) -> RuntimeError {
 }
 
 impl ApiClient for AnthropicRuntimeClient {
+    fn on_session_compacted(&mut self, _removed_count: usize) {
+        if let Some(sink) = &self.trace_sink {
+            sink.observe_compaction();
+        }
+    }
+
     fn set_session_id(&mut self, session_id: &str) {
         self.client = self
             .client
@@ -1101,6 +1124,12 @@ impl ApiClient for AnthropicRuntimeClient {
             );
             response_to_events(response, observer)
         });
+        if let Some(sink) = &self.trace_sink {
+            let usage = result.as_ref().ok().and_then(|events| events.iter().rev().find_map(|event| {
+                if let AssistantEvent::Usage(value) = event { Some(*value) } else { None }
+            }));
+            sink.observe_result(result.is_ok(), usage);
+        }
         match &result {
             Ok(events) => trace_record(
                 &self.trace_sink,

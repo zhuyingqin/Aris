@@ -67,7 +67,7 @@ import ChatComposer from "./ChatComposer";
 import { ChatHeaderControls } from "./ChatSessionControls";
 import CommandSelection from "./CommandSelection";
 import ChatSidebar from "./ChatSidebar";
-import { officialPluginEnabled } from "../extensions/officialPlugins";
+import { officialPluginEnabled, officialPluginName } from "../extensions/officialPlugins";
 import ChatThread, { type ChatStarter } from "./ChatThread";
 import FilePathMenu from "./FilePathMenu";
 import { CHAT_COPY } from "./i18n";
@@ -109,6 +109,8 @@ import { sideFileTitle, sidePanelHandoff, type SidePanelMetadata } from "./sideP
 import { useOpenChatFile } from "./openChatFile";
 import IndependentReviewPanel from "./IndependentReviewPanel";
 import ImageWorkflowPanel from "./ImageWorkflowPanel";
+import IpWorkspacePanel from "./IpWorkspacePanel";
+import { ipActivityInTurns } from "./ipWorkspaceModel";
 import { useIndependentReview } from "./useIndependentReview";
 import { useScopedSelectAll } from "./useScopedSelectAll";
 import type { ChatSession } from "./types";
@@ -247,7 +249,7 @@ const CHAT_STARTERS: Record<Language, ChatStarter[]> = {
 };
 
 /**
- * Takes the patent card's place while the official Intellectual property
+ * Takes the patent card's place while the official Patents & copyright
  * plugin is off: that card starts a skill the plugin gates, so offering it
  * would only lead to a refusal.
  */
@@ -297,6 +299,7 @@ type SidePanelTab =
   | { kind: "reviewer"; id: string; projectId: string; title: string; handoff: null }
   | { kind: "review"; id: string; projectId: string; title: string; handoff: null }
   | { kind: "image-workflow"; id: string; projectId: string; title: string; handoff: null }
+  | { kind: "ip"; id: string; projectId: string; title: string; handoff: null }
   | { kind: "plugin"; id: string; projectId: string; title: string; handoff: null; pluginName: string; panelId: string }
   | {
       kind: "file";
@@ -309,6 +312,8 @@ type SidePanelTab =
     };
 
 const SIDE_PANEL_WIDTH_KEY = "somniq-side-panel-width";
+/** Conversations whose patents & copyright tab was already brought up once. */
+const IP_PANEL_SHOWN_KEY = "somniq-ip-panel-shown-v1";
 const SIDE_PANEL_STATE_KEY = "somniq-side-panel-state-v1";
 const SIDE_PANEL_MIN_WIDTH = 320;
 /** Minimum width the main conversation keeps while the side panel is open. */
@@ -329,7 +334,7 @@ function isStoredSidePanelTab(value: unknown, projectId: string, sessionId: stri
   if (!value || typeof value !== "object") return false;
   const tab = value as Partial<SidePanelTab>;
   if (tab.projectId !== projectId || typeof tab.id !== "string" || typeof tab.title !== "string") return false;
-  if (tab.kind === "task" || tab.kind === "reviewer" || tab.kind === "review" || tab.kind === "image-workflow") return true;
+  if (tab.kind === "task" || tab.kind === "reviewer" || tab.kind === "review" || tab.kind === "image-workflow" || tab.kind === "ip") return true;
   if (tab.kind === "agent") return tab.rootSessionId === sessionId && typeof tab.childSessionId === "string" && tab.childSessionId.length > 0;
   if (tab.kind === "agents") return tab.rootSessionId === sessionId;
   if (tab.kind === "plugin") return typeof tab.pluginName === "string" && typeof tab.panelId === "string"
@@ -657,6 +662,9 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
   const [sideTaskPaneOpen, setSideTaskPaneOpen] = useState(false);
   const sideSlotRef = useRef<HTMLElement>(null);
   const panelToolsRef = useRef<HTMLDivElement>(null);
+  // True once the header's panel-tools group spans the side panel: the tab
+  // strip then sits in that header row instead of taking a row of its own.
+  const [sideTabsInHeader, setSideTabsInHeader] = useState(false);
   const [hydratedSidePanelKey, setHydratedSidePanelKey] = useState<string | null>(null);
   // The remembered preference; the applied width is clamped to the space the
   // conversation and the panel currently share, so shrinking the window never
@@ -1138,6 +1146,27 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     setSideTaskPaneOpen(true);
   }, [currentProject, language, sideTaskTabs]);
 
+  /** Patents & copyright progress: one tab per conversation, re-focused when it exists. */
+  const addIpWorkspace = useCallback(() => {
+    if (!currentProject) return;
+    const existing = sideTaskTabs.find((tab) => tab.kind === "ip");
+    if (existing) {
+      setActiveSideTaskId(existing.id);
+      setSideTaskPaneOpen(true);
+      return;
+    }
+    const tab: SidePanelTab = {
+      kind: "ip",
+      id: makeId("side-ip-tab"),
+      projectId: currentProject.id,
+      title: officialPluginName("ip", language),
+      handoff: null,
+    };
+    setSideTaskTabs((current) => [...current, tab]);
+    setActiveSideTaskId(tab.id);
+    setSideTaskPaneOpen(true);
+  }, [currentProject, language, sideTaskTabs]);
+
   const openIndependentReview = useCallback(() => {
     if (!currentProject || !independentReview) return;
     const existing = sideTaskTabs.find((tab) => tab.kind === "reviewer");
@@ -1428,6 +1457,20 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
 
   const ipOff = useStore((state) => officialPluginEnabled(state.officialPlugins, "ip") === false);
   const starters = useMemo(() => chatStarters(language, ipOff), [language, ipOff]);
+  // A conversation that starts building a patent or software copyright brings
+  // the progress tab up once; closing it is respected for that conversation.
+  const ipActive = useMemo(() => !ipOff && ipActivityInTurns(currentSession?.turns ?? []), [ipOff, currentSession?.turns]);
+  useEffect(() => {
+    if (!ipActive || embedded || !currentId || !sidePanelStorageKey || hydratedSidePanelKey !== sidePanelStorageKey) return;
+    const key = `${IP_PANEL_SHOWN_KEY}:${currentId}`;
+    try {
+      if (window.localStorage?.getItem(key)) return;
+      window.localStorage?.setItem(key, "1");
+    } catch {
+      return;
+    }
+    if (!sideTaskTabs.some((tab) => tab.kind === "ip")) addIpWorkspace();
+  }, [ipActive, embedded, currentId, sidePanelStorageKey, hydratedSidePanelKey, sideTaskTabs, addIpWorkspace]);
   const welcomeCopy = tr(language, {
       title: <>梦中<span className="chat-welcome-highlight chat-welcome-highlight-cyan">求索</span>，醒时<span className="chat-welcome-highlight chat-welcome-highlight-purple">有获</span></>,
       description: "SomniQ 在后台持续推理、检索、分析与生成，把问题推进成答案。",
@@ -1660,7 +1703,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
             sideTask.kind === "file" ? "document"
               : sideTask.kind === "agents" ? "branch"
                 : sideTask.kind === "reviewer" || sideTask.kind === "review" ? "target"
-                  : sideTask.kind === "image-workflow" ? "graph" : sideTask.kind === "plugin" ? "grid" : "sparkle"
+                  : sideTask.kind === "image-workflow" ? "graph" : sideTask.kind === "ip" ? "shieldCheck" : sideTask.kind === "plugin" ? "grid" : "sparkle"
           } size={13} />,
         title: sideTask.kind === "file" ? sideTask.path : agent ? `${title} · ${agent.path}` : title,
         closable: true,
@@ -2005,6 +2048,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     };
     if (!sidePanelShown || !slot || !row || typeof ResizeObserver === "undefined") {
       reset();
+      setSideTabsInHeader(false);
       return;
     }
     const head = row.closest<HTMLElement>(".app-head");
@@ -2030,16 +2074,21 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
       if (!fits) tools.style.minWidth = "";
       return fits;
     };
-    const measure = () => {
+    // The header tab host has zero basis width, so it never changes the
+    // natural widths measured here.
+    const fit = () => {
       reset();
       const slotRect = slot.getBoundingClientRect();
       const toolsRect = tools.getBoundingClientRect();
       const width = Math.round(toolsRect.right - slotRect.left);
-      if (slotRect.width === 0 || width <= toolsRect.width) return;
-      if (tryWidth(width)) return;
+      if (slotRect.width === 0 || width <= toolsRect.width) return false;
+      if (tryWidth(width)) return true;
       session()?.classList.add("is-compact");
-      if (!tryWidth(width)) reset();
+      if (tryWidth(width)) return true;
+      reset();
+      return false;
     };
+    const measure = () => setSideTabsInHeader(fit());
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(slot);
@@ -2048,6 +2097,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
       observer.disconnect();
       window.removeEventListener("resize", measure);
       reset();
+      setSideTabsInHeader(false);
     };
   }, [
     sidePanelShown,
@@ -2075,6 +2125,37 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
     setCurrentId(id);
     setTab("chat");
   }, [allSessions, currentProject?.id, setCurrentId, setTab, switchProject]);
+
+  const navigationStrip = navigationTabs.length > 0 ? (
+    <ChatNavigationTabs
+      tabs={navigationTabs}
+      activeTabId={activeSideTaskId ?? navigationTabs[0]?.id ?? ""}
+      label={navigationCopy.label}
+      addLabel={navigationCopy.add}
+      addOptions={[
+        { id: "task", label: navigationCopy.addTask, hint: navigationCopy.addTaskHint, icon: <SvgIcon name="sparkle" size={13} />, onSelect: addSideTask },
+        { id: "review", label: navigationCopy.addReview, hint: navigationCopy.addReviewHint, icon: <SvgIcon name="target" size={13} />, onSelect: addCodeReview },
+        { id: "image-workflow", label: navigationCopy.addImage, hint: navigationCopy.addImageHint, icon: <SvgIcon name="graph" size={13} />, onSelect: addImageWorkflow },
+        ...(ipOff ? [] : [{ id: "ip", label: officialPluginName("ip", language), hint: tr(language, "看对话已写出的专利、交底书和软著材料", "See the patent, disclosure and copyright files the chat has written", "Ver los archivos de patente y registro que ha escrito el chat"), icon: <SvgIcon name="shieldCheck" size={13} />, onSelect: addIpWorkspace }]),
+        { id: "file", label: navigationCopy.addFile, hint: navigationCopy.addFileHint, icon: <SvgIcon name="document" size={13} />, onSelect: () => void pickSideFile() },
+        ...pluginPanels.panels.map((panel) => ({ id: uiPanelKey(panel), label: uiText(panel.title, language), hint: panel.pluginName, icon: <PluginPanelIcon panel={panel} size={13} />, onSelect: () => openPluginPanel(panel) })),
+      ]}
+      action={activeSideTask?.handoff
+        ? {
+          label: navigationCopy.handoff,
+          // Read at click time: a reading tab keeps its live text (a PDF's
+          // current page) out of state so scrolling it cannot re-render the
+          // chat. `handoff` in state is the persisted fallback.
+          onClick: () => sendHandoffToMain(
+            sidePanelHandoff(activeSideTask.id, activeSideTask.handoff) ?? activeSideTask.handoff!,
+          ),
+        }
+        : undefined}
+      onSelect={setActiveSideTaskId}
+      onClose={closeSideTask}
+      onAdd={addSideTask}
+    />
+  ) : null;
 
   return (
     <div
@@ -2273,6 +2354,11 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
             </div>
             {!status?.ready && <button onClick={() => setTab("settings")}>{copy.settings}</button>}
             <div ref={panelToolsRef} className="chat-head-actions-group chat-head-panel-tools">
+              {sidePanelShown && (
+                <div className="chat-head-side-tabs" hidden={!sideTabsInHeader}>
+                  {sideTabsInHeader && navigationStrip}
+                </div>
+              )}
               {(pluginPanels.panels.length > 0 || pluginPanels.error) && (
                 <button type="button" className="chat-export-btn" aria-label={tr(language, "打开插件面板", "Open plugin panel", "Abrir panel del plugin")}
                   title={pluginPanels.error || (tr(language, "打开插件面板", "Open plugin panel", "Abrir panel del plugin"))}
@@ -2484,10 +2570,10 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
           reasoningOptions={run.reasoning.options}
           reasoningBusy={run.reasoningBusy}
           onReasoningEffortChange={run.changeReasoningEffort}
+          tokenReport={sessionContextTracked ? run.tokenReport : undefined}
           contextUsed={sessionContextTracked ? run.estimatedTokens : undefined}
           contextMax={sessionContextTracked ? run.contextMax : null}
-          contextStatus={currentSession?.remoteAgent || workflowSession ? null : run.currentContextNotice}
-          onContextStatusDismiss={run.dismissContextNotice}
+          compactionBudget={status?.compactionBudget}
           onInputChange={updateComposerInput}
           onAttachmentsChange={composer.setAttachments}
           attachmentsEnabled={!currentSession?.remoteAgent && !workflowSession}
@@ -2527,33 +2613,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
             onPointerDown={startSidePanelResize}
             onDoubleClick={() => setSidePanelWidth(null)}
           />
-          <ChatNavigationTabs
-            tabs={navigationTabs}
-            activeTabId={activeSideTaskId ?? navigationTabs[0]?.id ?? ""}
-            label={navigationCopy.label}
-            addLabel={navigationCopy.add}
-            addOptions={[
-              { id: "task", label: navigationCopy.addTask, hint: navigationCopy.addTaskHint, icon: <SvgIcon name="sparkle" size={13} />, onSelect: addSideTask },
-              { id: "review", label: navigationCopy.addReview, hint: navigationCopy.addReviewHint, icon: <SvgIcon name="target" size={13} />, onSelect: addCodeReview },
-              { id: "image-workflow", label: navigationCopy.addImage, hint: navigationCopy.addImageHint, icon: <SvgIcon name="graph" size={13} />, onSelect: addImageWorkflow },
-              { id: "file", label: navigationCopy.addFile, hint: navigationCopy.addFileHint, icon: <SvgIcon name="document" size={13} />, onSelect: () => void pickSideFile() },
-              ...pluginPanels.panels.map((panel) => ({ id: uiPanelKey(panel), label: uiText(panel.title, language), hint: panel.pluginName, icon: <PluginPanelIcon panel={panel} size={13} />, onSelect: () => openPluginPanel(panel) })),
-            ]}
-            action={activeSideTask?.handoff
-              ? {
-                label: navigationCopy.handoff,
-                // Read at click time: a reading tab keeps its live text (a PDF's
-                // current page) out of state so scrolling it cannot re-render the
-                // chat. `handoff` in state is the persisted fallback.
-                onClick: () => sendHandoffToMain(
-                  sidePanelHandoff(activeSideTask.id, activeSideTask.handoff) ?? activeSideTask.handoff!,
-                ),
-              }
-              : undefined}
-            onSelect={setActiveSideTaskId}
-            onClose={closeSideTask}
-            onAdd={addSideTask}
-          />
+          {!sideTabsInHeader && navigationStrip}
           <div className="side-task-workspaces">
             {sideTaskTabs.map((sideTask) => (
               <section
@@ -2603,6 +2663,10 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
                     <Suspense fallback={<div className="git-empty" role="status"><span className="app-loading-spinner" /></div>}>
                       <CodeReviewPanel embedded />
                     </Suspense>
+                  )
+                ) : sideTask.kind === "ip" ? (
+                  sideTaskPaneOpen && activeSideTaskId === sideTask.id && (
+                    <IpWorkspacePanel turns={turns} language={language} onOpenFile={openPanelFile} onPrompt={runPanelPrompt} />
                   )
                 ) : sideTask.kind === "image-workflow" ? (
                   sideTaskPaneOpen && activeSideTaskId === sideTask.id && (
@@ -2654,6 +2718,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
             onReviewEnabledChange={(enabled) => void projectBrief.setReviewEnabled(enabled)}
             contextUsed={briefContextMax !== null ? run.estimatedTokens : undefined}
             contextMax={briefContextMax}
+            compactionBudget={status?.compactionBudget}
             agentTasks={<AgentTaskCards agents={agentTasks.agents} error={agentTasks.error} language={language} onOpenList={openAgentList} />}
             glances={pluginProjectPath && briefGlances.panels.length > 0
               ? <ChatBriefGlances panels={briefGlances.panels} all={briefGlances.all} projectPath={pluginProjectPath} language={language} onPrompt={runPanelPrompt} onOpenFile={openPanelFile} />

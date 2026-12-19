@@ -100,6 +100,11 @@ impl PermissionPolicy {
     }
 
     #[must_use]
+    pub(crate) fn registered(&self, tool_name: &str) -> bool {
+        self.tool_requirements.contains_key(tool_name)
+    }
+
+    #[must_use]
     pub fn required_mode_for(&self, tool_name: &str) -> PermissionMode {
         self.tool_requirements
             .get(tool_name)

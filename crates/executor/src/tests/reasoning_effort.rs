@@ -1,6 +1,6 @@
 use super::{
-    claude_thinking, closest_level, levels_for_model, model_has_levels, ClaudeThinking,
-    ALL_LEVELS, DEFAULT_LEVEL,
+    claude_thinking, closest_level, levels_for_model, model_has_levels, thinking_wire,
+    ClaudeThinking, ThinkingWire, ALL_LEVELS, DEFAULT_LEVEL,
 };
 
 /// The published per-model tables (OpenAI model pages, read 2026-09-02). These
@@ -64,13 +64,44 @@ fn o_series_and_unknown_reasoners_keep_the_three_universal_levels() {
     }
     // No published table for these, so nothing beyond the safe three.
     assert_eq!(
-        levels_for_model("deepseek-v4-flash-free"),
-        ["low", "medium", "high"]
-    );
-    assert_eq!(
         levels_for_model("glm-4.6-thinking"),
         ["low", "medium", "high"]
     );
+    assert_eq!(levels_for_model("deepseek-reasoner"), ["low", "medium", "high"]);
+}
+
+/// Measured on the account gateway (2026-12-16): GLM 5 reads
+/// `reasoning_effort` (a made-up value is a 400, `low` thinks a fifth of
+/// `max`), while DeepSeek V4 ignores it entirely and MiMo's depth did not
+/// follow it. All three really stop thinking on `thinking: {"type": "disabled"}`.
+#[test]
+fn gateway_thinking_families_get_their_measured_levels() {
+    for model in ["glm-5.3", "GLM-5", "zai/glm-5.1", "glm-6"] {
+        assert_eq!(
+            levels_for_model(model),
+            ["none", "low", "medium", "high", "max"],
+            "{model}"
+        );
+        assert_eq!(thinking_wire(model), ThinkingWire::SwitchAndEffort, "{model}");
+        assert_eq!(closest_level(model, "xhigh"), Some("max"), "{model}");
+    }
+    for model in [
+        "deepseek-v4.1-flash",
+        "deepseek-v4-flash-free",
+        "opencode/deepseek-v4-pro",
+        "mimo-v2.6-flash",
+        "MiMo-V2.5-Pro",
+    ] {
+        assert_eq!(levels_for_model(model), ["none", "high"], "{model}");
+        assert_eq!(thinking_wire(model), ThinkingWire::SwitchOnly, "{model}");
+        // Asking for a little thinking must not switch it off.
+        assert_eq!(closest_level(model, "low"), Some("high"), "{model}");
+        assert_eq!(closest_level(model, "none"), Some("none"), "{model}");
+    }
+    // Families never measured keep their previous behaviour.
+    assert_eq!(thinking_wire("glm-4.6-thinking"), ThinkingWire::Effort);
+    assert_eq!(thinking_wire("gpt-6.2-sol"), ThinkingWire::Effort);
+    assert!(levels_for_model("glm-4.6").is_empty());
 }
 
 #[test]
@@ -137,6 +168,8 @@ fn every_subset_stays_ordered_along_the_full_ladder() {
         "claude-fable-5-1",
         "claude-mythos-preview",
         "claude-haiku-4-5-20251001",
+        "glm-5.3",
+        "deepseek-v4.1-flash",
     ] {
         let ranks: Vec<_> = levels_for_model(model)
             .iter()

@@ -11,6 +11,7 @@ import { tr } from "../language";
 import { useAppearance } from "../appearance";
 import { SvgIcon } from "../SvgIcon";
 import { ComputerAccessCard, ComputerUseBanner, ComputerUsePill, type ComputerAccessRequest } from "./ComputerUseControls";
+import TokenReportMenu from "./TokenReportMenu";
 import { ContextRing, GitMenu, PermissionMenu } from "./ChatSessionControls";
 import type { ChatAttachment, DesktopCommandSpec, PermissionModeView, SkillMeta } from "../types";
 import ChatImagePreview from "./ChatImagePreview";
@@ -28,12 +29,6 @@ import "./ChatComposerLayout.css";
 import "./ChatComposerControls.css";
 import "./ChatComposerQueue.css";
 import { chatImageMimeType } from "../imageFiles";
-
-interface ContextStatusView {
-  kind: "warning" | "compacted";
-  message: string;
-  detail?: string;
-}
 
 const RECENT_SKILLS_KEY = "somniq-chat-recent-skills";
 const RECENT_SKILLS_LEGACY_KEY = "aris-chat-recent-skills";
@@ -228,7 +223,10 @@ export async function attachmentFromFile(file: File, language: Language = "en"):
   }
   if (selectedPath && isTauri()) return attachmentFromPath(selectedPath);
   const isPdf = file.type === "application/pdf" || PDF_FILE_EXTENSION.test(file.name);
-  if (isPdf && isTauri()) return persistPathlessAttachment(file, language);
+  // Native table tools need the complete file, even for a drop without a local path.
+  if ((isPdf || /\.(csv|json)$/i.test(file.name)) && isTauri()) {
+    return persistPathlessAttachment(file, language);
+  }
   if (isPdf && selectedPath) {
     return {
       id: makeId("attachment"),
@@ -333,9 +331,9 @@ interface Props {
   reasoningBusy?: boolean;
   onReasoningEffortChange?: (effort: string) => void | Promise<void>;
   contextUsed?: number;
+  tokenReport?: import("../api/tauri").TokenReport;
   contextMax?: number | null;
-  contextStatus?: ContextStatusView | null;
-  onContextStatusDismiss?: () => void;
+  compactionBudget?: number | null;
   attachmentsEnabled?: boolean;
   gitWorkspace?: GitWorkspaceSnapshot | null;
   onOpenGit?: () => void;
@@ -386,9 +384,9 @@ function ChatComposer({
   reasoningBusy = false,
   onReasoningEffortChange,
   contextUsed,
+  tokenReport,
   contextMax,
-  contextStatus,
-  onContextStatusDismiss,
+  compactionBudget,
   attachmentsEnabled = true,
   gitWorkspace,
   onOpenGit,
@@ -435,7 +433,6 @@ function ChatComposer({
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const fileSearchVersion = useRef(0);
-  const dismissContextLabel = tr(language, "关闭上下文提示", "Dismiss context notice", "Cerrar aviso de contexto");
   const modelSettingsLabel = tr(language, "模型与思考强度", "Model and reasoning effort", "Modelo y esfuerzo de razonamiento");
   const canChooseModel = Boolean(canSwitchModel && modelOptions?.length && onModelChange);
   const activePrice = modelName ? modelPriceView(modelName, modelPricing, language) : null;
@@ -757,26 +754,6 @@ function ChatComposer({
           </div>
         </div>
       )}
-      {contextStatus && (
-        <div className={`chat-context-status chat-context-status-${contextStatus.kind}`}>
-          <span className="chat-context-status-dot" aria-hidden="true" />
-          <div className="chat-context-status-copy">
-            <span>{contextStatus.message}</span>
-            {contextStatus.detail && <small>{contextStatus.detail}</small>}
-          </div>
-          {onContextStatusDismiss && (
-            <button
-              type="button"
-              className="chat-context-status-dismiss"
-              onClick={onContextStatusDismiss}
-              aria-label={dismissContextLabel}
-              title={dismissContextLabel}
-            >
-              <SvgIcon name="close" size={14} />
-            </button>
-          )}
-        </div>
-      )}
       {computerUse?.pendingAccess && computerUse.onRespondAccess && (
         <ComputerAccessCard
           language={language}
@@ -1025,8 +1002,9 @@ function ChatComposer({
             )}
           </div>
           <div className="chat-footer-right">
+            {tokenReport && <TokenReportMenu report={tokenReport} language={language} />}
             {!sessionControlsInHeader && contextMax != null && contextMax > 0 && (
-              <ContextRing used={contextUsed ?? 0} max={contextMax} />
+              <ContextRing used={contextUsed ?? 0} max={contextMax} budget={compactionBudget} />
             )}
             {(modelName || reasoningSupported) && (
               <div className="chat-pill-wrap" ref={modelMenuRef}>

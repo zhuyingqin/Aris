@@ -1,5 +1,23 @@
 # ARIS-Code Changelog
 
+## v0.4.99 (2026-12-19)
+
+- **Local research tables** — Chat can filter, deduplicate and aggregate
+  CSV and JSON data with DataQuery. Results retain source versions, row
+  references and exclusions. Exporting evidence requires a separate action.
+- **DataScript enabled by default in ordinary Chat** — multi-table comparisons
+  and custom statistics can run in a separate, resource-limited JavaScript
+  process. Scripts can query declared tables, with no direct network or file
+  access. Intermediate pages stay local. Returned values and error summaries
+  may be sent to the model. Set `ARIS_DATA_SCRIPT=0` before launch to disable
+  scripting while retaining DataQuery.
+- **Token usage and long conversations** — inspect request-level usage,
+  cache reads and estimated cost in Chat. Tool and skill budgets and more
+  stable prompt ordering help reuse cached context across turns and compaction.
+- **Desktop improvements** — updated Chat controls and waiting feedback,
+  model-specific thinking settings, the literature library, official plugin
+  cards and the Patents & copyright workspace.
+
 ## v0.4.98 (2026-12-16)
 
 - **Chat kernel and plugin packs** — official plugins and skill packs declare

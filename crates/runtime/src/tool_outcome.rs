@@ -60,6 +60,10 @@ fn classifier(tool_name: &str) -> Option<fn(&str) -> bool> {
         "WebSearch" => web_search_output_reports_failure,
         "ComputeJobSubmit" => compute_job_output_reports_failure,
         "read_files" => batch_read_output_reports_failure,
+        "DataScript" => |output| {
+            serde_json::from_str::<serde_json::Value>(output)
+                .is_ok_and(|v| v["errors"].as_array().is_some_and(|a| !a.is_empty()))
+        },
         "export_docx"
         | "format_docx"
         | "render_docx"

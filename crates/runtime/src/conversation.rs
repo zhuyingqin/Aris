@@ -336,6 +336,10 @@ pub trait ApiClient {
     /// default keeps providers without session-aware transport unchanged.
     fn set_session_id(&mut self, _session_id: &str) {}
 
+    /// Opaque per-window affinity hint for adapters whose default cache key
+    /// depends on the first user message. Never changes the request content.
+    fn set_prompt_cache_scope(&mut self, _scope: u128) {}
+
     /// Ask providers that only cache up to explicitly marked blocks to mark
     /// the stable part of the final user message: its first block (a shared
     /// preamble) and every block except the last (reusable evidence). Used by
@@ -409,6 +413,17 @@ pub enum ToolMedia {
 }
 
 pub trait ToolExecutor {
+    /// Opt in only in hosts whose entry point handles the isolated worker.
+    fn begin_data_script(&mut self, _id: &str) -> Result<(), ToolError> {
+        Err(ToolError::new("DataScript unavailable in this session"))
+    }
+
+    /// Use the same local query implementation without streaming a second
+    /// model tool card. No caller-supplied tool name crosses this boundary.
+    fn execute_script_query(&mut self, id: &str, input: &str) -> Result<ToolOutput, ToolError> {
+        self.execute_output_with_id(id, "DataQuery", input)
+    }
+
     fn execute(&mut self, tool_name: &str, input: &str) -> Result<String, ToolError>;
 
     fn execute_output(&mut self, tool_name: &str, input: &str) -> Result<ToolOutput, ToolError> {
@@ -802,6 +817,7 @@ pub struct ConversationRuntime<C, T> {
     usage_tracker: UsageTracker,
     hook_runner: HookRunner,
     auto_compaction_input_tokens_threshold: u32,
+    early_compaction: bool,
     context_compaction_estimated_tokens_threshold: usize,
     /// Prompt text and tool schemas are sent on every request but are not part
     /// of the persisted session. Include their estimated size in proactive
@@ -817,6 +833,7 @@ pub struct ConversationRuntime<C, T> {
     tool_schema_tokens_by_name: BTreeMap<String, usize>,
     /// Fixed provider wrapper overhead when at least one tool schema is sent.
     tool_schema_wrapper_overhead_tokens: usize,
+    schema_budget: Option<usize>,
     event_sink: Box<dyn EventSink>,
     /// Mail from other agents, folded into the turn between provider requests.
     /// See [`TurnInputSource`]. `None` leaves the loop exactly as it was.
@@ -929,7 +946,17 @@ impl DynamicToolRoutingState {
     /// one activated in this same call, and prefers tools this turn has not
     /// used; an evicted tool loses only its schema, never its authorization, so
     /// a later call to it still runs and re-activates it.
+    #[cfg(test)]
     fn activate(&mut self, names: Vec<String>) -> (Vec<String>, Vec<String>) {
+        self.activate_budgeted(names, &BTreeMap::new(), None)
+    }
+
+    fn activate_budgeted(
+        &mut self,
+        names: Vec<String>,
+        costs: &BTreeMap<String, usize>,
+        budget: Option<usize>,
+    ) -> (Vec<String>, Vec<String>) {
         let mut expanded = Vec::with_capacity(names.len() + 3);
         let mut needs_collab_companions = false;
         for name in names {
@@ -947,6 +974,7 @@ impl DynamicToolRoutingState {
                 }
             }
         }
+        let requested = expanded.iter().cloned().collect::<BTreeSet<_>>();
         let mut activated = Vec::new();
         for name in expanded {
             if !self.catalog.contains(&name) {
@@ -957,9 +985,15 @@ impl DynamicToolRoutingState {
             }
             self.touch(&name);
         }
-        let just_activated = activated.iter().cloned().collect::<BTreeSet<_>>();
+        let just_activated = if budget.is_some() {
+            requested
+        } else {
+            activated.iter().cloned().collect()
+        };
         let mut evicted = Vec::new();
-        while self.max_active > 0 && self.active.len() > self.max_active {
+        while (self.max_active > 0 && self.active.len() > self.max_active)
+            || budget.is_some_and(|cap| self.active.iter().filter_map(|n| costs.get(n)).sum::<usize>() > cap)
+        {
             let victim = self
                 .active
                 .iter()
@@ -981,6 +1015,41 @@ impl DynamicToolRoutingState {
             evicted.push(victim);
         }
         (activated, evicted)
+    }
+}
+
+struct ScriptHost<'a, 'p, C, T> {
+    runtime: &'a mut ConversationRuntime<C, T>,
+    parent_id: &'a str,
+    prompter: &'a mut Option<&'p mut dyn PermissionPrompter>,
+    tool_calls: &'a mut usize,
+}
+
+impl<C: ApiClient, T: ToolExecutor> crate::data_script::Host for ScriptHost<'_, '_, C, T> {
+    fn cancelled(&self) -> bool {
+        self.runtime.cancellation_requested()
+    }
+
+    fn query(
+        &mut self,
+        index: usize,
+        input: &str,
+        deadline: std::time::Instant,
+    ) -> Result<String, ToolError> {
+        let id = format!("{}:query:{index}", self.parent_id);
+        self.runtime
+            .execute_script_query(&id, input, self.prompter, deadline)
+    }
+
+    fn record(&mut self, index: usize, input: &str, table: Option<&str>) {
+        *self.tool_calls = self.tool_calls.saturating_add(1);
+        self.runtime.emit_event(EventType::DataScriptQuery {
+            parent_id: self.parent_id.to_owned(),
+            child_id: format!("{}:query:{index}", self.parent_id),
+            input_hash: crate::content_revision(input.as_bytes()),
+            is_error: table.is_none(),
+            table_id: table.map(str::to_owned),
+        });
     }
 }
 
@@ -1036,11 +1105,13 @@ where
             usage_tracker,
             hook_runner: HookRunner::from_feature_config(&feature_config),
             auto_compaction_input_tokens_threshold: auto_compaction_threshold_from_env(),
+            early_compaction: true,
             context_compaction_estimated_tokens_threshold: context_compaction_threshold_from_env(),
             context_overhead_estimated_tokens,
             base_context_overhead_estimated_tokens: context_overhead_estimated_tokens,
             tool_schema_tokens_by_name: BTreeMap::new(),
             tool_schema_wrapper_overhead_tokens: 0,
+            schema_budget: None,
             event_sink: Box::new(NoopEventSink),
             turn_input_source: None,
             summarizer: None,
@@ -1169,6 +1240,14 @@ where
         self
     }
 
+    /// Scope only the main client. A summarizer has its own prompt and must
+    /// never inherit the conversation's cache bucket, even on the same model.
+    #[must_use]
+    pub fn with_prompt_cache_scope(mut self, scope: u128) -> Self {
+        self.api_client.set_prompt_cache_scope(scope);
+        self
+    }
+
     /// Attach the durable session identity used by compaction single-flight
     /// deduplication. Empty values keep the process-unique fallback.
     #[must_use]
@@ -1286,6 +1365,22 @@ where
         self
     }
 
+    /// Keep the API prompt signal and the request estimate on one budget.
+    #[must_use]
+    pub fn with_compaction_budget(self, tokens: usize) -> Self {
+        let tokens = tokens.max(1);
+        self.with_context_compaction_estimated_tokens_threshold(tokens)
+            .with_auto_compaction_input_tokens_threshold(u32::try_from(tokens).unwrap_or(u32::MAX))
+    }
+
+    /// Wait until the budget itself before summarizing during a tool loop.
+    /// Provider rejection recovery remains independent of this preference.
+    #[must_use]
+    pub fn without_early_compaction(mut self) -> Self {
+        self.early_compaction = false;
+        self
+    }
+
     /// Supply per-tool serialized schema token estimates so overhead tracking
     /// matches the actual active tool subset whenever dynamic tool routing is
     /// enabled, rather than counting every deferred tool in the full catalog.
@@ -1299,6 +1394,16 @@ where
         self.tool_schema_wrapper_overhead_tokens = wrapper_overhead_tokens;
         self.refresh_context_overhead();
         self
+    }
+
+    #[must_use]
+    pub fn with_schema_budget(mut self, budget: Option<usize>) -> Self {
+        self.schema_budget = budget.map(|b| b.saturating_sub(self.tool_schema_wrapper_overhead_tokens));
+        self
+    }
+
+    pub fn active_schema_names(&self) -> Option<&BTreeSet<String>> {
+        self.dynamic_tool_routing.as_ref().map(|routing| &routing.active)
     }
 
     fn refresh_context_overhead(&mut self) {
@@ -1515,41 +1620,59 @@ where
                 self.take_turn_inputs()?;
             }
 
-            let estimated_tokens = self.estimated_request_tokens();
-            let token_threshold = ((self.context_compaction_estimated_tokens_threshold as f64)
-                * soft_checkpoint_context_ratio)
-                .round() as usize;
-            let token_growth = ((self.context_compaction_estimated_tokens_threshold as f64)
-                * soft_checkpoint_token_growth_ratio)
-                .round() as usize;
-            // Both triggers need real context pressure. A tool-call count alone
-            // says nothing about how full the window is: forty small calls on a
-            // 1M-token model used to compact the whole session at a few percent
-            // of its budget, discarding verbatim history for no gain.
-            let under_pressure = estimated_tokens >= token_threshold.max(1);
-            let calls_due = under_pressure
-                && turn_tool_calls.saturating_sub(last_soft_checkpoint_tool_calls)
-                    >= soft_checkpoint_tool_call_interval;
-            let tokens_due = turn_tool_calls > 0
-                && under_pressure
-                && (last_soft_checkpoint_tokens == 0
-                    || estimated_tokens.saturating_sub(last_soft_checkpoint_tokens)
-                        >= token_growth.max(1));
-            if !delivery_checkpoint_active && (calls_due || tokens_due) {
-                let reason = if calls_due {
-                    "tool_call_interval"
-                } else {
-                    "context_growth"
-                };
-                if let Some(event) = self.soft_checkpoint(iterations, turn_tool_calls, reason) {
-                    merge_auto_compaction_event(&mut auto_compaction, event);
+            let mut estimated_tokens = self.estimated_request_tokens();
+            if !self.early_compaction {
+                // Try normal turn-aware preservation at the selected threshold
+                // before the overflow path shortens tool history more aggressively.
+                if estimated_tokens >= self.context_compaction_estimated_tokens_threshold {
+                    if let Some(event) =
+                        self.soft_checkpoint(iterations, turn_tool_calls, "context_budget")
+                    {
+                        estimated_tokens = event.tokens_after;
+                        merge_auto_compaction_event(&mut auto_compaction, event);
+                    }
                 }
-                last_soft_checkpoint_tool_calls = turn_tool_calls;
-                last_soft_checkpoint_tokens = self.estimated_request_tokens();
+            } else if !delivery_checkpoint_active {
+                let token_threshold = ((self.context_compaction_estimated_tokens_threshold as f64)
+                    * soft_checkpoint_context_ratio)
+                    .round() as usize;
+                let token_growth = ((self.context_compaction_estimated_tokens_threshold as f64)
+                    * soft_checkpoint_token_growth_ratio)
+                    .round() as usize;
+                // Both triggers need real context pressure. A tool-call count alone
+                // says nothing about how full the window is: forty small calls on a
+                // 1M-token model used to compact the whole session at a few percent
+                // of its budget, discarding verbatim history for no gain.
+                let under_pressure = estimated_tokens >= token_threshold.max(1);
+                let calls_due = under_pressure
+                    && turn_tool_calls.saturating_sub(last_soft_checkpoint_tool_calls)
+                        >= soft_checkpoint_tool_call_interval;
+                let tokens_due = turn_tool_calls > 0
+                    && under_pressure
+                    && (last_soft_checkpoint_tokens == 0
+                        || estimated_tokens.saturating_sub(last_soft_checkpoint_tokens)
+                            >= token_growth.max(1));
+                if calls_due || tokens_due {
+                    let reason = if calls_due {
+                        "tool_call_interval"
+                    } else {
+                        "context_growth"
+                    };
+                    if let Some(event) = self.soft_checkpoint(iterations, turn_tool_calls, reason) {
+                        estimated_tokens = event.tokens_after;
+                        merge_auto_compaction_event(&mut auto_compaction, event);
+                    }
+                    last_soft_checkpoint_tool_calls = turn_tool_calls;
+                    last_soft_checkpoint_tokens = estimated_tokens;
+                }
             }
 
-            if let Some(event) = self.prepare_context_for_request() {
-                merge_auto_compaction_event(&mut auto_compaction, event);
+            if !self.compaction_cancelled
+                && estimated_tokens >= self.context_compaction_estimated_tokens_threshold
+            {
+                if let Some(event) = self.shrink_over_budget_request() {
+                    merge_auto_compaction_event(&mut auto_compaction, event);
+                }
             }
             // A Stop that landed while a compaction above was summarizing ends
             // the turn here, not after a request for the uncompacted history.
@@ -1573,7 +1696,7 @@ where
                 // prompt exceeds the model's context window. Our local token
                 // estimate can sit well under the budget while the real window
                 // is much smaller (small-context proxies/models), so the
-                // proactive `prepare_context_for_request` pass never fires.
+                // proactive `shrink_over_budget_request` pass never fires.
                 // Force-compact and retry instead of failing the whole turn.
                 // Bounded so an irreducible single oversized turn still
                 // surfaces the original error rather than looping forever.
@@ -1831,9 +1954,8 @@ where
                     tool_name,
                     input,
                 };
-                let execution = if self
-                    .retrieval_guard
-                    .requires_serial_tool_execution(&first.tool_name, &first.input)
+                let execution = if first.tool_name == "DataScript"
+                    || self.retrieval_guard.requires_serial_tool_execution(&first.tool_name, &first.input)
                 {
                     ToolExecution::Serial
                 } else {
@@ -1843,7 +1965,8 @@ where
                 if execution == ToolExecution::Parallel {
                     while group.len() < MAX_PARALLEL_TOOL_BATCH
                         && pending_iter.peek().is_some_and(|(_, name, input)| {
-                            self.tool_executor.execution(name) == ToolExecution::Parallel
+                            name != "DataScript"
+                                && self.tool_executor.execution(name) == ToolExecution::Parallel
                                 && !self
                                     .retrieval_guard
                                     .requires_serial_tool_execution(name, input)
@@ -1866,131 +1989,18 @@ where
                     .collect::<HashMap<_, _>>();
                 let mut executable = Vec::new();
                 for (index, mut invocation) in group.into_iter().enumerate() {
-                    if self
-                        .browser_timeout_requests
-                        .contains(&browser_timeout_request_key(
-                            &invocation.tool_name,
-                            &invocation.input,
-                        ))
-                    {
-                        let message = browser_timeout_loop_message(&invocation.tool_name);
-                        browser_timeout_loop_stop = Some(message.clone());
-                        ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                            tool_use_id: invocation.tool_use_id,
-                            tool_name: invocation.tool_name,
-                            output: message,
-                            is_error: true,
-                        }]);
-                        continue;
-                    }
-                    if let Some(blocked) = (self.evidence_guard_mode == EvidenceGuardMode::Block)
-                        .then(|| {
-                            self.evidence_ledger
-                                .block_repeated_invocation(&invocation.tool_name, &invocation.input)
-                        })
-                        .flatten()
-                    {
-                        ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                            tool_use_id: invocation.tool_use_id,
-                            tool_name: invocation.tool_name,
-                            output: serde_json::to_string_pretty(&serde_json::json!({
-                                "status": "blocked",
-                                "reason": "no_new_evidence_loop",
-                                "message": blocked.message,
-                                "consecutiveNoNewEvidence": blocked.consecutive_no_new,
-                                "identicalInvocations": blocked.identical_invocations,
-                                "identicalOutcomes": blocked.identical_outcomes,
-                            }))
-                            .unwrap_or_else(|_| blocked.message),
-                            is_error: true,
-                        }]);
-                        continue;
-                    }
-                    // Read the compiled provider identity before borrowing the
-                    // guard mutably; only the executor knows the compiler.
-                    let provider_fingerprint = self
-                        .tool_executor
-                        .provider_request_fingerprint(&invocation.tool_name, &invocation.input);
-                    match self.retrieval_guard.before_tool_with_fingerprint(
-                        &invocation.tool_name,
-                        &invocation.input,
-                        provider_fingerprint.as_deref(),
+                    match self.prepare_tool_invocation(
+                        &mut invocation,
+                        &mut prompter,
+                        &mut browser_timeout_loop_stop,
                     ) {
-                        RetrievalPreflight::Execute { input } => invocation.input = input,
-                        RetrievalPreflight::Block { output } => {
-                            // A refused call is not a successful one. Reported
-                            // as success it reached the model, the transcript
-                            // and the UI wearing a green check, so a turn could
-                            // lose seven downloads to one unmet precondition
-                            // with nothing anywhere marking it. `is_error` is
-                            // the only flag every consumer reads — the repeat
-                            // counter, the compaction dead-end pin, the desktop
-                            // badge — and the payload's `status: "blocked"`
-                            // still distinguishes a refusal from a real failure
-                            // for surfaces that want to say which it was.
-                            self.retrieval_guard.observe_blocked_tool();
-                            ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                                tool_use_id: invocation.tool_use_id,
-                                tool_name: invocation.tool_name,
-                                output,
-                                is_error: true,
-                            }]);
-                            continue;
-                        }
-                    }
-                    if let Some(output) = self
-                        .tool_recovery
-                        .before_tool(&invocation.tool_name, &invocation.input)
-                    {
-                        ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
+                        Ok(hook) => executable.push((index, invocation, hook)),
+                        Err(output) => ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
                             tool_use_id: invocation.tool_use_id,
                             tool_name: invocation.tool_name,
                             output,
                             is_error: true,
-                        }]);
-                        continue;
-                    }
-                    let permission_outcome = if let Some(prompt) = prompter.as_mut() {
-                        self.permission_policy.authorize(
-                            &invocation.tool_name,
-                            &invocation.input,
-                            Some(*prompt),
-                        )
-                    } else {
-                        self.permission_policy.authorize(
-                            &invocation.tool_name,
-                            &invocation.input,
-                            None,
-                        )
-                    };
-                    match permission_outcome {
-                        PermissionOutcome::Deny { reason } => {
-                            ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                                tool_use_id: invocation.tool_use_id,
-                                tool_name: invocation.tool_name,
-                                output: reason,
-                                is_error: true,
-                            }]);
-                        }
-                        PermissionOutcome::Allow => {
-                            let pre_hook_result = self
-                                .hook_runner
-                                .run_pre_tool_use(&invocation.tool_name, &invocation.input);
-                            if pre_hook_result.is_denied() {
-                                let deny_message = format!(
-                                    "PreToolUse hook denied tool `{}`",
-                                    invocation.tool_name
-                                );
-                                ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                                    tool_use_id: invocation.tool_use_id,
-                                    tool_name: invocation.tool_name,
-                                    output: format_hook_message(&pre_hook_result, &deny_message),
-                                    is_error: true,
-                                }]);
-                            } else {
-                                executable.push((index, invocation, pre_hook_result));
-                            }
-                        }
+                        }]),
                     }
                 }
 
@@ -2015,10 +2025,13 @@ where
                     interrupted = true;
                     break;
                 }
-                let mut results = self
-                    .tool_executor
-                    .execute_output_batch(&invocations)
-                    .into_iter();
+                let mut results = match invocations.as_slice() {
+                    [script] if script.tool_name == "DataScript" => {
+                        vec![self.execute_data_script(script, &mut prompter, &mut turn_tool_calls)]
+                    }
+                    _ => self.tool_executor.execute_output_batch(&invocations),
+                }
+                .into_iter();
                 let mut group_interrupted = false;
                 for (index, invocation, pre_hook_result) in executable {
                     let execution_result = results.next().unwrap_or_else(|| {
@@ -2187,6 +2200,17 @@ where
         let Some(plan) = plan_compaction(&self.session, &config) else {
             return self.uncompacted_result();
         };
+        let require_shrink = config.source == crate::compact::CompactionSource::Auto
+            && !self.early_compaction;
+        self.compact_planned(config, plan, require_shrink)
+    }
+
+    fn compact_planned(
+        &mut self,
+        config: CompactionConfig,
+        plan: crate::compact::CompactionPlan,
+        require_shrink: bool,
+    ) -> CompactionResult {
         let overflow = config.source == crate::compact::CompactionSource::Overflow;
         // A minimal pinned block for the overflow path — bounded to a share of
         // the shrink budget (never more than half when the budget is comfortable,
@@ -2287,6 +2311,11 @@ where
             extra_summary_tokens,
             &plan,
         );
+        // Compare like-for-like estimates before touching the session, its
+        // archive or the provider cache. Provider usage omits some injected text.
+        if require_shrink && estimate_session_tokens(&result.compacted_session) >= plan.tokens_before {
+            return self.uncompacted_result();
+        }
         self.session = result.compacted_session.clone();
         self.api_client
             .on_session_compacted(result.removed_message_count);
@@ -2366,6 +2395,157 @@ where
             crate::clear_interrupt();
         }
         RuntimeError::new(INTERRUPTED_MESSAGE)
+    }
+
+    // Both model calls and DataScript queries must pass the same guards in
+    // the same order. No child gets its own provider message or UI card.
+    fn prepare_tool_invocation(
+        &mut self,
+        invocation: &mut ToolInvocation,
+        prompter: &mut Option<&mut dyn PermissionPrompter>,
+        browser_timeout_loop_stop: &mut Option<String>,
+    ) -> Result<HookRunResult, String> {
+        if self
+            .browser_timeout_requests
+            .contains(&browser_timeout_request_key(
+                &invocation.tool_name,
+                &invocation.input,
+            ))
+        {
+            let message = browser_timeout_loop_message(&invocation.tool_name);
+            *browser_timeout_loop_stop = Some(message.clone());
+            return Err(message);
+        }
+        if let Some(blocked) = (self.evidence_guard_mode == EvidenceGuardMode::Block)
+            .then(|| {
+                self.evidence_ledger
+                    .block_repeated_invocation(&invocation.tool_name, &invocation.input)
+            })
+            .flatten()
+        {
+            return Err(serde_json::to_string_pretty(&serde_json::json!({
+                "status": "blocked",
+                "reason": "no_new_evidence_loop",
+                "message": blocked.message,
+                "consecutiveNoNewEvidence": blocked.consecutive_no_new,
+                "identicalInvocations": blocked.identical_invocations,
+                "identicalOutcomes": blocked.identical_outcomes,
+            }))
+            .unwrap_or_else(|_| blocked.message));
+        }
+        // Read the compiled provider identity before borrowing the
+        // guard mutably; only the executor knows the compiler.
+        let provider_fingerprint = self
+            .tool_executor
+            .provider_request_fingerprint(&invocation.tool_name, &invocation.input);
+        match self.retrieval_guard.before_tool_with_fingerprint(
+            &invocation.tool_name,
+            &invocation.input,
+            provider_fingerprint.as_deref(),
+        ) {
+            RetrievalPreflight::Execute { input } => invocation.input = input,
+            RetrievalPreflight::Block { output } => {
+                self.retrieval_guard.observe_blocked_tool();
+                return Err(output);
+            }
+        }
+        if let Some(output) = self
+            .tool_recovery
+            .before_tool(&invocation.tool_name, &invocation.input)
+        {
+            return Err(output);
+        }
+        let permission_outcome = if let Some(prompt) = prompter.as_mut() {
+            self.permission_policy.authorize(
+                &invocation.tool_name,
+                &invocation.input,
+                Some(*prompt),
+            )
+        } else {
+            self.permission_policy
+                .authorize(&invocation.tool_name, &invocation.input, None)
+        };
+        if let PermissionOutcome::Deny { reason } = permission_outcome {
+            return Err(reason);
+        }
+        let hook = self
+            .hook_runner
+            .run_pre_tool_use(&invocation.tool_name, &invocation.input);
+        if hook.is_denied() {
+            let message = format!("PreToolUse hook denied tool `{}`", invocation.tool_name);
+            return Err(format_hook_message(&hook, &message));
+        }
+        Ok(hook)
+    }
+
+    fn execute_data_script(
+        &mut self,
+        parent: &ToolInvocation,
+        prompter: &mut Option<&mut dyn PermissionPrompter>,
+        tool_calls: &mut usize,
+    ) -> Result<ToolOutput, ToolError> {
+        // Even Allow/DangerFullAccess cannot enable a script in another
+        // surface (Reviewer, plugin, computer, autonomous workflow, etc.).
+        if !["DataScript", "DataQuery"]
+            .iter()
+            .all(|name| self.permission_policy.registered(name))
+        {
+            return Err(ToolError::new(
+                "DataScript and DataQuery must both be enabled",
+            ));
+        }
+        self.tool_executor.begin_data_script(&parent.tool_use_id)?;
+        crate::data_script::run(
+            &parent.input,
+            &mut ScriptHost {
+                runtime: self,
+                parent_id: &parent.tool_use_id,
+                prompter,
+                tool_calls,
+            },
+        )
+    }
+
+    fn execute_script_query(
+        &mut self,
+        id: &str,
+        input: &str,
+        prompter: &mut Option<&mut dyn PermissionPrompter>,
+        deadline: std::time::Instant,
+    ) -> Result<String, ToolError> {
+        let mut call = ToolInvocation {
+            tool_name: "DataQuery".into(),
+            tool_use_id: id.into(),
+            input: input.into(),
+        };
+        let hook = self
+            .prepare_tool_invocation(&mut call, prompter, &mut None)
+            .map_err(|reason| {
+                self.observe_tool_evidence("DataQuery", input, &reason, true);
+                ToolError::new(reason)
+            })?;
+        if self.cancellation_requested() {
+            return Err(ToolError::interrupted_by_user());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(ToolError::timed_out("DataScript deadline"));
+        }
+        let result = crate::data_script::with_deadline(deadline, || {
+            self.tool_executor.execute_script_query(id, &call.input)
+        });
+        // Pass only the validated JSON page to JS. Hook annotations belong
+        // to the host. In particular never give it the payload of a denial.
+        let page = result.as_ref().ok().map(|out| out.text.clone());
+        let blocks = self.finish_tool_invocation(call, &hook, result)?;
+        match blocks.first() {
+            Some(ContentBlock::ToolResult {
+                is_error: false, ..
+            }) => page.ok_or_else(|| ToolError::new("missing query page")),
+            Some(ContentBlock::ToolResult { output, .. }) if page.is_none() => {
+                Err(ToolError::new(output))
+            }
+            _ => Err(ToolError::new("DataQuery failed or was blocked by a hook")),
+        }
     }
 
     fn finish_tool_invocation(
@@ -2532,7 +2712,11 @@ where
             session_id: String::new(),
             event_type: EventType::ToolCall {
                 tool_name: tool_name.clone(),
-                input_summary: input.chars().take(200).collect(),
+                input_summary: if matches!(tool_name.as_str(), "DataScript" | "DataQuery") {
+                    crate::content_revision(input.as_bytes())
+                } else {
+                    input.chars().take(200).collect()
+                },
                 is_error,
             },
         });
@@ -2570,7 +2754,9 @@ where
         let Some(routing) = self.dynamic_tool_routing.as_mut() else {
             return (Vec::new(), Vec::new());
         };
-        let (activated, evicted) = routing.activate(names);
+        let (activated, evicted) = routing.activate_budgeted(
+            names, &self.tool_schema_tokens_by_name, self.schema_budget,
+        );
         self.api_client.set_active_tools(Some(&routing.active));
         let active_tool_count = routing.active.len();
         self.refresh_context_overhead();
@@ -2843,15 +3029,7 @@ where
         })
     }
 
-    fn prepare_context_for_request(&mut self) -> Option<AutoCompactionEvent> {
-        // While the session is comfortably within budget, touch nothing: full
-        // tool results, inputs, and assistant text stay verbatim. Retroactively
-        // shrinking consumed content on every request (the previous behaviour)
-        // destroyed context the model still needed long before any overflow.
-        if self.estimated_request_tokens() < self.context_compaction_estimated_tokens_threshold {
-            return None;
-        }
-
+    fn shrink_over_budget_request(&mut self) -> Option<AutoCompactionEvent> {
         // Snapshot before the lossy shrink so the archive keeps pristine content
         // (search can then recover full tool I/O even though the live copies are
         // shrunk to fit the window).
@@ -2878,14 +3056,10 @@ where
         tool_calls: usize,
         reason: &str,
     ) -> Option<AutoCompactionEvent> {
-        let tokens_before = self.estimated_request_tokens();
-        // An ordinary compaction, not the overflow one. The window still has
-        // room, so the recent turns stay verbatim (token/turn-aware tail, never
-        // fewer than the last two user turns) and the full pinned context is
-        // carried. The overflow strategy — an eight-message tail, a minimal pin
-        // and lossy tool-history shrinking — is reserved for a request that is
-        // actually at or over the budget. When the recent turns are all there
-        // is, nothing is removed and the budget-time path takes over later.
+        if self.compaction_cancelled {
+            return None;
+        }
+        // Keep recent turns verbatim before considering emergency shortening.
         let mut config = CompactionConfig {
             max_estimated_tokens: 0,
             source: crate::compact::CompactionSource::Auto,
@@ -2909,15 +3083,12 @@ where
         if non_summary_removed_tokens < min_non_summary_tokens.max(1) {
             return None;
         }
-        let prior_session = self.session.clone();
-        let event = self.compact_now(config)?;
-        let tokens_after = self.estimated_request_tokens();
-        if tokens_after >= tokens_before {
-            // Never commit a soft checkpoint that failed to reduce request
-            // size; keep the intact session and prompt cache instead.
-            self.session = prior_session;
+        let tokens_before = plan.tokens_before.saturating_add(self.context_overhead_estimated_tokens);
+        let result = self.compact_planned(config, plan, true);
+        if result.removed_message_count == 0 {
             return None;
         }
+        let tokens_after = self.estimated_request_tokens();
         self.event_sink.emit(&RuntimeEvent {
             timestamp: now_iso8601(),
             session_id: String::new(),
@@ -2928,18 +3099,19 @@ where
                 tokens_before,
                 tokens_after,
                 context_overhead_tokens: self.context_overhead_estimated_tokens,
-                removed_messages: event.removed_message_count,
+                removed_messages: result.removed_message_count,
             },
         });
         Some(AutoCompactionEvent {
             tokens_after,
-            ..event
+            removed_message_count: result.removed_message_count,
+            token_estimate_source: result.token_estimate_source,
         })
     }
 
     /// Aggressively shrink the session after the provider rejected the request
     /// for exceeding the model's context window. Unlike
-    /// `prepare_context_for_request`, this ignores the local token-estimate
+    /// `shrink_over_budget_request`, this ignores the local token-estimate
     /// threshold — the model's real window can be far smaller than our default
     /// budget — and always tries to reduce.
     ///

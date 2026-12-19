@@ -55,7 +55,6 @@ export const CHAT_COPY: Record<Language, {
   modelWaitHint: string;
   modelWaitStalledHint: string;
   compactingContext: string;
-  compactionHint: string;
   toolRunning: string;
   toolQueued: string;
   toolQueuedHint: string;
@@ -144,8 +143,7 @@ export const CHAT_COPY: Record<Language, {
     waitingForModel: "等待模型响应 ·",
     modelWaitHint: "深度推理可能需要几分钟，可随时停止。",
     modelWaitStalledHint: "已超过默认的 10 分钟等待上限，模型可能卡住了，可以停止后重试。",
-    compactingContext: "正在压缩上下文 ·",
-    compactionHint: "对话较长，需要先总结较早的历史，可随时停止。",
+    compactingContext: "正在压缩…",
     toolRunning: "运行中",
     toolQueued: "等待执行",
     toolQueuedHint: "同一批中更早的调用还在执行，完成后自动开始",
@@ -233,8 +231,7 @@ export const CHAT_COPY: Record<Language, {
     waitingForModel: "Waiting for the model ·",
     modelWaitHint: "Deep reasoning may take a few minutes. You can stop at any time.",
     modelWaitStalledHint: "This is past the default 10-minute wait limit. The model may be stuck; you can stop and retry.",
-    compactingContext: "Compacting context ·",
-    compactionHint: "This conversation is long, so earlier history is being summarized first. You can stop at any time.",
+    compactingContext: "Compacting…",
     toolRunning: "Running",
     toolQueued: "Waiting",
     toolQueuedHint: "An earlier call in this batch is still running; this one starts when it finishes",
@@ -322,8 +319,7 @@ export const CHAT_COPY: Record<Language, {
     waitingForModel: "Esperando al modelo ·",
     modelWaitHint: "El razonamiento profundo puede tardar unos minutos. Puedes detenerlo en cualquier momento.",
     modelWaitStalledHint: "Se superó el límite de espera predeterminado de 10 minutos. Puede que el modelo esté bloqueado; puedes detenerlo y reintentar.",
-    compactingContext: "Compactando el contexto ·",
-    compactionHint: "La conversación es larga, así que primero se resume el historial anterior. Puedes detenerlo en cualquier momento.",
+    compactingContext: "Compactando…",
     toolRunning: "En ejecución",
     toolQueued: "En espera",
     toolQueuedHint: "Una llamada anterior de este lote sigue en curso; esta empieza cuando termine",

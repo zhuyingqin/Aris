@@ -609,6 +609,7 @@ pub struct ConfigView {
     /// Model used to summarize context on compaction. Empty/absent means "Auto"
     /// (a per-provider default). See `aris_chat::resolve_summarizer_model`.
     pub summarizer_model: Option<String>,
+    pub gpt_compaction_k: Option<String>,
     /// Model used to generate PDF retrieval cards. Empty/absent follows the
     /// active executor model; non-empty values resolve through the verified
     /// executor registry so credentials are never duplicated.
@@ -653,6 +654,16 @@ pub struct ConfigView {
     pub verified_executors: Vec<VerifiedSummary>,
 }
 
+fn valid_gpt_compaction_k(k: &usize) -> bool {
+    (aris_chat::GPT_COMPACTION_MIN_K..=aris_chat::GPT_COMPACTION_DEFAULT_K).contains(k)
+}
+
+pub(crate) fn gpt_compaction_k(obj: &Map<String, Value>) -> Option<usize> {
+    usize::try_from(obj.get("gpt_compaction_k")?.as_u64()?)
+        .ok()
+        .filter(valid_gpt_compaction_k)
+}
+
 fn build_view(obj: &Map<String, Value>) -> ConfigView {
     let exec_key = get_str(obj, "executor_api_key").filter(|k| !k.is_empty());
     let rev_key = get_str(obj, "reviewer_api_key").filter(|k| !k.is_empty());
@@ -672,6 +683,7 @@ fn build_view(obj: &Map<String, Value>) -> ConfigView {
         executor_base_url: get_str(obj, "executor_base_url"),
         executor_transport: get_str(obj, "executor_transport"),
         summarizer_model: get_str(obj, "summarizer_model"),
+        gpt_compaction_k: gpt_compaction_k(obj).map(|k| k.to_string()),
         retrieval_card_model: get_str(obj, "retrieval_card_model"),
         summarizer_provider: get_str(obj, "summarizer_provider"),
         summarizer_base_url: get_str(obj, "summarizer_base_url"),
@@ -1497,6 +1509,7 @@ pub struct ConfigPatch {
     pub executor_transport: Option<String>,
     pub summarizer_provider: Option<String>,
     pub summarizer_model: Option<String>,
+    pub gpt_compaction_k: Option<String>,
     pub retrieval_card_model: Option<String>,
     pub summarizer_base_url: Option<String>,
     pub summarizer_api_key: Option<String>,
@@ -1745,6 +1758,13 @@ fn apply_patch(obj: &mut Map<String, Value>, patch: ConfigPatch) {
     set_or_clear(obj, "executor_transport", patch.executor_transport);
     set_or_clear(obj, "summarizer_provider", patch.summarizer_provider);
     set_or_clear(obj, "summarizer_model", patch.summarizer_model);
+    if let Some(value) = patch.gpt_compaction_k {
+        if value.is_empty() {
+            obj.remove("gpt_compaction_k");
+        } else if let Some(k) = value.parse::<usize>().ok().filter(valid_gpt_compaction_k) {
+            obj.insert("gpt_compaction_k".into(), Value::from(k));
+        }
+    }
     set_or_clear(obj, "retrieval_card_model", patch.retrieval_card_model);
     set_or_clear(obj, "summarizer_base_url", patch.summarizer_base_url);
     set_or_clear(obj, "reviewer_provider", patch.reviewer_provider);
@@ -1813,6 +1833,14 @@ pub async fn config_set(mut patch: ConfigPatch) -> Result<ConfigView, String> {
         *mode = mode.trim().to_ascii_lowercase();
         if !matches!(mode.as_str(), "legacy_r0_only" | "observe" | "canary" | "active") {
             return Err("memory_v2_mode must be legacy_r0_only, observe, canary, or active".to_string());
+        }
+    }
+    if let Some(value) = patch.gpt_compaction_k.as_deref() {
+        if !value.is_empty() && !value.parse::<usize>().is_ok_and(|k| valid_gpt_compaction_k(&k)) {
+            return Err(format!(
+                "GPT compaction threshold must be between {}K and {}K tokens",
+                aris_chat::GPT_COMPACTION_MIN_K, aris_chat::GPT_COMPACTION_DEFAULT_K,
+            ));
         }
     }
     patch.validate_account_settings(&obj)?;

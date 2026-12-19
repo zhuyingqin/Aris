@@ -29,13 +29,25 @@
 :root[data-surface] .chat-turn { width: min(var(--reading-width, 820px), 100%); max-width: none; }
 /* Keep the floating wrapper across the pane; centre its card on the transcript. */
 :root[data-surface] :is(.chat, .side-task-chat) .chat-input-wrap { max-width: none; }
-:root[data-surface] :is(.chat, .side-task-chat) :is(.chat-input, .chat-context-status, .work-task-chat-notice, .chat-computer-use-banner, .chat-computer-access-card) { width: min(var(--reading-width, 820px), 100%); }
+:root[data-surface] :is(.chat, .side-task-chat) :is(.chat-input, .work-task-chat-notice, .chat-computer-use-banner, .chat-computer-access-card) { width: min(var(--reading-width, 820px), 100%); }
 /* Reserve the same reading gutter for messages and the floating editor, including
    both scrollbar edges. Compact and embedded windows use their smaller gutter. */
 .chat, .side-task-chat { --chat-content-padding: clamp(24px, calc(992px - 100%), 48px); }
 .chat-companion-root.is-compact .chat, .typeset-ai-chat-host .chat { --chat-content-padding: 12px; }
 :root[data-surface] .chat-root:not(.chat-project-brief-open) :is(.chat, .side-task-chat) .chat-scroll { padding-inline: var(--chat-content-padding); scrollbar-gutter: stable both-edges; }
-:root[data-surface] .chat-root:not(.chat-project-brief-open) :is(.chat, .side-task-chat) .chat-input-wrap { padding-inline: calc(var(--chat-content-padding) + var(--scrollbar-size, 12px)); }
+/* Keep the floating editor's background and hit area outside the scrollbar
+   gutters. Match the transcript's stable both-edges without moving the card. */
+.chat-root:not(.chat-project-brief-open) :is(.chat, .side-task-chat) .chat-input-wrap {
+  margin-inline: var(--scrollbar-size, 12px);
+  padding-inline: var(--chat-content-padding);
+}
+/* The brief moves below the transcript at this breakpoint. */
+@media (max-width: 720px) {
+  .chat-root.chat-project-brief-open .chat .chat-input-wrap {
+    margin-inline: var(--scrollbar-size, 12px);
+    padding-inline: 0;
+  }
+}
 @media (max-width: 760px) { .chat, .side-task-chat { --chat-content-padding: 12px; } }
 @container (max-width: 420px) { .typeset-ai-chat-host .chat { --chat-content-padding: 10px; } }
 :root[data-custom-accent="true"] :is(.chat, .side-task-chat) .chat-user .chat-text,
@@ -56,7 +68,7 @@
 :root[data-corners="square"] { --appearance-radius: 3px; }
 :root[data-corners="round"] { --appearance-radius: 22px; }
 :root[data-corners]:not([data-corners="default"]) :is(.settings-section-body, .chat-starter, .sp-model-card, .chat-text, .appearance-preview) { border-radius: var(--appearance-radius); }
-:root[data-corners]:not([data-corners="default"]) .chat-root :is(.chat-session-item, .chat-session-collapsed-summary, .chat-input, .chat-context-status, .work-task-chat-notice, .chat-navigation-item, .chat-new-btn) { border-radius: var(--appearance-radius); }
+:root[data-corners]:not([data-corners="default"]) .chat-root :is(.chat-session-item, .chat-session-collapsed-summary, .chat-input, .work-task-chat-notice, .chat-navigation-item, .chat-new-btn) { border-radius: var(--appearance-radius); }
 :root[data-shadows="none"] { --chat-composer-shadow: none; --chat-composer-shadow-focus: none; --chat-card-shadow: none; --chat-card-shadow-hover: none; }
 :root[data-shadows="none"] :is(.settings-section-body, .sp-model-card, .appearance-preview) { box-shadow: none; }
 :root[data-shadows="soft"] { --chat-composer-shadow: 0 8px 30px #0001; --chat-composer-shadow-focus: 0 10px 36px #0002; --chat-card-shadow: 0 6px 22px #0001; --chat-card-shadow-hover: 0 8px 28px #0002; }

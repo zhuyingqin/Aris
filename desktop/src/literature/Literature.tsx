@@ -1933,6 +1933,7 @@ export default function Literature({
   const [newItemSaving, setNewItemSaving] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
   const [tagFilter, setTagFilter] = useState("");
+  const [searchFilter, setSearchFilter] = useState("");
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set());
   const [colInput, setColInput] = useState("");
   const [colAddingParentId, setColAddingParentId] = useState<string | null>(null);
@@ -2181,6 +2182,7 @@ export default function Literature({
     setReaderPage(1);
     setReaderAnnotationId(null);
     setTagFilter("");
+    setSearchFilter("");
     setSelectedTags(new Set());
     setSelectionCleared(false);
     setChecked(new Set());
@@ -3832,6 +3834,12 @@ export default function Literature({
     window.dispatchEvent(new CustomEvent(SETTINGS_TAB_REQUEST_EVENT, { detail: "literature" }));
     setTab("settings");
   };
+  const searchTerm = searchFilter.trim().toLocaleLowerCase();
+  const sidebarSearches = searchTerm
+    ? library.searches.filter(({ name, query }) =>
+        [name, query].some((value) => value?.toLocaleLowerCase().includes(searchTerm)))
+    : library.searches;
+
   const sidebar = (
     <aside className="lit-sidebar" id="literature-navigation" aria-label={copy.libraryUi.navigation}>
       <div className="lit-sidebar-header">
@@ -3880,6 +3888,13 @@ export default function Literature({
           count={paperCounts.unfiledCount}
           active={view === "unfiled"}
           onClick={() => setView("unfiled")}
+        />
+        <NavItem
+          label={copy.sidebar.duplicates}
+          icon="copy"
+          count={duplicateCandidates.length}
+          active={view === "duplicates"}
+          onClick={() => setView("duplicates")}
         />
         <NavItem
           label={copy.sidebar.trash}
@@ -3938,7 +3953,6 @@ export default function Literature({
           // An empty tree used to be a dead end: the only way in was a dim
           // icon in the section header, so people did not find it at all.
           <div className="lit-col-empty">
-            <span>{copy.sidebar.noCategories}</span>
             <button
               type="button"
               className="lit-col-empty-action"
@@ -3950,13 +3964,16 @@ export default function Literature({
 
       <NavSection title={copy.sidebar.tagsTitle} defaultOpen>
         <div className="lit-tag-selector">
-          <input
-            className="lit-tag-selector-filter"
-            value={tagFilter}
-            onChange={(event) => setTagFilter(event.target.value)}
-            placeholder={copy.sidebar.tagSelectorPlaceholder}
-            aria-label={copy.sidebar.tagSelectorPlaceholder}
-          />
+          {(availableTags.length > 0 || tagFilter) && (
+            <input
+              type="search"
+              className="lit-tag-selector-filter"
+              value={tagFilter}
+              onChange={(event) => setTagFilter(event.target.value)}
+              placeholder={copy.sidebar.tagSelectorPlaceholder}
+              aria-label={copy.sidebar.tagSelectorPlaceholder}
+            />
+          )}
           {selectedTags.size > 0 && (
             <button
               type="button"
@@ -3998,13 +4015,6 @@ export default function Literature({
       </NavSection>
 
       <div className="lit-sidebar-research">
-        <NavItem
-          label={copy.sidebar.duplicates}
-          icon="copy"
-          count={duplicateCandidates.length}
-          active={view === "duplicates"}
-          onClick={() => setView("duplicates")}
-        />
         <NavSection title={copy.sidebar.statusLabel} defaultOpen={false}>
           {STAGES_NAV.filter((s) => s.alwaysVisible || (paperCounts.stageCounts.get(s.id) ?? 0) > 0).map(
             (stage) => (
@@ -4047,7 +4057,17 @@ export default function Literature({
         )}
 
         <NavSection title={copy.sidebar.savedSearchesTitle} defaultOpen>
-          {library.searches.map((search) => (
+          {(library.searches.length > 6 || searchFilter) && (
+            <input
+              type="search"
+              className="lit-tag-selector-filter"
+              value={searchFilter}
+              onChange={(event) => setSearchFilter(event.target.value)}
+              placeholder={copy.sidebar.filterSearches}
+              aria-label={copy.sidebar.filterSearches}
+            />
+          )}
+          {sidebarSearches.map((search) => (
             <div
               className="lit-search-row"
               key={search.id}
@@ -4076,7 +4096,9 @@ export default function Literature({
               ]} />
             </div>
           ))}
-          {library.searches.length === 0 && <div className="lit-col-empty">{copy.sidebar.noSavedSearches}</div>}
+          {sidebarSearches.length === 0 && <div className="lit-col-empty">
+            {searchTerm ? copy.sidebar.noMatchingSearches : copy.sidebar.noSavedSearches}
+          </div>}
         </NavSection>
 
       </div>

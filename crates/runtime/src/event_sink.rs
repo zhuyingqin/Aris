@@ -22,6 +22,13 @@ pub enum EventType {
         input_summary: String,
         is_error: bool,
     },
+    DataScriptQuery {
+        parent_id: String,
+        child_id: String,
+        input_hash: String,
+        table_id: Option<String>,
+        is_error: bool,
+    },
     EvidenceObservation {
         tool_name: String,
         novelty: String,
@@ -151,6 +158,7 @@ impl TurnOutcome {
 impl fmt::Display for EventType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::DataScriptQuery { .. } => write!(f, "data_script_query"),
             Self::ToolCall { tool_name, .. } => write!(f, "tool_call:{tool_name}"),
             Self::EvidenceObservation {
                 tool_name, novelty, ..

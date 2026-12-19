@@ -21,7 +21,7 @@ pub const DEFAULT_LEVEL: &str = "high";
 // `closest_level` can measure distance along a single scale.
 
 /// o1 / o3 / o4 and the other reasoning models that predate GPT-5. Also the
-/// fallback for providers whose level vocabulary we have no published table
+/// fallback for `*-reasoner` / `*-thinking` aliases we have no published table
 /// for: these three are the only ones every reasoning API has accepted since
 /// o1, so a guess here can't turn into a rejected request.
 const LOW_TO_HIGH: [&str; 3] = ["low", "medium", "high"];
@@ -53,6 +53,65 @@ const LOW_TO_MAX: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// Claude Mythos Preview: thinks by default, effort without `xhigh`.
 const LOW_TO_MAX_WITHOUT_XHIGH: [&str; 4] = ["low", "medium", "high", "max"];
+
+/// GLM 5.x. Measured on the account gateway (2026-12-16, three runs per level
+/// on a counting puzzle): `low` ≈ 400 reasoning tokens, `medium`/`high`/`xhigh`
+/// ≈ 650, `max` ≈ 2,000 — the same depth as sending no level at all. `xhigh`
+/// is accepted but indistinguishable from `high`, so it is not offered. `none`
+/// travels as `thinking: {"type": "disabled"}`, see [`ThinkingWire`].
+const GLM_LEVELS: [&str; 5] = ["none", "low", "medium", "high", "max"];
+
+/// Models whose thinking can only be switched on or off. `none` is off; `high`
+/// stands for "on at the provider's own depth" and sends no level at all.
+const OFF_OR_ON: [&str; 2] = ["none", "high"];
+
+/// How a model's level reaches an OpenAI-compatible request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThinkingWire {
+    /// Every level, `none` included, is sent as `reasoning_effort`
+    /// (OpenAI, and the fallback for anything not listed below).
+    Effort,
+    /// `none` is `thinking: {"type": "disabled"}`; every other level is sent
+    /// as `reasoning_effort` (GLM 5.x).
+    SwitchAndEffort,
+    /// `none` is `thinking: {"type": "disabled"}`; any other level sends
+    /// nothing and leaves the provider's default depth. For models that accept
+    /// `reasoning_effort` without it changing anything (DeepSeek V4 ignores it
+    /// outright — even a made-up value returns 200 — and MiMo's depth did not
+    /// follow it in measurement).
+    SwitchOnly,
+}
+
+/// GLM 5 and later (`glm-5.3`, `zai/glm-5`). GLM 4.x is left alone: its
+/// effort behaviour was never measured.
+fn is_glm5_plus(name: &str) -> bool {
+    name.split(|ch: char| ch == '/' || ch == ':')
+        .any(|part| {
+            part.strip_prefix("glm-")
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|major| major.is_ascii_digit() && major >= '5')
+        })
+}
+
+/// Thinking-mode families that take the `thinking` switch, measured on the
+/// account gateway on 2026-12-16: `{"type": "disabled"}` brought reasoning to
+/// zero on each of them.
+fn takes_thinking_switch(name: &str) -> bool {
+    is_glm5_plus(name) || name.contains("deepseek-v4") || name.contains("mimo-v2")
+}
+
+/// How the level for `model` must be written into a chat/completions request.
+#[must_use]
+pub fn thinking_wire(model: &str) -> ThinkingWire {
+    let name = model.to_ascii_lowercase();
+    if is_glm5_plus(&name) {
+        ThinkingWire::SwitchAndEffort
+    } else if takes_thinking_switch(&name) {
+        ThinkingWire::SwitchOnly
+    } else {
+        ThinkingWire::Effort
+    }
+}
 
 /// How a Claude model takes thinking. The Messages API answers the wrong shape
 /// with a 400 — Claude 4.7 and later reject `{"type": "enabled"}` outright — so
@@ -171,6 +230,9 @@ fn claude_levels(thinking: ClaudeThinking) -> &'static [&'static str] {
 ///
 /// Sources: the OpenAI model pages, each of which states "Reasoning.effort
 /// supports: …" (read 2026-09-02), plus the reasoning guide for the o-series.
+/// GLM, DeepSeek V4 and MiMo come from probing the account gateway
+/// (2026-12-16); MiniMax could not be probed (its upstream plan was exhausted)
+/// and stays without levels.
 #[must_use]
 pub fn levels_for_model(model: &str) -> &'static [&'static str] {
     let name = model.to_ascii_lowercase();
@@ -197,9 +259,14 @@ pub fn levels_for_model(model: &str) -> &'static [&'static str] {
     if word_match(&name, "o1") || word_match(&name, "o3") || word_match(&name, "o4") {
         return &LOW_TO_HIGH;
     }
-    // Providers that advertise an explicit thinking/reasoner variant, including
-    // DeepSeek V4's thinking-mode gateway.
-    if name.contains("deepseek-v4") || name.contains("reasoner") || name.contains("thinking") {
+    if is_glm5_plus(&name) {
+        return &GLM_LEVELS;
+    }
+    if takes_thinking_switch(&name) {
+        return &OFF_OR_ON;
+    }
+    // Providers that advertise an explicit thinking/reasoner variant.
+    if name.contains("reasoner") || name.contains("thinking") {
         return &LOW_TO_HIGH;
     }
     &[]

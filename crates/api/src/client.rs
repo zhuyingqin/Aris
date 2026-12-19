@@ -166,6 +166,7 @@ async fn send_with_response_header_timeout(
 }
 
 pub trait ApiTraceSink: Send + Sync {
+    fn observe_send(&self, _request: &MessageRequest) {}
     fn record(&self, kind: &str, payload: Value);
 }
 
@@ -593,6 +594,9 @@ impl AnthropicClient {
             self.routing_session_id.as_deref(),
         );
 
+        if let Some(sink) = &self.trace_sink {
+            sink.observe_send(request);
+        }
         request_builder = request_builder.json(request);
         send_with_response_header_timeout(request_builder, header_timeout).await
     }

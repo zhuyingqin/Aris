@@ -1028,3 +1028,16 @@ fn wire_trace_rows_are_stamped_with_the_turn_too() {
 
     assert_eq!(entry.turn_id(), Some("turn-a"));
 }
+
+#[test]
+fn replay_keeps_compaction_telemetry_out_of_the_conversation() {
+    let events = vec![
+        event(1, "context_warning", json!({})),
+        event(2, "compaction_progress", json!({"phase":"started"})),
+        event(3, "context_compacted", json!({"removedMessageCount":12})),
+        event(4, "compaction_progress", json!({"phase":"finished"})),
+    ];
+    let replay = replay_events("chat-test", &events);
+    assert!(replay.turns.is_empty());
+    assert_eq!(replay.last_seq, 4);
+}

@@ -27,3 +27,19 @@
 @container (max-width: 620px) {
   .sp-settings-shell .settings-page-models .settings-row-control:not(:empty):not(:has(.settings-switch)) { width: 100%; flex-basis: 100%; align-items: stretch; }
 }
+
+.sp-settings-shell .settings-page-models .settings-row-control:has(> .sp-gpt-budget) { --settings-control-width: 320px; }
+.sp-gpt-budget { display: grid; width: 100%; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.sp-gpt-budget-value, .sp-gpt-budget-points { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.sp-gpt-budget-value span { color: var(--text-dim); }
+:root[data-theme] .sp-settings-shell .settings-page.settings-page-models .settings-row .sp-gpt-budget input[type="range"] {
+  width: 100%; min-height: 18px; margin: 0; padding: 0; border: 0; background: transparent; accent-color: var(--accent); cursor: pointer;
+}
+.sp-gpt-budget-points { flex-wrap: wrap; }
+.sp-gpt-budget-points button {
+  flex: 1 0 auto; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-1); color: var(--text); font: inherit; cursor: pointer;
+}
+.sp-gpt-budget-points button:hover, .sp-gpt-budget-points button[aria-pressed="true"] {
+  border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg-1));
+}

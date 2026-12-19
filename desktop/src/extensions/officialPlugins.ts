@@ -34,9 +34,9 @@ export const switchTarget = (state: OfficialPluginState): "global" | "project" =
 
 /** Display names, shared by the official section and user packages that require one. */
 export const OFFICIAL_PLUGIN_NAMES: Record<Language, Record<OfficialPluginId, string>> = {
-  cn: { literature: "文献库", latex: "LaTeX", figures: "Figures", mail: "邮箱", team: "研究团队", cluster: "多机算力", ip: "知识产权" },
-  en: { literature: "Literature", latex: "LaTeX", figures: "Figures", mail: "Mail", team: "Research team", cluster: "Multi-machine", ip: "Intellectual property" },
-  es: { literature: "Bibliografía", latex: "LaTeX", figures: "Figures", mail: "Correo", team: "Equipo de investigación", cluster: "Multimáquina", ip: "Propiedad intelectual" },
+  cn: { literature: "文献库", latex: "LaTeX", figures: "Figures", mail: "邮箱", team: "研究团队", cluster: "多机算力", ip: "专利与软著" },
+  en: { literature: "Literature", latex: "LaTeX", figures: "Figures", mail: "Mail", team: "Research team", cluster: "Multi-machine", ip: "Patents & copyright" },
+  es: { literature: "Bibliografía", latex: "LaTeX", figures: "Figures", mail: "Correo", team: "Equipo de investigación", cluster: "Multimáquina", ip: "Patentes y software" },
 };
 
 export const officialPluginName = (id: string, language: Language): string =>

@@ -286,8 +286,8 @@ fn an_official_plugins_skill_is_refused_while_the_plugin_is_off() {
     let _codex_home = EnvGuard::unset("CODEX_HOME");
 
     let error = execute_tool("Skill", &json!({ "skill": "patent-draft" }))
-        .expect_err("Intellectual property is off by default");
-    assert!(error.contains("Intellectual property"), "{error}");
+        .expect_err("Patents & copyright is off by default");
+    assert!(error.contains("Patents & copyright"), "{error}");
     assert!(error.contains("Settings > Plugins"), "{error}");
 
     let own = runtime::aris_user_skills_dir().join("patent-draft");

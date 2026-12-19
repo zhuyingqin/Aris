@@ -29,7 +29,7 @@ pub const BUILTIN_TEAM: &str = "team";
 /// Multi-machine compute: one verification task split into shards over this
 /// computer and paired computers (`docs/development-logic/distributed-compute.md`).
 pub const BUILTIN_CLUSTER: &str = "cluster";
-/// Intellectual property: the patent and software-copyright skills. Skills
+/// Patents & copyright: the patent and software-copyright skills. Skills
 /// only, so a project that never drafts a patent never sees them.
 pub const BUILTIN_IP: &str = "ip";
 
@@ -323,7 +323,7 @@ const CLUSTER_ACTIVATION: PackActivation = PackActivation {
     reason: "multi-machine compute intent",
 };
 
-/// Intellectual property brings no tools: a request that needs it gets its
+/// Patents & copyright brings no tools: a request that needs it gets its
 /// skills described, and they are invocable only while it is on.
 const IP_ACTIVATION: PackActivation = PackActivation {
     card: "patents and software copyright.",
@@ -429,7 +429,7 @@ pub fn builtin_title(id: &str) -> &str {
         BUILTIN_MAIL => "Mail",
         BUILTIN_TEAM => "Research team",
         BUILTIN_CLUSTER => "Multi-machine",
-        BUILTIN_IP => "Intellectual property",
+        BUILTIN_IP => "Patents & copyright",
         other => other,
     }
 }

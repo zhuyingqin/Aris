@@ -13,6 +13,7 @@ pub mod client_identity;
 mod compact;
 mod config;
 mod conversation;
+pub mod data_script;
 pub mod docx;
 pub mod document_export;
 pub mod document_safety;
@@ -58,6 +59,7 @@ pub mod review_workflow_driver;
 pub mod sandbox;
 mod session;
 mod session_index;
+pub mod session_tables;
 pub mod skill_registry;
 pub mod team;
 mod task_plan;
@@ -66,6 +68,7 @@ mod tool_recovery;
 pub mod ui_lang;
 mod tool_output_artifact;
 mod tool_result_projection;
+pub mod token_diagnostics;
 mod usage;
 
 pub use atomic_file::{

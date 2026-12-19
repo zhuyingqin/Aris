@@ -1,6 +1,9 @@
 //! Entry point for `aris-devserver`.  See `src/devserver.rs` for what it hosts.
 
 fn main() {
+    if runtime::data_script::worker_requested() {
+        return;
+    }
     let options = match aris_desktop_lib::devserver::Options::from_args() {
         Ok(options) => options,
         Err(message) => {

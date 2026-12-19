@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type TokenReport,
   chatCancel,
   chatSend,
   isTauri,
@@ -9,7 +10,6 @@ import {
   onChatModelRetry,
   onChatCompaction,
   onChatContextCompacted,
-  onChatContextWarning,
   onChatThinkingDelta,
   onChatPermissionRequest,
   onChatPermissionResolved,
@@ -46,49 +46,6 @@ interface RevisionStreamBuffer {
   blocks: ChatBlock[];
 }
 
-/** Compact a token count for display: 320, 1.2k, 45.0k. */
-function formatTokenCount(tokens: number): string {
-  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
-}
-
-/** Build the auto-compaction notice. When both the pre- and post-compaction
- * token counts are known (and the context actually shrank), annotate it with
- * how much was freed: " - 45.0k -> 12.0k tokens (-73%)". Otherwise report the
- * post-compaction count when available, or just the summary without it. */
-function compactionNoticeMessage(
-  removedMessageCount: number,
-  before: number | null,
-  after: number | null,
-  language: ErrorMessageLanguage = "en",
-): string {
-  const base = removedMessageCount > 0
-    ? tr(
-      language,
-      `上下文已自动压缩；${removedMessageCount} 条较早的消息已被总结。`,
-      `Context compacted automatically; ${removedMessageCount} earlier messages were summarized.`,
-      `El contexto se compactó automáticamente; se resumieron ${removedMessageCount} mensajes anteriores.`,
-    )
-    : tr(
-      language,
-      "上下文已自动压缩；已消费的大段工具输出已被截短。",
-      "Context compacted automatically; large consumed tool payloads were shortened.",
-      "El contexto se compactó automáticamente; se acortaron las salidas grandes de herramientas ya procesadas.",
-    );
-  if (before != null && after != null && before > after) {
-    const pct = Math.round((1 - after / before) * 100);
-    return `${base} - ${formatTokenCount(before)} -> ${formatTokenCount(after)} tokens (-${pct}%)`;
-  }
-  if (after != null) {
-    return tr(
-      language,
-      `${base}后端上下文现为 ${formatTokenCount(after)} tokens。`,
-      `${base} Backend context is now ${formatTokenCount(after)} tokens.`,
-      `${base} El contexto del backend ahora tiene ${formatTokenCount(after)} tokens.`,
-    );
-  }
-  return base;
-}
-
 function reviewBlockFromEvent(event: IndependentReviewEvent): Extract<ChatBlock, { kind: "review" }> {
   return {
     kind: "review",
@@ -121,15 +78,6 @@ interface StreamHandlers {
   /** A turn finished and the backend reported its session-history token
    * estimate, in the same unit as the auto-compaction budget. */
   onContextTokens?: (sessionId: string, tokens: number) => void;
-  onContextWarning?: (event: {
-    sessionId: string;
-    usedTokens: number;
-    contextWindow?: number | null;
-    compactionBudget?: number | null;
-  }) => void;
-  /** Current authoritative context-token count for a session, used only to
-   * annotate the compaction notice with how much was freed. */
-  getContextTokens?: (sessionId: string) => number | null;
 }
 
 export function useChatStream({
@@ -139,10 +87,9 @@ export function useChatStream({
   onError,
   onContextCompacted,
   onContextTokens,
-  onContextWarning,
-  getContextTokens,
 }: StreamHandlers) {
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
+  const [tokenReports, setTokenReports] = useState(() => new Map<string, TokenReport>());
   const runningSessions = useRef(new Set<string>());
   const closeGuardActivityOwner = useRef(Symbol("chat-stream"));
   // A Stop releases the composer before the cancelled backend promise has
@@ -174,8 +121,6 @@ export function useChatStream({
     onError,
     onContextCompacted,
     onContextTokens,
-    onContextWarning,
-    getContextTokens,
   });
   handlersRef.current = {
     language,
@@ -184,8 +129,6 @@ export function useChatStream({
     onError,
     onContextCompacted,
     onContextTokens,
-    onContextWarning,
-    getContextTokens,
   };
 
   const reportCloseGuardActivity = useCallback(() => {
@@ -347,8 +290,15 @@ export function useChatStream({
           )),
         }));
       }),
-      onChatDone(({ sessionId, text, contextTokens, providerUsage }) => {
+      onChatDone(({ sessionId, text, contextTokens, providerUsage, tokenReport }) => {
         if (!isCurrentListener()) return;
+        setTokenReports((prior) => {
+          const next = new Map(prior);
+          next.delete(sessionId);
+          if (tokenReport?.attempts.length) next.set(sessionId, tokenReport);
+          if (next.size > 32) next.delete(next.keys().next().value!);
+          return next;
+        });
         flush(sessionId);
         // `contextTokens` is the post-turn session-history estimate in the
         // same unit as the compaction budget. In particular, after automatic
@@ -433,25 +383,11 @@ export function useChatStream({
           sessionPreserved,
         );
       }),
-      onChatContextCompacted(({ sessionId, removedMessageCount, tokensAfter }) => {
+      onChatContextCompacted(({ sessionId, tokensAfter }) => {
         if (!isCurrentListener()) return;
-        flush(sessionId);
-        const before = handlersRef.current.getContextTokens?.(sessionId) ?? null;
-        const message = compactionNoticeMessage(
-          removedMessageCount,
-          before,
-          tokensAfter ?? null,
-          handlersRef.current.language ?? "en",
-        );
-        handlersRef.current.patchAssistant(sessionId, (turn) => ({
-          ...turn,
-          blocks: [...turn.blocks, { kind: "notice", message }],
-        }));
+        // Completion updates the meter only. Progress belongs to the streaming
+        // turn, never to the persisted list of message blocks.
         if (tokensAfter != null) handlersRef.current.onContextCompacted?.(sessionId, tokensAfter);
-      }),
-      onChatContextWarning(({ sessionId, usedTokens, contextWindow, compactionBudget }) => {
-        if (!isCurrentListener()) return;
-        handlersRef.current.onContextWarning?.({ sessionId, usedTokens, contextWindow, compactionBudget });
       }),
     ];
     return () => {
@@ -556,6 +492,7 @@ export function useChatStream({
   }, [flush, reportCloseGuardActivity]);
 
   return {
+    tokenReports,
     busy: runningSessionIds.size > 0,
     runningSessionIds,
     isRunning: (sessionId: string) => runningSessionIds.has(sessionId),

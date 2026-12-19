@@ -65,3 +65,106 @@
 .chat-head-panel-tools {
   justify-content: flex-end;
 }
+
+/* When that group spans the panel, the panel's tab strip moves up into it
+   (Chat.tsx `sideTabsInHeader`) instead of taking a row of its own. Zero basis
+   width: the header's fit measurement never sees it; it only takes the spare
+   width. The header sizes every button as a 32px icon with !important padding,
+   so the strip's own button metrics are restored here. */
+.chat-head-side-tabs {
+  display: flex;
+  width: 0;
+  min-width: 0;
+  flex: 1 1 0;
+  align-items: center;
+  margin-right: auto;
+}
+
+.chat-head-side-tabs[hidden] {
+  display: none;
+}
+
+.chat-head-side-tabs .chat-navigation {
+  padding: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs button {
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  font-size: inherit;
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs button > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs .chat-navigation-tab {
+  height: 100%;
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  gap: 7px;
+  padding: 0 9px !important;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs .chat-navigation-close {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  font-size: 15px;
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs .chat-navigation-add {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs .chat-navigation-action {
+  min-height: 28px;
+  padding: 4px 9px !important;
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: 7px;
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs .chat-navigation-action > svg {
+  width: 12px;
+  height: 12px;
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs .chat-navigation-add-menu button {
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px !important;
+  border: 0;
+  border-radius: 7px;
+  color: var(--text);
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs .chat-navigation-tab:hover {
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs .chat-navigation-close:hover,
+.app-head .chat-head-actions .chat-head-side-tabs .chat-navigation-add:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+.app-head .chat-head-actions .chat-head-side-tabs .chat-navigation-add-menu button:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
