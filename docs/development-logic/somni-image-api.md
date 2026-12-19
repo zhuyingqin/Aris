@@ -23,7 +23,7 @@ only availability and preferences. Account tokens remain in the native runtime.
 ## Prompt and API flow
 
 The tool schema requires `prompt`; optional fields are project reference `files`,
-`model`, `size`, `quality`, and `n`. Both its description and the chat system
+`model`, `size` (see Resolution), `quality`, and `n`. Both its description and the chat system
 prompt instruct the conversation model to specify subject, composition,
 relationships, style, exact labels, and desired changes before invoking the
 tool. Measured scientific plots continue to use plotting code and real data.
@@ -42,6 +42,58 @@ PNG, JPEG, and WebP responses are validated and decoded within bounded size and
 memory limits. References must resolve inside the current project, with at most
 16 files, 32 MB per file, and 64 MB in total. Each call requests 1–4 images.
 
+## Resolution
+
+Settings > Models > Somni drawing has a default resolution (`somni_image_size`,
+unset = `1024x1024`, the previous fixed size). The chat tool uses it when the
+conversation model omits `size`; the model sets `size` only when the user asks
+for a specific size, ratio, 2K or 4K. The scientific figure composer has its own
+resolution choice, frozen into the task manifest as `imageSize` (absent on older
+tasks, which keep 1024×1024).
+
+Offered presets: auto; 1024×1024, 1536×1024, 1024×1536; 2048×2048, 2048×1152,
+1152×2048; 2880×2880, 3840×2160, 2160×3840. The shared `api` crate validates any
+`WxH` before a paid submission with the documented GPT Image rules: both edges
+multiples of 16, longest edge ≤ 3840, ratio ≤ 3:1, 655,360–8,294,400 pixels.
+`gpt-image-1*` accepts only auto and the three 1K presets; a saved size the
+current model cannot take falls back to the default rather than failing.
+
+Figures stop at 2K (≤ 2048×2048 pixels). Their image is only an SVG
+reconstruction reference that vision models downscale, and a true 4K PNG can
+exceed the 10 MiB figure source limit after the request has been paid.
+
+The gateway decides the final size. On 2026-12-16 the Plus channel returned about
+1.57 MP for every request (1024×1024 → 1536×1024, 3840×2160 → 1672×941), so a
+4K request is not evidence of a 4K result. When the returned image has under 90%
+of the requested pixels or a ratio more than 3% off, the tool output carries
+`sizeNote` for the conversation model, and Chat and the figure task panel show
+requested → actual dimensions. Larger results at the same ratio (1024×1024 →
+1254×1254) are not flagged. The client neither retries nor upscales.
+
+## Quality
+
+Settings also has a default quality (`somni_image_quality`, unset = `auto`).
+`auto` sends no `quality` field, so the request body matches the one sent
+before this setting existed; the service then picks a tier whose cost varies.
+`low`, `medium` and `high` work on every GPT Image model. `xhigh` and `max` are
+documented only for `gpt-image-2.5`, `2.6` and newer; `gpt-image-2` and
+`gpt-image-1*` reject them with HTTP 400, so the client refuses them before
+paying and a saved `xhigh`/`max` falls back to `auto` after switching to an
+older model. The chat tool uses the default unless the user asks for a tier.
+The figure composer freezes its own choice as `imageQuality`; the task's PNG
+edits reuse it. Older tasks have none and keep sending no `quality`.
+
+## Reference uploads
+
+Project reference images for the chat tool are downscaled to a 2048-pixel
+longest edge before upload, keeping their ratio (JPEG stays JPEG at quality 90;
+PNG/WebP become PNG to keep transparency). The service compresses inputs to
+roughly 1.5 MP anyway, so full-size uploads only added transfer time and timeout
+risk on a paid request. The project file is never rewritten, and
+`generation.json` records each upload as `referenceUploads` (original and
+uploaded dimensions, `resized`). Figure PNG edits are unaffected: their mask
+must match the original pixel grid.
+
 ## Artifacts, cancellation, and display
 
 Images are saved under
@@ -54,7 +106,10 @@ Reference images can feed later generations using the existing image lineage.
 
 Cancellation drops the active request promptly. After submission, cancellation
 or timeout cannot guarantee that the provider stopped generation or billing;
-the result tells the user to check account usage before submitting again.
+the result tells the user to check account usage before submitting again. A
+cancel that arrives after the service has already returned images no longer
+discards them: the images and `generation.json` are saved first, and the
+cancellation message names the saved paths.
 
 ## Gateway prerequisite and verification
 

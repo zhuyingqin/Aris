@@ -1,0 +1,49 @@
+/* Composer footer controls are ghost buttons, like the repository control
+   beside them: they sit on the composer card, so they carry no outline or fill
+   of their own until hovered, open, or in a state worth colouring. This
+   stylesheet is loaded before styles.css, so each rule that competes with a
+   base `.chat-pill` rule there carries the `.chat-input-footer` ancestor to
+   win on specificity rather than order. */
+
+.chat-input-footer .chat-pill {
+  padding: 4px 10px;
+  border-color: transparent;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.chat-input-footer .chat-pill:hover:not(:disabled) {
+  background: var(--chat-control-hover);
+  color: var(--text);
+}
+
+.chat-input-footer .chat-pill[aria-expanded="true"] {
+  background: var(--chat-control-active);
+  color: var(--text);
+}
+
+/* A permission that widens access keeps its colour as a tint, not a ring. */
+.chat-input-footer .chat-pill.chat-perm-pill { border-color: transparent; }
+.chat-input-footer .chat-pill.chat-perm-workspace-write,
+.chat-input-footer .chat-pill.chat-perm-danger-full-access {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+/* A fixed permission is a label: the pointer does not change it. */
+.chat-input-footer .chat-pill.chat-perm-static:hover:not(:disabled) {
+  background: transparent;
+  color: var(--text-dim);
+}
+
+/* Computer-use mode stays unmistakably red while it is on, under the pointer
+   too. */
+.chat-input-footer .chat-pill.chat-computer-use-pill.is-on,
+.chat-input-footer .chat-pill.chat-computer-use-pill.is-on:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--red, #ef4444) 14%, transparent);
+  color: var(--red, #ef4444);
+}
+
+.chat-input-footer .chat-pill.chat-computer-use-pill.is-on:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red, #ef4444) 22%, transparent);
+}

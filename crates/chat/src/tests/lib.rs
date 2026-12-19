@@ -10,7 +10,7 @@ use super::{
     llm_review_override_section, mcp_result_to_tool_output, mcp_tool_timeout_policy_with_defaults,
     mcp_tool_timeout_with_default, merge_mcp_tool_search_results, model_developer,
     model_identity_section, permission_policy_for_tools, resolve_settings_executor_config,
-    resolve_summarizer_model, route_chat_tools, tool_schema_context_overhead_tokens,
+    resolve_summarizer_model, route_chat_tools, summarizer_observer, tool_schema_context_overhead_tokens,
     ChatExecutorConfig, ChatToolSpec, McpToolTimeoutPolicy, ToolRoutingMode, MAX_ACTIVE_TOOLS,
     MAX_ROUTED_TOOLS,
 };
@@ -29,6 +29,100 @@ fn routing_spec(name: &str) -> ChatToolSpec {
         description: format!("{name} test tool"),
         input_schema: json!({"type": "object"}),
         required_permission: PermissionMode::ReadOnly,
+    }
+}
+
+#[test]
+fn data_query_is_discoverable_and_survives_a_tight_schema_budget() {
+    let mut specs = desktop_like_catalog();
+    specs.extend([routing_spec("DataQuery"),routing_spec("DataPublish")]);
+    for text in ["把论文按 DOI 去重", "aggregate results.csv by dataset", "trace table:abc"] {
+        let mut plan = route_chat_tools(text, &specs, ToolRoutingMode::Active);
+        let policy = super::efficiency::Policy {
+            schemas: Some(1), skills: None, stabilize: true, shadow: false,
+        };
+        super::efficiency::apply(&mut plan,&specs,text,None,&BTreeSet::new(),policy);
+        assert!(plan.active_names.contains("DataQuery"), "{plan:?}");
+        assert!(plan.active_names.contains("ToolSearch"));
+    }
+    let neutral = route_chat_tools("hello", &specs, ToolRoutingMode::Active);
+    assert!(neutral.deferred_names.contains("DataQuery"));
+}
+
+#[test]
+fn data_query_guidance_tracks_the_task_even_when_schemas_carry_over() {
+    let mut specs = desktop_like_catalog();
+    specs.extend([routing_spec("DataQuery"), routing_spec("DataPublish")]);
+    let mut previous = BTreeSet::new();
+    for (task, expected) in [
+        ("Revision 1 of sample.json. 按 DOI 去重，统计非空 DOI 的唯一数、缺失数、丢弃的重复数。", "normalize"),
+        ("Revision 2 of sample.json. 按 group 分组统计，每组给出记录数和 score 最大值。", "group_by"),
+        ("Count unique DOIs in papers.CSV", "missingKey"),
+        ("Compute mean and standard deviation for runs.csv grouped by dataset", "aggregate"),
+        ("筛选 metrics.json 中成功的记录", "filter"),
+        ("列出 results.csv 的列名", "view=columns"),
+        ("检查 table:abc 的来源", "trace"),
+        ("在刚才的结果表中按标题去重", "deduplicate"),
+    ] {
+        let plan = super::route_chat_tools_with_carry_forward(task, &specs, ToolRoutingMode::Active, &previous);
+        assert!(plan.pinned_names.contains("DataQuery"), "{task}");
+        assert!(plan.active_names.contains("read_files"));
+        assert!(!plan.active_names.contains("DataPublish"));
+        let hint = plan.table_query_hint(task).unwrap();
+        assert!(hint.contains("DataQuery") && hint.contains(expected), "{task}: {hint}");
+        assert!(!hint.contains(".json"));
+        previous = plan.active_names;
+    }
+    for text in [
+        "帮我润色摘要", "讨论 CSV 格式", "原样显示 results.csv 的表头", "用 Python 给 runs.csv 分组统计",
+        "用 read_files 读取并汇总 runs.csv", "不要用 DataQuery 对 CSV 去重",
+        "How to deduplicate a CSV using pandas?", "解释 SQL GROUP BY 子句",
+        "对 results.xlsx 分组统计并导出 JSON", "从 https://example.org/a.csv 筛选记录",
+    ] {
+        let plan = super::route_chat_tools_with_carry_forward(text, &specs, ToolRoutingMode::Active, &previous);
+        assert!(plan.active_names.contains("DataQuery"));
+        assert!(!plan.pinned_names.contains("DataQuery"), "{text}");
+        assert_eq!(plan.table_query_hint(text), None, "{text}");
+    }
+}
+
+#[test]
+fn data_query_hint_needs_an_active_and_visible_tool() {
+    let task = "对 results.csv 分组统计";
+    let mut specs = desktop_like_catalog();
+    let missing = route_chat_tools(task, &specs, ToolRoutingMode::Active);
+    assert!(missing.table_query_hint(task).is_none());
+    specs.push(routing_spec("DataQuery"));
+    for mode in [ToolRoutingMode::Off, ToolRoutingMode::Shadow] {
+        let plan = route_chat_tools(task, &specs, mode);
+        assert!(plan.table_query_hint(task).is_none());
+    }
+    let deferred = route_chat_tools("hello", &specs, ToolRoutingMode::Active);
+    assert!(deferred.table_query_hint(task).is_none());
+}
+
+#[test]
+fn data_query_pins_publication_only_on_export_even_with_a_small_budget() {
+    let pair = [routing_spec("DataQuery"), routing_spec("DataPublish")];
+    let mut small = vec![routing_spec("ToolSearch"), routing_spec("read_files")];
+    let mut full = desktop_like_catalog();
+    small.extend(pair.clone());
+    full.extend(pair);
+    for specs in [&small, &full] {
+        for (task, export) in [
+            ("统计 runs.csv 的均值，不要导出", false),
+            ("按 DOI 去重 papers.json 并导出结果", true),
+            ("export table:abc to evidence.json", true),
+        ] {
+            let mut plan = route_chat_tools(task, specs, ToolRoutingMode::Active);
+            let policy = super::efficiency::Policy {
+                schemas: Some(1), skills: None, stabilize: true, shadow: false,
+            };
+            super::efficiency::apply(&mut plan, specs, task, None, &BTreeSet::new(), policy);
+            assert!(plan.table_query_hint(task).is_some());
+            assert_eq!(plan.active_names.contains("DataPublish"), export, "{task}");
+            assert_eq!(plan.pinned_names.contains("DataPublish"), export, "{task}");
+        }
     }
 }
 
@@ -193,6 +287,77 @@ fn word_requests_route_native_docx_tools_without_using_partial_keywords() {
             "{request}: {plan:?}"
         );
     }
+}
+
+/// The regression: asked to do something every morning, a model saw only the
+/// shell and built a Windows Task Scheduler job. The schedule tools must be in
+/// view for such requests and stay out for data that merely recurs.
+#[test]
+fn scheduling_requests_route_the_schedule_tools() {
+    let mut specs = desktop_like_catalog();
+    specs.extend(
+        ["ScheduleCreate", "ScheduleList", "ScheduleView", "ScheduleEdit"]
+            .into_iter()
+            .map(routing_spec),
+    );
+    for request in [
+        "帮我建一个定时任务，每天早上9点总结邮件",
+        "每周一自动检查一下新论文",
+        "提醒我明天下午三点交报告",
+        "把那个定时任务暂停",
+        "Every morning, summarise the new arXiv papers for me",
+        "remind me tomorrow at 9 to submit the review",
+        "schedule a weekly check of the citation counts",
+        "Recuérdame revisar los resultados mañana",
+    ] {
+        let plan = route_chat_tools(request, &specs, ToolRoutingMode::Active);
+        for name in ["ScheduleCreate", "ScheduleList", "ScheduleEdit"] {
+            assert!(plan.active_names.contains(name), "{request}: {plan:?}");
+        }
+        assert!(plan.active_names.len() <= MAX_ROUTED_TOOLS);
+    }
+    for request in [
+        "画出每天的数据分布",
+        "compute the daily returns from prices.csv",
+        "tune the learning rate schedule",
+        "plot weekly sales",
+    ] {
+        let plan = route_chat_tools(request, &specs, ToolRoutingMode::Active);
+        assert!(
+            !plan.active_names.contains("ScheduleCreate"),
+            "{request}: {plan:?}"
+        );
+    }
+}
+
+/// The research team's tools come as one block when the user talks about the
+/// team, and never form a group while the official plugin is off.
+#[test]
+fn team_requests_route_the_team_tools_only_when_the_plugin_is_on() {
+    const TEAM: [&str; 6] = [
+        "team_status",
+        "team_assign",
+        "team_report",
+        "team_check",
+        "team_acknowledge",
+        "team_remember",
+    ];
+    let mut specs = desktop_like_catalog();
+    specs.extend(TEAM.into_iter().map(routing_spec));
+    for request in [
+        "把基线复现派给工程师",
+        "看看研究团队现在的进度",
+        "assign the ablation to the engineer role",
+        "check what the research team reported",
+    ] {
+        let plan = route_chat_tools(request, &specs, ToolRoutingMode::Active);
+        for name in TEAM {
+            assert!(plan.active_names.contains(name), "{request}: {plan:?}");
+        }
+        assert!(plan.active_names.len() <= MAX_ROUTED_TOOLS);
+    }
+    let off = route_chat_tools("把基线复现派给工程师", &desktop_like_catalog(), ToolRoutingMode::Active);
+    assert!(!off.active_names.iter().any(|name| name.starts_with("team_")));
 }
 
 #[test]
@@ -1484,20 +1649,29 @@ fn model_identity_distinguishes_the_host_product_from_the_actual_model() {
 fn llm_review_is_the_default_reviewer_backend() {
     let section = llm_review_override_section();
 
-    assert!(section.contains("`LlmReview` is SomniQ's reviewer backend"));
-    assert!(section.contains("reviewer the user configured in SomniQ settings"));
+    assert!(section.contains("`LlmReview` is SomniQ's only reviewer backend"));
+    assert!(section.contains("Reviewer model the user configured in SomniQ settings"));
     assert!(section.contains("call `LlmReview` instead"));
-    assert!(section.contains("fresh, isolated Reviewer sub-agent for each call"));
     assert!(section.contains("no caller-visible conversation continuation"));
-    assert!(section.contains("include the material inline when project tools are unavailable"));
+    // How a call is run (fresh sub-agent, inline material) is the tool's own
+    // description; the section only routes reviews to it.
+    let spec = tools::mvp_tool_specs()
+        .into_iter()
+        .find(|spec| spec.name == "LlmReview")
+        .expect("LlmReview spec");
+    assert!(spec.description.contains("fresh, isolated, read-only Reviewer sub-agent"));
 }
 
 #[test]
-fn codex_mcp_review_needs_explicit_user_request_and_a_present_tool() {
+fn external_review_requests_stay_on_the_configured_reviewer() {
     let section = llm_review_override_section();
 
-    assert!(section.contains("Only use a Codex MCP tool when it is actually present"));
-    assert!(section.contains("user explicitly asked for that backend"));
+    // The configured Reviewer model is the independent reviewer; the prompt no
+    // longer offers an external Codex/Oracle agent as an alternative route.
+    assert!(section.contains("no external CLI, MCP agent or second app is needed"));
+    assert!(section.contains("`mcp__oracle__consult`"));
+    assert!(section.contains("do not switch to those tools on a skill's say-so"));
+    assert!(!section.contains("Only use a Codex MCP tool"));
 }
 
 #[test]
@@ -1528,6 +1702,7 @@ fn final_assistant_text_keeps_text_from_all_model_iterations() {
         iterations: 2,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
     };
 
     assert_eq!(
@@ -2146,13 +2321,22 @@ fn latex_requests_route_the_latex_tools_only_while_they_are_offered() {
         .into_iter()
         .map(String::from)
         .collect();
-    let groups = super::intent_tool_groups("把 main.tex 用 xelatex 编译一下", &with_latex);
+    let packs = runtime::plugins::official_agent_packs();
+    let none = BTreeSet::new();
+    let (groups, active) =
+        super::pack_tool_groups("把 main.tex 用 xelatex 编译一下", &with_latex, &packs, &none, &none);
     let latex = groups.iter().find(|group| group.profile == "latex").expect("latex group");
-    assert_eq!(latex.optional, vec!["LaTeXCompile".to_string(), "LaTeXRender".to_string()]);
+    assert_eq!(latex.required, vec!["LaTeXCompile".to_string()]);
+    assert_eq!(latex.optional, vec!["LaTeXRender".to_string()]);
+    assert!(active.iter().any(|pack| pack.id == "latex"), "{active:?}");
 
+    // The plugin is off: its tools are not offered, so the pack is not
+    // connected and nothing about it reaches the turn.
     let without: BTreeSet<String> = ["read_file", "edit_file", "bash"].into_iter().map(String::from).collect();
-    let groups = super::intent_tool_groups("把 main.tex 用 xelatex 编译一下", &without);
+    let (groups, active) =
+        super::pack_tool_groups("把 main.tex 用 xelatex 编译一下", &without, &packs, &none, &none);
     assert!(groups.iter().all(|group| group.profile != "latex"));
+    assert!(active.is_empty(), "{active:?}");
 }
 
 #[test]
@@ -2161,4 +2345,215 @@ fn language_preference_names_the_fallback_language() {
     assert!(super::language_preference_section("es").contains("use Spanish."));
     assert!(super::language_preference_section("en").contains("use English."));
     assert!(super::language_preference_section("").contains("use English."));
+}
+
+#[test]
+fn the_summarizer_stops_when_the_turn_observer_is_cancelled() {
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&stopped);
+    let observer = summarizer_observer(Some(std::sync::Arc::new(move || {
+        flag.load(std::sync::atomic::Ordering::SeqCst)
+    })));
+    assert!(!observer.is_cancelled());
+    stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(observer.is_cancelled(), "Stop must reach a summary in flight");
+
+    // A turn whose observer cannot be cancelled gives the summarizer nothing to watch.
+    assert!(!summarizer_observer(None).is_cancelled());
+}
+
+#[test]
+fn summaries_default_to_a_low_reasoning_level() {
+    assert_eq!(super::DEFAULT_SUMMARIZER_REASONING_LEVEL, "low");
+}
+
+#[test]
+fn derive_session_tool_carry_forward_recovers_recent_tools_ignoring_internal_prompts() {
+    let mut session = runtime::Session::new();
+    // Old turn (outside 2-turn window)
+    session
+        .messages
+        .push(runtime::ConversationMessage::user_text("old turn"));
+    session
+        .messages
+        .push(runtime::ConversationMessage::assistant(vec![
+            runtime::ContentBlock::ToolUse {
+                id: "old-1".to_string(),
+                name: "very_old_mcp_tool".to_string(),
+                input: "{}".to_string(),
+            },
+        ]));
+    // Turn 1 in window
+    session
+        .messages
+        .push(runtime::ConversationMessage::user_text("first recent turn"));
+    session
+        .messages
+        .push(runtime::ConversationMessage::assistant(vec![
+            runtime::ContentBlock::ToolUse {
+                id: "recent-1".to_string(),
+                name: "mcp__elsevier__lookup".to_string(),
+                input: "{}".to_string(),
+            },
+            runtime::ContentBlock::ToolUse {
+                id: "recent-2".to_string(),
+                name: "ToolSearch".to_string(),
+                input: "{}".to_string(),
+            },
+        ]));
+    // Runtime internal prompt must not consume a user turn slot
+    session
+        .messages
+        .push(runtime::ConversationMessage::user_text(
+            "Continue the unfinished task from the exact point where the previous response stopped (incomplete_task_plan).",
+        ));
+    // Turn 2 in window
+    session
+        .messages
+        .push(runtime::ConversationMessage::user_text("second recent turn"));
+    session
+        .messages
+        .push(runtime::ConversationMessage::assistant(vec![
+            runtime::ContentBlock::ToolUse {
+                id: "recent-3".to_string(),
+                name: "spawn_agent".to_string(),
+                input: "{}".to_string(),
+            },
+        ]));
+
+    let derived = super::derive_session_tool_carry_forward(&session, 2);
+    assert!(derived.contains("mcp__elsevier__lookup"));
+    assert!(derived.contains("spawn_agent"));
+    assert!(
+        !derived.contains("ToolSearch"),
+        "pinned ToolSearch should not clutter carry-forward"
+    );
+    assert!(
+        !derived.contains("very_old_mcp_tool"),
+        "tools older than the recent-turn window must expire"
+    );
+}
+
+#[test]
+fn route_chat_tools_expands_collaboration_companions_when_spawn_agent_is_active() {
+    let mut names = vec![
+        "ToolSearch",
+        "read_file",
+        "read_files",
+        "glob_search",
+        "grep_search",
+        "bash",
+        "edit_file",
+        "multi_edit",
+        "Skill",
+        "spawn_agent",
+        "followup_task",
+        "wait_agent",
+        "list_agents",
+    ];
+    for idx in 0..16 {
+        names.push(Box::leak(format!("extra_tool_{idx}").into_boxed_str()));
+    }
+    let specs = names
+        .into_iter()
+        .map(|name| ChatToolSpec {
+            name: name.to_string(),
+            description: format!("tool {name}"),
+            input_schema: serde_json::json!({ "type": "object" }),
+            required_permission: PermissionMode::ReadOnly,
+        })
+        .collect::<Vec<_>>();
+    let carry = BTreeSet::from(["spawn_agent".to_string()]);
+    let plan = super::route_chat_tools_with_carry_forward(
+        "继续抓剩下的",
+        &specs,
+        ToolRoutingMode::Active,
+        &carry,
+    );
+    assert!(plan.active_names.contains("spawn_agent"));
+    assert!(plan.active_names.contains("followup_task"));
+    assert!(plan.active_names.contains("wait_agent"));
+    assert!(plan.active_names.contains("list_agents"));
+}
+
+#[test]
+fn per_tool_schema_overhead_tokens_maps_each_tool_individually() {
+    let tools = vec![
+        ChatToolSpec {
+            name: "alpha".to_string(),
+            description: "short".to_string(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            required_permission: PermissionMode::ReadOnly,
+        },
+        ChatToolSpec {
+            name: "beta".to_string(),
+            description: "long ".repeat(200),
+            input_schema: serde_json::json!({ "type": "object" }),
+            required_permission: PermissionMode::ReadOnly,
+        },
+    ];
+    assert!(super::per_tool_schema_overhead_tokens(&tools, false).is_empty());
+    let map = super::per_tool_schema_overhead_tokens(&tools, true);
+    assert_eq!(map.len(), 2);
+    assert!(map["beta"] > map["alpha"]);
+}
+
+#[test]
+fn configured_compaction_budget_limits_only_gpt_400k_models() {
+    for model in ["gateway/GPT-6.1-sol", "gpt-5.6-luna", "gpt-4.1-mini"] {
+        for k in [None, Some(99), Some(351), Some(usize::MAX)] {
+            assert_eq!(super::configured_compaction_budget(model, k), 350_000);
+        }
+        for k in [100, 200, 272, 317, 320, 350] {
+            assert_eq!(super::configured_compaction_budget(model, Some(k)), k * 1_000);
+        }
+    }
+    for model in ["gpt-4o", "o3", "kimi-k3", "deepseek-v4", "unknown"] {
+        assert_eq!(
+            super::configured_compaction_budget(model, Some(110)),
+            super::context_compaction_threshold_for_model(model)
+        );
+    }
+}
+
+#[test]
+fn data_script_routes_only_dependent_local_analysis() {
+    let mut specs = desktop_like_catalog();
+    specs.extend([
+        routing_spec("DataQuery"),
+        routing_spec("DataScript"),
+        routing_spec("DataPublish"),
+    ]);
+    for text in [
+        "合并 a.csv 和 b.json 并按 DOI 去重",
+        "compare runs.csv and other.csv",
+        "计算 runs.csv 提升率并排名",
+        "用 DataScript 分析 a.csv",
+    ] {
+        let mut plan = route_chat_tools(text, &specs, ToolRoutingMode::Active);
+        let policy = super::efficiency::Policy {
+            schemas: Some(1),
+            skills: None,
+            stabilize: true,
+            shadow: false,
+        };
+        super::efficiency::apply(&mut plan, &specs, text, None, &BTreeSet::new(), policy);
+        assert!(
+            plan.active_names.contains("DataScript") && plan.active_names.contains("DataQuery"),
+            "{text} {plan:?}"
+        );
+        let hint = policy.table_guidance(&plan, text, true);
+        assert!(hint.turn.unwrap().contains("DataScript") && hint.system.is_some());
+        assert!(!plan.active_names.contains("DataPublish"));
+    }
+    for text in [
+        "统计 x.csv 记录数",
+        "不要用 DataScript 合并 a.csv 和 b.csv",
+        "compare https://sample/a.csv and b.csv",
+        "用 Python 合并 a.csv 和 b.csv",
+        "hello",
+    ] {
+        let plan = route_chat_tools(text, &specs, ToolRoutingMode::Active);
+        assert!(!plan.active_names.contains("DataScript"), "{text}");
+    }
 }

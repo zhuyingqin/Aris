@@ -320,6 +320,48 @@ fn children_beyond_the_thread_limit_are_refused_until_one_is_closed() {
 }
 
 #[test]
+fn a_child_that_finished_gives_back_its_slot_but_a_followup_needs_one() {
+    // Counting every child ever started let a chat start only two in its
+    // whole life. A settled child frees its slot; waking it again with
+    // followup_task needs a free slot, like a new child.
+    let harness = Harness::new();
+    let first = scout(&harness.control, "chat-root", "scout_1");
+    let mut runtime = runtime_for(
+        &harness.control,
+        &first,
+        "turn-1",
+        Scripted::answers(&["done"]),
+    );
+    runtime.run_turn("go", None).unwrap();
+    assert_eq!(
+        harness.control.status(&first.session_id),
+        AgentStatus::Completed(Some("done".to_string()))
+    );
+
+    let others = (2..=DEFAULT_MAX_THREADS + 1)
+        .map(|n| scout(&harness.control, "chat-root", &format!("scout_{n}")))
+        .collect::<Vec<_>>();
+    assert_eq!(others.len(), DEFAULT_MAX_THREADS, "the finished child held no slot");
+    assert!(matches!(
+        harness.control.spawn(spawn_request("chat-root", "one_too_many")),
+        Err(AgentControlError::CapacityReached { .. })
+    ));
+    assert!(matches!(
+        harness.control.ensure_can_start(&first.session_id),
+        Err(AgentControlError::CapacityReached { .. })
+    ));
+    assert!(
+        harness.control.ensure_can_start(&others[0].session_id).is_ok(),
+        "an agent already holding a slot may start"
+    );
+    harness
+        .control
+        .close(&others[0].session_id, "finished")
+        .expect("close");
+    assert!(harness.control.ensure_can_start(&first.session_id).is_ok());
+}
+
+#[test]
 fn a_dropped_reservation_gives_back_its_slot_and_its_name() {
     let harness = Harness::new();
     let held = (1..=DEFAULT_MAX_THREADS)
@@ -1906,6 +1948,7 @@ fn agent_events_survive_event_log_compaction() {
     };
     // Rows before a checkpoint and before a reset are normally dead weight.
     let log = [
+        row(0, "computer_use_mode"),
         row(1, "agent.spawn"),
         row(2, "tool_call"),
         row(3, "agent.mail.sent"),
@@ -1936,18 +1979,20 @@ fn agent_events_survive_event_log_compaction() {
     assert_eq!(
         kept,
         vec![
+            "computer_use_mode",
             "agent.spawn",
             "agent.mail.sent",
             "session_reset",
             "agent.result",
             "lesson_recall",
+            "memory_recall",
             "session_checkpoint",
             "assistant_delta",
             "agent.close"
         ],
-        "the stream rows behind the reset and checkpoint went; every agent row and lesson_recall stayed"
+        "the stream rows behind the reset and checkpoint went; every agent row and the recall audit rows stayed"
     );
-    assert_eq!(outcome.removed_lines, 3);
+    assert_eq!(outcome.removed_lines, 2);
 }
 
 fn task_contract() -> AgentTask {

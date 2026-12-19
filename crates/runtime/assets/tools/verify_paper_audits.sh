@@ -2,8 +2,8 @@
 # verify_paper_audits.sh — External verifier for ARIS mandatory paper audits.
 #
 # Single source of truth for "are this paper's mandatory audits complete and
-# current?" Called by paper-writing Phase 6 and by the audit-enforcement Stop
-# hook. Both rely on this script's exit code, not on the LLM's claims.
+# current?" Called by paper-writing Phase 6, which relies on this script's
+# exit code, not on the LLM's claims.
 #
 # Usage:
 #   bash tools/verify_paper_audits.sh <paper-dir> [--assurance draft|submission] [--json-out <path>]
@@ -28,7 +28,8 @@
 #
 # Required artifact fields (per assurance-contract.md):
 #   audit_skill verdict reason_code summary audited_input_hashes
-#   trace_path thread_id reviewer_model reviewer_reasoning generated_at
+#   trace_path reviewer_model generated_at
+# (thread_id / reviewer_reasoning are optional: LlmReview exposes neither.)
 
 set -uo pipefail
 
@@ -43,8 +44,8 @@ ALLOWED_VERDICTS=("PASS" "WARN" "FAIL" "NOT_APPLICABLE" "BLOCKED" "ERROR")
 SUBMISSION_BLOCKING=("FAIL" "BLOCKED" "ERROR")
 REQUIRED_FIELDS=(
     "audit_skill" "verdict" "reason_code" "summary"
-    "audited_input_hashes" "trace_path" "thread_id"
-    "reviewer_model" "reviewer_reasoning" "generated_at"
+    "audited_input_hashes" "trace_path"
+    "reviewer_model" "generated_at"
 )
 
 # ─── Args ─────────────────────────────────────────────────────────────────────
@@ -102,7 +103,23 @@ ANY_PROBLEM=0
 
 add_report() {
     # add_report <audit> <status> <verdict> <stale> <issues_json_array>
-    REPORT_LINES+=("    {\"audit\":\"$1\",\"status\":\"$2\",\"verdict\":\"$3\",\"stale\":$4,\"issues\":$5}")
+    # Audit fields are model-controlled, so serialize every row through Python
+    # instead of interpolating them into JSON in Bash.
+    REPORT_LINES+=("$("$PY" - "$1" "$2" "$3" "$4" "$5" <<'PYEOF'
+import json, sys
+try:
+    issues = json.loads(sys.argv[5])
+except (TypeError, json.JSONDecodeError):
+    issues = [sys.argv[5]]
+print(json.dumps({
+    "audit": sys.argv[1],
+    "status": sys.argv[2],
+    "verdict": sys.argv[3],
+    "stale": sys.argv[4].lower() == "true",
+    "issues": issues,
+}, ensure_ascii=False, separators=(",", ":")))
+PYEOF
+)" )
 }
 
 is_in() {
@@ -142,8 +159,8 @@ import json, hashlib, os, sys
 artifact_path, expected_skill, paper_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 
 REQUIRED = ["audit_skill","verdict","reason_code","summary",
-            "audited_input_hashes","trace_path","thread_id",
-            "reviewer_model","reviewer_reasoning","generated_at"]
+            "audited_input_hashes","trace_path",
+            "reviewer_model","generated_at"]
 ALLOWED_VERDICTS = ["PASS","WARN","FAIL","NOT_APPLICABLE","BLOCKED","ERROR"]
 
 issues = []
@@ -151,78 +168,104 @@ verdict = ""
 stale_files = []
 trace_ok = True
 
+def _san(x):
+    # The |-protocol to bash is a trust boundary: artifact-controlled text must
+    # not smuggle field separators, quotes, backslashes, or newlines into it.
+    import re as _re
+    return _re.sub(r'[|;,\r\n"\\]', "_", str(x))
+
+def _emit(verdict, issues, stale, trace_ok):
+    print("|".join([_san(verdict), ";".join(_san(i) for i in issues),
+                    ";".join(_san(x) for x in stale), _san(trace_ok)]))
+
 try:
-    with open(artifact_path) as f:
+    with open(artifact_path, encoding="utf-8") as f:
         data = json.load(f)
-except Exception as e:
-    print(f"||schema_invalid:cannot_parse_json:{e}|||")
+except Exception:
+    _emit("BLOCKED", ["schema_invalid:cannot_parse_json"], [], False)
+    sys.exit(0)
+if not isinstance(data, dict):
+    _emit("BLOCKED", ["schema_invalid:not_a_json_object"], [], False)
     sys.exit(0)
 
-# Required fields
-for k in REQUIRED:
-    if k not in data:
-        issues.append(f"missing_field:{k}")
+try:
+    for k in REQUIRED:
+        if k not in data:
+            issues.append(f"missing_field:{k}")
 
-# Verdict valid
-verdict = data.get("verdict","")
-if verdict not in ALLOWED_VERDICTS:
-    issues.append(f"invalid_verdict:{verdict}")
+    verdict = data.get("verdict","")
+    if verdict not in ALLOWED_VERDICTS:
+        issues.append(f"invalid_verdict:{verdict}")
 
-# audit_skill matches expected
-if data.get("audit_skill") and data.get("audit_skill") != expected_skill:
-    issues.append(f"wrong_audit_skill:{data.get('audit_skill')}_vs_{expected_skill}")
+    if data.get("audit_skill") and data.get("audit_skill") != expected_skill:
+        issues.append(f"wrong_audit_skill:{data.get('audit_skill')}_vs_{expected_skill}")
 
-# Hashes are dict and recompute
-hashes = data.get("audited_input_hashes", {})
-if not isinstance(hashes, dict):
-    issues.append("audited_input_hashes_not_dict")
-else:
-    for rel_path, recorded in hashes.items():
-        # Strip 'sha256:' prefix
-        if isinstance(recorded, str) and recorded.startswith("sha256:"):
-            recorded_hex = recorded.split(":",1)[1]
-        else:
-            recorded_hex = recorded
-        full_path = os.path.join(paper_dir, rel_path) if not os.path.isabs(rel_path) else rel_path
-        if not os.path.isfile(full_path):
-            stale_files.append(f"{rel_path}:file_gone")
-            continue
-        try:
-            with open(full_path,"rb") as f:
-                h = hashlib.sha256(f.read()).hexdigest()
-            if h != recorded_hex:
-                stale_files.append(rel_path)
-        except Exception as e:
-            stale_files.append(f"{rel_path}:read_error_{e}")
-
-# Trace path exists and is non-empty
-trace_path = data.get("trace_path","")
-if trace_path:
-    full_trace = os.path.join(paper_dir, trace_path) if not os.path.isabs(trace_path) else trace_path
-    if os.path.isdir(full_trace):
-        try:
-            if not any(True for _ in os.scandir(full_trace)):
-                trace_ok = False
-                issues.append(f"trace_path_empty:{trace_path}")
-        except Exception as e:
-            trace_ok = False
-            issues.append(f"trace_path_unreadable:{trace_path}")
-    elif os.path.isfile(full_trace):
-        try:
-            if os.path.getsize(full_trace) == 0:
-                trace_ok = False
-                issues.append(f"trace_path_empty_file:{trace_path}")
-        except Exception as e:
-            trace_ok = False
-            issues.append(f"trace_path_unreadable:{trace_path}")
+    # Hashes are a dict; recompute each and flag stale inputs
+    hashes = data.get("audited_input_hashes", {})
+    if not isinstance(hashes, dict):
+        issues.append("audited_input_hashes_not_dict")
+    elif not hashes and verdict == "PASS":
+        issues.append("audited_input_hashes_empty")
     else:
-        trace_ok = False
-        issues.append(f"trace_path_missing:{trace_path}")
+        for rel_path, recorded in hashes.items():
+            if isinstance(recorded, str) and recorded.startswith("sha256:"):
+                recorded_hex = recorded.split(":",1)[1]
+            else:
+                recorded_hex = recorded
+            full_path = os.path.join(paper_dir, rel_path) if not os.path.isabs(rel_path) else rel_path
+            if not os.path.isfile(full_path):
+                stale_files.append(f"{rel_path}:file_gone")
+                continue
+            try:
+                with open(full_path,"rb") as f:
+                    h = hashlib.sha256(f.read()).hexdigest()
+                if h != recorded_hex:
+                    stale_files.append(rel_path)
+            except Exception as e:
+                stale_files.append(f"{rel_path}:read_error_{type(e).__name__}")
 
-# Output: VERDICT|ISSUE,ISSUE|STALE,STALE|TRACE_OK
-print(f"{verdict}|{','.join(issues)}|{','.join(stale_files)}|{trace_ok}")
+    # Trace path exists and is non-empty
+    trace_path = data.get("trace_path","")
+    if not isinstance(trace_path, str) or not trace_path.strip():
+        trace_ok = False
+        issues.append("trace_path_empty")
+    else:
+        full_trace = os.path.join(paper_dir, trace_path) if not os.path.isabs(trace_path) else trace_path
+        if os.path.isdir(full_trace):
+            try:
+                if not any(True for _ in os.scandir(full_trace)):
+                    trace_ok = False
+                    issues.append(f"trace_path_empty:{trace_path}")
+            except Exception:
+                trace_ok = False
+                issues.append(f"trace_path_unreadable:{trace_path}")
+        elif os.path.isfile(full_trace):
+            try:
+                if os.path.getsize(full_trace) == 0:
+                    trace_ok = False
+                    issues.append(f"trace_path_empty_file:{trace_path}")
+            except Exception:
+                trace_ok = False
+                issues.append(f"trace_path_unreadable:{trace_path}")
+        else:
+            trace_ok = False
+            issues.append(f"trace_path_missing:{trace_path}")
+except Exception as e:  # an analysis crash is a blocking schema failure, never fail-open
+    _emit("BLOCKED", [f"internal_error:{type(e).__name__}"], [], False)
+    sys.exit(0)
+
+# Output protocol: VERDICT|ISSUE;ISSUE|STALE;STALE|TRACE_OK (all sanitized)
+_emit(verdict, issues, stale_files, trace_ok)
 PYEOF
 )
+    local prc=$?
+    if [[ $prc -ne 0 || -z "$parsed" ]]; then
+        # The analyzer itself failed: never fail open.
+        if [[ "$ASSURANCE" == "submission" ]]; then ANY_BLOCKING=1; fi
+        ANY_PROBLEM=1
+        add_report "$expected_skill" "SCHEMA_INVALID" "BLOCKED" "false" "[\"analyzer_failed_rc_${prc}\"]"
+        return
+    fi
     local v_issues v_stale v_trace
     verdict="$(echo "$parsed" | awk -F'|' '{print $1}')"
     v_issues="$(echo "$parsed" | awk -F'|' '{print $2}')"
@@ -231,13 +274,13 @@ PYEOF
 
     # Build issues array
     if [[ -n "$v_issues" ]]; then
-        IFS=',' read -ra fissues <<< "$v_issues"
+        IFS=';' read -ra fissues <<< "$v_issues"
         for fi in "${fissues[@]}"; do issues+=("\"$fi\""); done
     fi
 
     # Stale handling
     if [[ -n "$v_stale" ]]; then
-        IFS=',' read -ra fstale <<< "$v_stale"
+        IFS=';' read -ra fstale <<< "$v_stale"
         for fs in "${fstale[@]}"; do issues+=("\"stale:$fs\""); done
         stale="true"
         if [[ "$ASSURANCE" == "submission" ]]; then
@@ -257,6 +300,15 @@ PYEOF
         if [[ "$ASSURANCE" == "submission" ]]; then ANY_BLOCKING=1; fi
         ANY_PROBLEM=1
     fi
+
+    # An empty or unknown verdict blocks at submission (no silent pass-through)
+    case "$verdict" in
+        PASS|WARN|FAIL|NOT_APPLICABLE|BLOCKED|ERROR) : ;;
+        *)
+            if [[ "$ASSURANCE" == "submission" ]]; then ANY_BLOCKING=1; fi
+            ANY_PROBLEM=1
+            ;;
+    esac
 
     # Status label
     local status="OK"
@@ -282,25 +334,24 @@ for entry in "${MANDATORY_AUDITS[@]}"; do
 done
 
 # ─── Write report ─────────────────────────────────────────────────────────────
-{
-    echo "{"
-    echo "  \"verifier_version\": \"1\","
-    echo "  \"paper_dir\": \"$PAPER_DIR\","
-    echo "  \"assurance\": \"$ASSURANCE\","
-    echo "  \"generated_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
-    echo "  \"any_problem\": $([ "$ANY_PROBLEM" -eq 1 ] && echo true || echo false),"
-    echo "  \"submission_blocking\": $([ "$ANY_BLOCKING" -eq 1 ] && echo true || echo false),"
-    echo "  \"audits\": ["
-    if [[ ${#REPORT_LINES[@]} -gt 0 ]]; then
-        printf '%s' "${REPORT_LINES[0]}"
-        for ((i=1; i<${#REPORT_LINES[@]}; i++)); do
-            printf ',\n%s' "${REPORT_LINES[$i]}"
-        done
-        echo ""
-    fi
-    echo "  ]"
-    echo "}"
-} > "$JSON_OUT"
+"$PY" - "$JSON_OUT" "$PAPER_DIR" "$ASSURANCE" "$ANY_PROBLEM" "$ANY_BLOCKING" "${REPORT_LINES[@]}" <<'PYEOF'
+import json, sys
+from datetime import datetime, timezone
+
+json_out, paper_dir, assurance, any_problem, any_blocking, *rows = sys.argv[1:]
+report = {
+    "verifier_version": "2",
+    "paper_dir": paper_dir,
+    "assurance": assurance,
+    "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "any_problem": any_problem == "1",
+    "submission_blocking": any_blocking == "1",
+    "audits": [json.loads(row) for row in rows],
+}
+with open(json_out, "w", encoding="utf-8") as f:
+    json.dump(report, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+PYEOF
 
 # ─── Human-readable summary to stderr ─────────────────────────────────────────
 echo "" >&2

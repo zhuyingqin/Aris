@@ -605,7 +605,8 @@ describe("useChatSessions Tauri persistence", () => {
     let remoteUpdateHandler: ((event: {
       sessionId: string;
       messageId?: string;
-      phase?: "started" | "delta" | "completed" | "error";
+      phase?: "started" | "activity" | "delta" | "completed" | "error";
+      activity?: "compacting";
       message?: string;
       delta?: string;
       text?: string;
@@ -615,7 +616,8 @@ describe("useChatSessions Tauri persistence", () => {
       mockImplementation: (implementation: (handler: (event: {
         sessionId: string;
         messageId?: string;
-        phase?: "started" | "delta" | "completed" | "error";
+        phase?: "started" | "activity" | "delta" | "completed" | "error";
+        activity?: "compacting";
         message?: string;
         delta?: string;
         text?: string;
@@ -638,6 +640,17 @@ describe("useChatSessions Tauri persistence", () => {
       messageId: "message-live",
       phase: "started",
       message: "from phone",
+    }));
+    act(() => remoteUpdateHandler?.({
+      sessionId: "remote-live",
+      messageId: "message-live",
+      phase: "activity",
+      activity: "compacting",
+    }));
+    await waitFor(() => expect(result.current.allSessions[0]?.turns.at(-1)).toMatchObject({
+      streaming: true,
+      compactingSince: expect.any(Number),
+      blocks: [],
     }));
     act(() => remoteUpdateHandler?.({
       sessionId: "remote-live",
@@ -670,6 +683,7 @@ describe("useChatSessions Tauri persistence", () => {
       persisted: false,
     }));
     const turns = result.current.allSessions[0]?.turns ?? [];
+    expect(turns.at(-1)?.compactingSince).toBeUndefined();
     expect(turns[turns.length - 1]).toMatchObject({
       id: "remote-message-live-assistant",
       streaming: false,

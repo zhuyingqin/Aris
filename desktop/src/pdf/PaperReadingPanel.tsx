@@ -3,6 +3,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useStore, type Language } from "../store";
 import { languageLocale, tr } from "../language";
 import { SvgIcon, type SvgIconName } from "../SvgIcon";
+import { confirmDialog } from "../ui/appDialog";
 import { chatModelOptions } from "../api/tauri";
 import type { ChatModelOption } from "../types";
 import {
@@ -279,7 +280,7 @@ export default function PaperReadingPanel({ id, paperId, relativePath, document,
   const deleteVersion = async () => {
     const current = viewRef.current;
     if (!current || !projectId || current.active) return;
-    if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm(copy.deleteConfirm)) return;
+    if (!(await confirmDialog({ message: copy.deleteConfirm, tone: "danger" }))) return;
     try {
       await paperReadingDelete(projectId, current.run.id);
       viewRef.current = null;

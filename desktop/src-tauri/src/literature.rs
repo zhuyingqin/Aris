@@ -30,6 +30,25 @@ fn project_base(projects_state: &ProjectState) -> Result<std::path::PathBuf, Str
     projects::current_project_path(projects_state)
 }
 
+/// Resolve the project a library write belongs to.
+///
+/// The Literature UI captures its project id before awaiting anything. A PDF
+/// download, a debounced save, or a metadata edit can finish after the user
+/// has switched projects; resolving "the current project" at that point
+/// writes one project's records into another project's database. With an id
+/// the call stays bound to the project it was made in, and an id that is no
+/// longer registered is an error rather than a silent fallback. `None` keeps
+/// the old behaviour for callers that have not been migrated.
+pub(crate) fn project_base_for(
+    projects_state: &ProjectState,
+    project_id: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    match project_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => projects::project_path_for_id(projects_state, id),
+        None => project_base(projects_state),
+    }
+}
+
 use crate::blocking::off_main_thread;
 
 type CancelFlags = Mutex<HashMap<String, Arc<AtomicBool>>>;
@@ -46,6 +65,12 @@ fn llm_cancellations() -> &'static CancelFlags {
 /// model-call registry so stopping a search cannot interrupt a screening call
 /// that happens to reuse an id, and vice versa.
 fn search_cancellations() -> &'static CancelFlags {
+    static REGISTRY: OnceLock<CancelFlags> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Cancellation flags for in-flight Zotero imports, by request id.
+fn zotero_cancellations() -> &'static CancelFlags {
     static REGISTRY: OnceLock<CancelFlags> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -1002,33 +1027,6 @@ pub(crate) async fn literature_rag_index_library_core(
     }))
 }
 
-/// Page-grounded exact-source retrieval. Query expansion and reranking are
-/// orchestrated by the project retrieval command in `knowledge.rs`.
-#[tauri::command]
-pub async fn literature_rag_search(
-    projects_state: State<'_, ProjectState>,
-    query: String,
-    limit: Option<usize>,
-) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
-    let query = query.trim().to_string();
-    if query.is_empty() {
-        return Err("literature RAG search query is empty".to_string());
-    }
-    let bounded_limit = limit.unwrap_or(8).clamp(1, 50);
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        tools::pdf_rag::search_literature_at(&base, &query, bounded_limit)
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    Ok(json!({
-        "query": result.query_plan.original_query,
-        "retrieval": result.retrieval,
-        "queryPlan": result.query_plan,
-        "results": result.results,
-    }))
-}
-
 /// Read-only inventory of the rebuildable no-embedding retrieval database for
 /// the Literature search UI. This does not create an empty database.
 #[tauri::command]
@@ -1223,8 +1221,9 @@ pub async fn literature_import_pdf(
     projects_state: State<'_, ProjectState>,
     source_path: String,
     file_name: String,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     // A copy of a large PDF is disk-bound: never on the window's thread.
     off_main_thread(move || {
         serde_json::to_value(import_pdf_at(&base, Path::new(&source_path), &file_name)?)
@@ -1241,8 +1240,9 @@ pub async fn literature_import_pdf(
 pub async fn literature_import_attachment(
     projects_state: State<'_, ProjectState>,
     source_path: String,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || {
         serde_json::to_value(import_attachment_at(&base, Path::new(&source_path))?)
             .map_err(|error| error.to_string())
@@ -1792,45 +1792,6 @@ pub async fn literature_attachment_read_external_text(
     .await
 }
 
-/// Read a user-selected annotation export. The payload is bounded and must be
-/// a JSON object so malformed files cannot mutate the library state.
-#[tauri::command]
-pub fn literature_read_annotation_export(source_path: String) -> Result<Value, String> {
-    const MAX_ANNOTATION_EXPORT_BYTES: u64 = 10 * 1024 * 1024;
-    let path = Path::new(&source_path);
-    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.len() > MAX_ANNOTATION_EXPORT_BYTES {
-        return Err("annotation export must be a JSON file no larger than 10 MB".to_string());
-    }
-    let value: Value =
-        serde_json::from_slice(&std::fs::read(path).map_err(|error| error.to_string())?)
-            .map_err(|error| format!("invalid annotation export: {error}"))?;
-    if !value.is_object() {
-        return Err("annotation export must contain a JSON object".to_string());
-    }
-    Ok(value)
-}
-
-/// Write a portable JSON export to the explicit destination chosen by the
-/// user. Annotation export is intentionally never written into the canonical
-/// database automatically.
-#[tauri::command]
-pub fn literature_write_annotation_export(
-    destination_path: String,
-    payload: Value,
-) -> Result<(), String> {
-    const MAX_ANNOTATION_EXPORT_BYTES: usize = 10 * 1024 * 1024;
-    let destination = Path::new(&destination_path);
-    if destination_path.trim().is_empty() || destination.is_dir() {
-        return Err("select a JSON export destination".to_string());
-    }
-    let encoded = serde_json::to_vec_pretty(&payload).map_err(|error| error.to_string())?;
-    if encoded.len() > MAX_ANNOTATION_EXPORT_BYTES {
-        return Err("annotation export exceeds the 10 MB safety limit".to_string());
-    }
-    std::fs::write(destination, encoded).map_err(|error| error.to_string())
-}
-
 /// Reading a large library decodes every canonical record, so this must not be
 /// a blocking command: Tauri runs those on the main thread, where the cost
 /// shows up as a frozen window rather than a slow load.
@@ -1845,8 +1806,9 @@ pub async fn literature_load(projects_state: State<'_, ProjectState>) -> Result<
 #[tauri::command]
 pub async fn literature_library_model(
     projects_state: State<'_, ProjectState>,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     let model = off_main_thread(move || tools::literature::library_model_at(&base)).await?;
     serde_json::to_value(model).map_err(|error| error.to_string())
 }
@@ -1856,8 +1818,9 @@ pub async fn literature_update_item(
     projects_state: State<'_, ProjectState>,
     item_id: String,
     patch: Value,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || tools::literature::library_update_item_at(&base, &item_id, &patch))
         .await
 }
@@ -1866,8 +1829,9 @@ pub async fn literature_update_item(
 pub async fn literature_create_item(
     projects_state: State<'_, ProjectState>,
     item: Value,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || tools::literature::library_create_item_at(&base, &item)).await
 }
 
@@ -1875,8 +1839,9 @@ pub async fn literature_create_item(
 pub async fn literature_restore_items(
     projects_state: State<'_, ProjectState>,
     item_ids: Vec<String>,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || tools::literature::library_restore_items_at(&base, &item_ids)).await
 }
 
@@ -1884,8 +1849,9 @@ pub async fn literature_restore_items(
 pub async fn literature_permanently_delete_items(
     projects_state: State<'_, ProjectState>,
     item_ids: Vec<String>,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     let project_id = projects::active_project_id(projects_state.inner()).ok();
     off_main_thread(move || {
         let result = tools::literature::library_permanently_delete_items_at(&base, &item_ids)?;
@@ -1904,8 +1870,9 @@ pub async fn literature_permanently_delete_items(
 #[tauri::command]
 pub async fn literature_preferences(
     projects_state: State<'_, ProjectState>,
+    project_id: Option<String>,
 ) -> Result<runtime::LibraryPreferences, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || tools::literature::library_preferences_at(&base)).await
 }
 
@@ -1915,8 +1882,9 @@ pub async fn literature_preferences(
 pub async fn literature_set_preferences(
     projects_state: State<'_, ProjectState>,
     preferences: runtime::LibraryPreferences,
+    project_id: Option<String>,
 ) -> Result<runtime::LibraryPreferences, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || tools::literature::library_set_preferences_at(&base, &preferences))
         .await
 }
@@ -1928,8 +1896,9 @@ pub async fn literature_rename_attachments(
     projects_state: State<'_, ProjectState>,
     record_ids: Vec<String>,
     dry_run: bool,
+    project_id: Option<String>,
 ) -> Result<tools::literature::AttachmentRenameReport, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || {
         tools::literature::library_rename_attachments_at(&base, &record_ids, dry_run)
     })
@@ -1942,8 +1911,9 @@ pub async fn literature_rename_attachments(
 pub async fn literature_update_collections(
     projects_state: State<'_, ProjectState>,
     collections: Value,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || tools::literature::library_update_collections_at(&base, &collections))
         .await
 }
@@ -1956,8 +1926,9 @@ pub async fn literature_update_relations(
     projects_state: State<'_, ProjectState>,
     record_id: String,
     relations: Value,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || {
         tools::literature::library_update_relations_at(&base, &record_id, &relations)
     })
@@ -2090,8 +2061,9 @@ pub async fn literature_merge_duplicates(
     projects_state: State<'_, ProjectState>,
     primary_record_id: String,
     duplicate_record_id: String,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || {
         tools::literature::library_merge_duplicates_at(
             &base,
@@ -2107,8 +2079,9 @@ pub async fn literature_merge_duplicates(
 pub async fn literature_apply_delta(
     projects_state: State<'_, ProjectState>,
     delta: tools::literature::LiteratureLibraryDelta,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || tools::literature::library_apply_delta_at(&base, &delta)).await
 }
 
@@ -2119,6 +2092,107 @@ pub async fn literature_import_bibliography(
 ) -> Result<tools::literature::LiteratureBibliographyImportReport, String> {
     let base = project_base(&projects_state)?;
     off_main_thread(move || tools::literature::library_import_bibliography_at(&base, &input)).await
+}
+
+/// Look for a local Zotero and report which source an import would use. With
+/// `with_counts` the library is read once (a copy of the database, or the
+/// local API) to show what an import would bring in. Nothing leaves the
+/// machine: the local API only listens on 127.0.0.1.
+#[tauri::command]
+pub async fn literature_zotero_probe(
+    with_counts: Option<bool>,
+    data_dir: Option<String>,
+) -> Result<tools::zotero::ZoteroProbe, String> {
+    off_main_thread(move || {
+        Ok(tools::zotero::probe(
+            tools::zotero::ZOTERO_LOCAL_API_PORT,
+            data_dir.as_deref().map(Path::new),
+            with_counts.unwrap_or(false),
+        ))
+    })
+    .await
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ZoteroImportProgressEvent {
+    request_id: Option<String>,
+    project_id: Option<String>,
+    phase: &'static str,
+    done: usize,
+    total: usize,
+}
+
+/// One Zotero import at a time: two would race on the same library file.
+static ZOTERO_IMPORT_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct ZoteroImportSlot;
+
+impl ZoteroImportSlot {
+    fn take() -> Result<Self, String> {
+        ZOTERO_IMPORT_RUNNING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| Self)
+            .map_err(|_| "A Zotero import is already running.".to_string())
+    }
+}
+
+impl Drop for ZoteroImportSlot {
+    fn drop(&mut self) {
+        ZOTERO_IMPORT_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Import the user's personal Zotero library into a project. Reads through
+/// Zotero's local API when it is running, otherwise from a copy of its
+/// database; Zotero's own files are never written. Progress is published as
+/// `literature-zotero-progress`; `literature_zotero_cancel` stops it between
+/// items and keeps what was already written.
+#[tauri::command]
+pub async fn literature_zotero_import(
+    app: AppHandle,
+    projects_state: State<'_, ProjectState>,
+    project_id: Option<String>,
+    request_id: Option<String>,
+    options: Option<tools::zotero::ZoteroImportOptions>,
+) -> Result<tools::zotero::ZoteroImportReport, String> {
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
+    crate::official_plugins::require_in(&base, runtime::plugins::BUILTIN_LITERATURE)?;
+    let slot = ZoteroImportSlot::take()?;
+    let options = options.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _slot = slot;
+        let registration =
+            CancelRegistration::in_registry(zotero_cancellations(), request_id.as_deref());
+        let cancelled = registration.flag();
+        tools::zotero::import_zotero_at(
+            &base,
+            &options,
+            tools::zotero::ZOTERO_LOCAL_API_PORT,
+            Some(cancelled.as_ref()),
+            &mut |progress| {
+                let _ = app.emit(
+                    "literature-zotero-progress",
+                    ZoteroImportProgressEvent {
+                        request_id: request_id.clone(),
+                        project_id: project_id.clone(),
+                        phase: progress.phase,
+                        done: progress.done,
+                        total: progress.total,
+                    },
+                );
+            },
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Stop a running Zotero import by its request id. `false` when the id is
+/// unknown (the import already finished).
+#[tauri::command]
+pub fn literature_zotero_cancel(request_id: String) -> bool {
+    raise_cancel_flag(zotero_cancellations(), &request_id)
 }
 
 /// Render one selected set of canonical records as a standard bibliography
@@ -2156,8 +2230,9 @@ pub async fn literature_download_pdf(
     projects_state: State<'_, ProjectState>,
     url: String,
     file_name: String,
+    project_id: Option<String>,
 ) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         match tools::literature::download_pdf_at(&base, &url, &file_name, None) {
             Ok(download) => Ok(download),

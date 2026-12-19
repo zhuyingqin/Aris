@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "journals": [
+    {
+      "title": "Applied Energy",
+      "issn": "0306-2619",
+      "url": "https://www.sciencedirect.com/journal/applied-energy",
+      "firstDecisionDays": 1,
+      "decisionAfterReviewDays": 54,
+      "acceptanceDays": 127,
+      "onlinePublicationDays": 11,
+      "updatedAt": "2026-11-27",
+      "source": "ScienceDirect journal page, pasted by the user"
+    }
+  ]
+}

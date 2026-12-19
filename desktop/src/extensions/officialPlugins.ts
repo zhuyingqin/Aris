@@ -5,7 +5,7 @@
 import { invoke } from "../api/transport";
 import type { Language, Tab } from "../store";
 
-export type OfficialPluginId = "literature" | "latex" | "figures" | "mail";
+export type OfficialPluginId = "literature" | "latex" | "figures" | "mail" | "team" | "cluster" | "ip";
 
 export interface OfficialPluginState {
   id: OfficialPluginId;
@@ -34,9 +34,9 @@ export const switchTarget = (state: OfficialPluginState): "global" | "project" =
 
 /** Display names, shared by the official section and user packages that require one. */
 export const OFFICIAL_PLUGIN_NAMES: Record<Language, Record<OfficialPluginId, string>> = {
-  cn: { literature: "文献库", latex: "LaTeX", figures: "Figures", mail: "邮箱" },
-  en: { literature: "Literature", latex: "LaTeX", figures: "Figures", mail: "Mail" },
-  es: { literature: "Bibliografía", latex: "LaTeX", figures: "Figures", mail: "Correo" },
+  cn: { literature: "文献库", latex: "LaTeX", figures: "Figures", mail: "邮箱", team: "研究团队", cluster: "多机算力", ip: "专利与软著" },
+  en: { literature: "Literature", latex: "LaTeX", figures: "Figures", mail: "Mail", team: "Research team", cluster: "Multi-machine", ip: "Patents & copyright" },
+  es: { literature: "Bibliografía", latex: "LaTeX", figures: "Figures", mail: "Correo", team: "Equipo de investigación", cluster: "Multimáquina", ip: "Patentes y software" },
 };
 
 export const officialPluginName = (id: string, language: Language): string =>
@@ -61,9 +61,9 @@ export const officialPluginEnabled = (states: OfficialPluginState[] | null, id: 
 export const latexWorkspaceOn = (states: OfficialPluginState[] | null): boolean =>
   officialPluginEnabled(states, "latex") !== false;
 
-/** The page each official plugin contributes to the navigation. */
-export const OFFICIAL_PLUGIN_TABS: Record<OfficialPluginId, Tab> = {
-  literature: "literature", latex: "typeset", figures: "figures", mail: "mail",
+/** The page each official plugin contributes to the navigation; skill-only plugins (IP) have none. */
+export const OFFICIAL_PLUGIN_TABS: Partial<Record<OfficialPluginId, Tab>> = {
+  literature: "literature", latex: "typeset", figures: "figures", mail: "mail", team: "team", cluster: "cluster",
 };
 
 export const officialTabPlugin = (tab: Tab): OfficialPluginId | null =>

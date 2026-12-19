@@ -25,8 +25,10 @@ import type {
   MemoryV2StatusView,
 } from "../types";
 import { tr, useStore, type Language } from "../store";
+import { confirmDialog } from "../ui/appDialog";
 import { SETTINGS_COPY } from "./i18n";
 import MemoryExplorer from "./MemoryExplorer";
+import MemoryLessons from "./MemoryLessons";
 import MemoryRecallPreview from "./MemoryRecallPreview";
 
 // Browser-only preview data. It is never used inside the app: this page exists
@@ -222,7 +224,7 @@ export default function MemorySettings({ language }: Props) {
 
   const importHistory = async () => {
     if (!historyPreview || historyPreview.readyToQueue < 1) return;
-    const confirmed = window.confirm(t(
+    const confirmed = await confirmDialog(t(
       `仅将 ${historyPreview.readyToQueue} 条原始 Session 最终回合加入 v2 待筛队列？后续审核可能消耗模型额度；旧 R1–R3 派生记忆不会被读取或回放。`,
       `Queue ${historyPreview.readyToQueue} raw Session final turns for v2 screening? Review may use model quota; legacy R1–R3 derived memory will not be read or replayed.`,
       `¿Añadir ${historyPreview.readyToQueue} turnos finales de Session sin procesar a la cola de cribado de v2? La revisión puede consumir cuota del modelo; la memoria derivada antigua de R1–R3 no se leerá ni se reproducirá.`));
@@ -251,7 +253,7 @@ export default function MemorySettings({ language }: Props) {
   // Screening and review policy changes only reach new turns; captures already
   // refused stay refused. This replays the corrected policy over that history.
   const rescreenRejected = async () => {
-    const confirmed = window.confirm(t(
+    const confirmed = await confirmDialog(t(
       "重新筛查此前被拒绝的回合？当前规则仍会拒绝的回合直接跳过，不消耗额度；其余会重新走双重审查并消耗模型额度。已通过的记忆不受影响。",
       "Re-screen previously rejected turns? Turns the current rules still reject are skipped without using quota; the rest re-run both review passes and will use model quota. Already-promoted memory is untouched.",
       "¿Volver a cribar los turnos rechazados? Los que las reglas actuales sigan rechazando se omiten sin consumir cuota; el resto vuelve a pasar por las dos revisiones y consumirá cuota del modelo. La memoria ya aprobada no cambia."));
@@ -372,6 +374,8 @@ export default function MemorySettings({ language }: Props) {
       <MemoryExplorer language={language} projectId={activeProjectId} />
 
       <MemoryRecallPreview language={language} projectId={activeProjectId} />
+
+      <MemoryLessons language={language} />
 
       <section className="sp-update-section memory-v2-section">
         <div className="sp-section-head memory-v2-heading">

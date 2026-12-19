@@ -1,0 +1,170 @@
+# Routing baseline: active and pinned tools of the first request.
+# Regenerate with UPDATE_ROUTING_BASELINE=1 and review the diff.
+
+## 你好
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 修改论文.docx 中这段正文
+active: AskUserQuestion, LiteratureSearch, PowerShell, Skill, ToolSearch, bash, delete_docx_paragraphs, edit_docx, edit_docx_structure, edit_file, export_docx, export_docx_pdf, format_docx, glob_search, grep_search, multi_edit, read_docx, read_file, read_files, render_docx
+pinned: PowerShell, Skill, ToolSearch, bash, delete_docx_paragraphs, edit_docx, edit_file, export_docx, format_docx, glob_search, grep_search, multi_edit, read_docx, read_file, read_files, render_docx
+
+## 把这个 odt 文件的高亮去掉
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, change_get, change_list, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, read_odt, remove_odt_highlight, session_search, write_file, write_files
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files, read_odt, remove_odt_highlight
+
+## 这份扫描件 pdf 读不出来
+active: AskUserQuestion, ChatGptWebImage, LiteraturePdfDownload, PowerShell, ReadMediaFile, Skill, SomniImage, TodoWrite, ToolSearch, bash, edit_file, export_docx_pdf, glob_search, grep_search, memory, multi_edit, read_file, read_files, read_pdf_pages, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files, read_pdf_pages
+
+## 帮我画一张实验装置的示意图
+active: AskUserQuestion, ComputeJobSubmit, ComputeNodes, NotebookEdit, NotebookExecute, PowerShell, ReadMediaFile, Skill, SomniImage, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, SomniImage, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 用网页 GPT 画一张图
+active: AskUserQuestion, ChatGptWebImage, PowerShell, ReadMediaFile, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, mcp__playwright__browser_click, mcp__playwright__browser_evaluate, mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, memory, multi_edit, read_file, read_files, session_search
+pinned: ChatGptWebImage, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, mcp__playwright__browser_click, mcp__playwright__browser_evaluate, mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, multi_edit, read_file, read_files
+
+## 每天早上帮我汇总一下新邮件
+active: AskUserQuestion, PowerShell, ScheduleCreate, ScheduleEdit, ScheduleList, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, mail_read, mail_search, mail_send, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, ScheduleCreate, ScheduleEdit, ScheduleList, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, mail_read, mail_search, mail_send, multi_edit, read_file, read_files
+
+## 帮我写一个插件，把这个脚本包成工具
+active: AskUserQuestion, PluginManager, PluginPanel, PowerShell, Skill, TodoWrite, ToolSearch, append_file, bash, begin_large_write, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search, write_file, write_files
+pinned: PluginManager, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files, write_file, write_files
+
+## 把结果更新到侧栏面板里
+active: AskUserQuestion, PluginManager, PluginPanel, PowerShell, Skill, TodoWrite, ToolSearch, append_file, bash, change_list, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search, write_file, write_files
+pinned: PluginManager, PluginPanel, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files, write_file
+
+## 新建一个 python 脚本读取 csv
+active: AskUserQuestion, ComputeJobSubmit, ComputeNodes, PowerShell, Skill, TodoWrite, ToolSearch, append_file, bash, begin_large_write, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search, write_file, write_files
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files, write_file, write_files
+
+## 修复登录页的样式问题
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, append_file, bash, change_get, change_list, change_revert, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search, write_file, write_files
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 为什么这个函数会返回空，帮我排查
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, WorkspaceLayout, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 部署到服务器上
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, change_list, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: AskUserQuestion, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 修复 React UI，并在浏览器验收
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, mcp__playwright__browser_click, mcp__playwright__browser_evaluate, mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp__playwright__browser_type, memory, multi_edit, read_file, read_files, session_search, write_file
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, mcp__playwright__browser_click, mcp__playwright__browser_evaluate, mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, multi_edit, read_file, read_files
+
+## 检索近五年扩散模型做蛋白质设计的文献
+active: AskUserQuestion, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## find papers on retrieval augmented generation
+active: AskUserQuestion, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 请独立审查这份报告
+active: AskUserQuestion, LlmReview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: LlmReview, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 搜索一下最新的新闻
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, WebFetch, WebSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, WebFetch, WebSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 用 python 分析这份实验数据
+active: AskUserQuestion, ComputeJobSubmit, ComputeNodes, NotebookEdit, NotebookExecute, NotebookKernel, NotebookRun, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 读一下这个视频的音频
+active: AskUserQuestion, ChatGptWebImage, LiteraturePdfDownload, PowerShell, ReadMediaFile, Skill, SomniImage, TodoWrite, ToolSearch, bash, edit_file, export_docx_pdf, glob_search, grep_search, memory, multi_edit, read_file, read_files, read_pdf_pages, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 把这个任务并行派给子智能体
+active: PowerShell, Skill, ToolSearch, bash, edit_file, followup_task, glob_search, grep_search, interrupt_agent, list_agents, multi_edit, read_file, read_files, send_message, spawn_agent, team_acknowledge, team_assign, team_check, team_status, wait_agent
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, followup_task, glob_search, grep_search, interrupt_agent, list_agents, multi_edit, read_file, read_files, send_message, spawn_agent, wait_agent
+
+## 用 skill 帮我写
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 看看我的收件箱有什么新邮件
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, mail_accounts, mail_folders, mail_mark, mail_read, mail_search, mail_send, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, mail_read, mail_search, mail_send, multi_edit, read_file, read_files
+
+## 把基线复现派给工程师
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search, team_acknowledge, team_assign, team_check, team_remember, team_report, team_status
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files, team_acknowledge, team_assign, team_check, team_remember, team_report, team_status
+
+## 把这个实验分布式跑在多台电脑上
+active: AskUserQuestion, ComputeJobSubmit, ComputeNodes, PowerShell, Skill, TodoWrite, ToolSearch, bash, cluster_cancel, cluster_run, cluster_status, cluster_wait, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, cluster_cancel, cluster_run, cluster_status, cluster_wait, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 把 main.tex 用 xelatex 编译一下
+active: AskUserQuestion, LaTeXCompile, LaTeXRender, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: LaTeXCompile, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 通过 oracle 咨询一下 ChatGPT
+active: AskUserQuestion, ChatGptWebConsult, ChatGptWebImage, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 这篇稿子投哪个期刊合适
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## Applied Energy 的审稿周期多长
+active: AskUserQuestion, LlmReview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: LlmReview, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 用 elsevier_journal_search 找能源方向的期刊
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, mcp__p5b38a2e3_elsevier__elsevier_journal_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, mcp__p5b38a2e3_elsevier__elsevier_journal_search, multi_edit, read_file, read_files
+
+## 检索文献并修改论文第二段
+active: AskUserQuestion, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureSearch, PowerShell, Skill, TodoWrite, ToolSearch, append_file, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search, write_file, write_files
+pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 分析论文里的实验数据并画图
+active: AskUserQuestion, ComputeJobSubmit, ComputeNodes, LiteratureBrowserDownloadTask, LiteratureSearch, PowerShell, ReadMediaFile, Skill, SomniImage, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: LiteratureSearch, PowerShell, Skill, SomniImage, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 检索相关文献，写进 LaTeX 并编译
+active: AskUserQuestion, LaTeXCompile, LaTeXRender, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureLibraryUpsert, LiteratureSearch, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: LaTeXCompile, LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 把邮件里的论文提醒检索一下，下载 PDF
+active: AskUserQuestion, ChatGptWebImage, LiteratureSearch, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, mail_read, mail_search, mail_send, memory, multi_edit, read_file, read_files, read_pdf_pages, session_search
+pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, mail_read, mail_search, mail_send, multi_edit, read_file, read_files, read_pdf_pages
+
+## 研究团队帮我检索文献，然后在多台电脑上复现实验
+active: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, cluster_run, cluster_status, cluster_wait, edit_file, glob_search, grep_search, multi_edit, read_file, read_files, team_acknowledge, team_assign, team_check, team_remember, team_report, team_status
+pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files, team_acknowledge, team_assign, team_check, team_report, team_status
+
+## 修改 Word 文档格式，然后部署到网站
+active: AskUserQuestion, PowerShell, Skill, ToolSearch, WebSearch, bash, delete_docx_paragraphs, edit_docx, edit_docx_structure, edit_file, export_docx, export_docx_pdf, format_docx, glob_search, grep_search, multi_edit, read_docx, read_file, read_files, render_docx
+pinned: PowerShell, Skill, ToolSearch, bash, delete_docx_paragraphs, edit_docx, edit_file, export_docx, format_docx, glob_search, grep_search, multi_edit, read_docx, read_file, read_files, render_docx
+
+## 帮我写论文的引言部分
+active: AskUserQuestion, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 做一个组会汇报的 PPT
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, append_file, append_write_chunk, bash, begin_large_write, commit_large_write, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search, write_file, write_files
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files, write_file, write_files
+
+## 帮我找一个可以发表的研究 idea
+active: AskUserQuestion, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 推导一下这个公式并证明收敛性
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 帮我写一份专利申请
+active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
+
+## 跑一下消融实验并监控训练
+active: AskUserQuestion, ComputeJobSubmit, ComputeNodes, NotebookEdit, NotebookExecute, NotebookKernel, NotebookRun, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files

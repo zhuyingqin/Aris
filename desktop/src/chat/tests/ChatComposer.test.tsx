@@ -4,9 +4,11 @@ import { useState, type ComponentProps } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatAttachment, DesktopCommandSpec, SkillMeta } from "../../types";
+import type { GitWorkspaceSnapshot } from "../../api/tauri";
+import type { ChatAttachment, DesktopCommandSpec, PermissionModeView, SkillMeta } from "../../types";
 import { useStore } from "../../store";
 import ChatComposer, { attachmentFromFile, attachmentFromPath, resizeComposerTextarea } from "../ChatComposer";
+import { ChatHeaderControls } from "../ChatSessionControls";
 import { priceFixture, pricingCatalog, pricingState } from "../../tests/modelPricingFixture";
 
 const attachmentApiMocks = vi.hoisted(() => ({
@@ -43,6 +45,17 @@ afterEach(() => {
 });
 
 describe("ChatComposer textarea and attachments", () => {
+  it.each(["papers.json", "runs.CSV"])("keeps the entire native table %s for local tools", async (name) => {
+    attachmentApiMocks.isTauri.mockReturnValue(true);
+    const path = `.somniq/uploads/123-${name}`;
+    attachmentApiMocks.chatImportAttachmentData.mockResolvedValue({ name, path, bytes: 4 });
+    const file = new File(["data"], name, { type: "text/plain" });
+    const attachment = await attachmentFromFile(file);
+    expect(attachment.path).toBe(path);
+    expect(attachment.content).toBeUndefined();
+    expect(Array.from(attachmentApiMocks.chatImportAttachmentData.mock.calls[0][1])).toEqual([100, 97, 116, 97]);
+  });
+
   it("caps composer auto-growth and enables textarea scrolling", () => {
     const textarea = document.createElement("textarea");
     Object.defineProperty(textarea, "scrollHeight", { configurable: true, value: 240 });
@@ -164,38 +177,6 @@ describe("ChatComposer textarea and attachments", () => {
     });
   });
 
-  it("allows the context compaction notice to be dismissed", async () => {
-    const user = userEvent.setup();
-    const onContextStatusDismiss = vi.fn();
-    render(
-      <ChatComposer
-        input=""
-        commands={[]}
-        skills={[]}
-        attachments={[]}
-        busy={false}
-        ready
-        editing={false}
-        contextStatus={{
-          kind: "compacted",
-          message: "Context was compacted automatically.",
-          detail: "Earlier messages were summarized.",
-        }}
-        onContextStatusDismiss={onContextStatusDismiss}
-        onInputChange={() => undefined}
-        onAttachmentsChange={() => undefined}
-        onSubmit={() => undefined}
-        onStop={() => undefined}
-        onCancelEdit={() => undefined}
-        onHeightChange={() => undefined}
-      />,
-    );
-
-    await user.click(screen.getByRole("button", { name: "Dismiss context notice" }));
-
-    expect(onContextStatusDismiss).toHaveBeenCalledOnce();
-  });
-
   it("queues with Enter while answering and lets queued messages be edited, removed or resumed", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
@@ -212,6 +193,8 @@ describe("ChatComposer textarea and attachments", () => {
     const { rerender } = render(<ChatComposer {...props} input="Next question" busy />);
 
     expect(screen.getByRole("button", { name: "Stop response" })).toBeTruthy();
+    // The input says what Enter does while a turn runs.
+    expect(screen.getByRole("textbox").getAttribute("placeholder")).toBe("Answering… type your next message; Enter queues it for after this turn");
     await user.click(screen.getByRole("button", { name: "Add to queue" }));
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
     expect(onSubmit).toHaveBeenCalledTimes(2);
@@ -221,8 +204,14 @@ describe("ChatComposer textarea and attachments", () => {
     expect(onEditQueued).toHaveBeenCalledWith("q1");
     expect(onRemoveQueued).toHaveBeenCalledWith("q1");
 
+    // An empty box keeps the send button in place, just greyed: never a lone Stop.
+    rerender(<ChatComposer {...props} input="" busy />);
+    expect((screen.getByRole("button", { name: "Add to queue" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "Stop response" })).toBeTruthy();
+
     rerender(<ChatComposer {...props} input="" busy={false} queuePaused />);
     expect(screen.queryByRole("button", { name: "Add to queue" })).toBeNull();
+    expect(screen.getByRole("textbox").getAttribute("placeholder")).toBe("Message SomniQ");
     await user.click(screen.getByRole("button", { name: "Send next" }));
     expect(onResumeQueue).toHaveBeenCalledOnce();
   });
@@ -345,6 +334,99 @@ describe("ChatComposer textarea and attachments", () => {
     await user.click(screen.getByRole("button", { name: "Git menu, task/5" }));
     await user.click(screen.getByRole("menuitem", { name: "View changes and commit…" }));
     expect(onOpenGit).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Session controls in the window header", () => {
+  const permission = { mode: "danger-full-access", label: "Auto-approve" } as PermissionModeView;
+  const repository: GitWorkspaceSnapshot = {
+    gitAvailable: true,
+    isRepository: true,
+    workspacePath: "F:\\Agent\\Aris",
+    repositoryRoot: "F:\\Agent\\Aris",
+    branch: "main",
+    detached: false,
+    ahead: 0,
+    behind: 0,
+    files: [],
+    branches: [{ name: "main", current: true }],
+    hasConflicts: false,
+  };
+
+  it("leaves permission, Git and context out of the composer toolbar but keeps computer use there", () => {
+    render(<ChatComposer
+      input="" commands={[]} skills={[]} attachments={[]} busy={false} ready editing={false}
+      sessionControlsInHeader
+      permission={permission} onPermissionChange={vi.fn()}
+      computerUse={{ enabled: false, busy: false, controlling: false, controlSinceMs: null, onChange: vi.fn(), onStop: vi.fn() }}
+      gitWorkspace={repository} contextUsed={1000} contextMax={200_000}
+      onInputChange={() => undefined} onAttachmentsChange={() => undefined} onSubmit={() => undefined}
+      onStop={() => undefined} onCancelEdit={() => undefined} onHeightChange={() => undefined}
+    />);
+    expect(screen.queryByRole("button", { name: /Auto-approve/ })).toBeNull();
+    // Computer use moved out of the header: an icon-only switch beside attach.
+    const computerUse = screen.getByRole("button", { name: "Computer use" });
+    expect(computerUse.classList.contains("is-compact")).toBe(true);
+    expect(computerUse.textContent).toBe("");
+    expect(screen.queryByLabelText("Git workspace")).toBeNull();
+    expect(document.querySelector(".ctx-ring")).toBeNull();
+    expect(screen.getByRole("button", { name: "Attach files" })).toBeTruthy();
+  });
+
+  it("shows them in one header row with working menus", async () => {
+    const user = userEvent.setup();
+    const onPermissionChange = vi.fn();
+    const onComputerUse = vi.fn();
+    render(<ChatHeaderControls
+      busy={false}
+      permission={permission} onPermissionChange={onPermissionChange}
+      computerUse={{ enabled: false, busy: false, onChange: onComputerUse }}
+      gitWorkspace={repository} onRefreshGit={vi.fn()}
+      contextUsed={50_000} contextMax={200_000}
+    />);
+    const row = document.querySelector(".chat-head-session") as HTMLElement;
+    expect(row).toBeTruthy();
+    expect(within(row).getByText("25%")).toBeTruthy();
+
+    await user.click(within(row).getByRole("button", { name: /Auto-approve/ }));
+    await user.click(screen.getByRole("menuitem", { name: "Ask" }));
+    expect(onPermissionChange).toHaveBeenCalledWith("prompt");
+
+    await user.click(within(row).getByRole("button", { name: /Computer use/ }));
+    expect(onComputerUse).toHaveBeenCalledWith(true);
+
+    await user.click(within(row).getByRole("button", { name: "Git menu, main" }));
+    expect(screen.getByRole("menu", { name: "Git actions" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu", { name: "Git actions" })).toBeNull();
+  });
+
+  it("locks permission and computer use while a turn runs", () => {
+    render(<ChatHeaderControls
+      busy
+      permission={permission} onPermissionChange={vi.fn()}
+      computerUse={{ enabled: true, busy: false, onChange: vi.fn() }}
+    />);
+    expect((screen.getByRole("button", { name: /Auto-approve/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /Computer use/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows a fixed permission (a side task's read-only mode) as a label, not a menu", () => {
+    render(<ChatComposer
+      input="" commands={[]} skills={[]} attachments={[]} busy={false} ready editing={false}
+      permission={{ mode: "read-only", label: "Read-only", description: "Side tasks only inspect and search" }}
+      onInputChange={() => undefined} onAttachmentsChange={() => undefined} onSubmit={() => undefined}
+      onStop={() => undefined} onCancelEdit={() => undefined} onHeightChange={() => undefined}
+    />);
+    const chip = screen.getByText("Read-only");
+    expect(chip.closest("button")).toBeNull();
+    expect(chip.closest(".chat-input-footer")).not.toBeNull();
+    expect(chip.getAttribute("title")).toBe("Side tasks only inspect and search");
+  });
+
+  it("renders nothing for a chat without any of them", () => {
+    const { container } = render(<ChatHeaderControls busy={false} />);
+    expect(container.innerHTML).toBe("");
   });
 });
 
@@ -729,6 +811,8 @@ describe("ChatComposer picker keyboard operation", () => {
 
     rerender(<ComposerHarness busy={false} onSubmit={onSubmit} onStop={onStop} />);
     expect(textbox.value).toBe("question for the next turn");
+    // Stop leaves with the turn, so focus returns to the box before Enter.
+    await user.click(textbox);
     await user.keyboard("{Enter}");
     expect(onSubmit).toHaveBeenCalledOnce();
   });

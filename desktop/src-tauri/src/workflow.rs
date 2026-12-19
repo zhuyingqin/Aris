@@ -11,6 +11,7 @@ const MAX_WORKFLOW_ACTION_ID_CHARS: usize = 180;
 /// The plan gate only needs proof that Scopus accepts the exact query; one
 /// record keeps this read-only validation bounded and avoids creating a search
 /// protocol before the user has explicitly authorized reconnaissance.
+#[cfg(not(test))]
 const SCOPE_SCOPUS_PREFLIGHT_SAMPLE_SIZE: usize = 1;
 
 #[derive(Debug, Deserialize)]

@@ -1,0 +1,10 @@
+{
+  "identifier": "plugin-render",
+  "description": "Windows the backend opens off screen to draw a draft plugin page for the agent's preview (PluginManager preview with render). The view reads the draft and the project's panel data through the app's own commands; the backend takes the screenshot and closes the window.",
+  "windows": [
+    "plugin-render-*"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

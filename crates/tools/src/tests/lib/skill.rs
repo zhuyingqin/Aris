@@ -268,6 +268,42 @@ fn bundled_skill_is_discoverable_and_invokable() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+/// A built-in skill of an official plugin the user turned off is refused,
+/// naming the plugin as the Plugins page shows it, so the model points the
+/// user at the right card instead of hunting for the skill elsewhere. A
+/// user's own skill of the same name stays theirs.
+#[test]
+fn an_official_plugins_skill_is_refused_while_the_plugin_is_off() {
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = temp_path("official-skill-off");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).expect("create isolated home");
+    let _home = EnvGuard::set("HOME", &tmp);
+    let _userprofile = EnvGuard::set("USERPROFILE", &tmp);
+    let _config = EnvGuard::set("ARIS_CONFIG_ROOT", tmp.join("somniq-config"));
+    let _codex_home = EnvGuard::unset("CODEX_HOME");
+
+    let error = execute_tool("Skill", &json!({ "skill": "patent-draft" }))
+        .expect_err("Patents & copyright is off by default");
+    assert!(error.contains("Patents & copyright"), "{error}");
+    assert!(error.contains("Settings > Plugins"), "{error}");
+
+    let own = runtime::aris_user_skills_dir().join("patent-draft");
+    fs::create_dir_all(&own).expect("create user skill");
+    fs::write(
+        own.join("SKILL.md"),
+        "---\nname: patent-draft\ndescription: My own drafting notes\n---\nUse my firm's template.\n",
+    )
+    .expect("write user skill");
+    let result = execute_tool("Skill", &json!({ "skill": "patent-draft" }))
+        .expect("a user's own copy loads");
+    assert!(result.contains("Use my firm's template."), "{result}");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 /// An activated alias never executes its own `SKILL.md`, so the listing must
 /// not advertise that file's frontmatter. Before this, `/skills list` described
 /// `/scopus-search` as an elsapy export pipeline and `/arxiv` as an arXiv

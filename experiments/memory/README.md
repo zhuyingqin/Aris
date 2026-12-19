@@ -15,10 +15,15 @@
 | `scripts/eval_trigger.py` | 送达门槛：词法覆盖率 / 小模型概率 能否区分“该送”和“不该送” |
 | `scripts/eval_cache.py` | 每轮 system 注入的缓存代价（`memory_recall` 事件 × `usage-log.jsonl`） |
 | `scripts/make_report.py` | 读 `results/*.json` 生成 `report/tree.json` 与 `report/index.html` |
+| `scripts/prep_replay.py` | 为 `crates/runtime/examples/memory_replay.rs` 准备真实数据副本（输出在仓库外，用完即删） |
+| `scripts/usage_report.py` | 第 1 步起的真实使用统计：召回块是否被用上、按放置位置分的缓存占比、教训是否帮上忙（只出汇总；`--selftest`、`--all-sessions`） |
+| `scripts/eval_promotion.py` | 第 4 步：L3"用户规则"晋升门槛的离线回放（候选与标注在仓库外） |
 | `results/` | 只含汇总数字 |
 | `agents/prompts/` | 给 Claude / Codex / 出题子 agent 的任务说明 |
 | `agents/outputs/` | Claude、Codex 的独立设计方案与 Codex 的独立审查 |
 | `research/architectures.md` | 业界架构调研（Claude Code、Codex、Kimi、Mem0、Letta、Zep 等，附一手来源） |
+| `research/failure-memory-uplift.md` | 2026-11-26 起的论文方向实验记录：失败教训在真实使用中的增量价值（E0 自修率先导、E1/E2 成对回放与评审校准、E3 正式登记实验）；只含汇总数字，脚本与数据在仓库外 |
+| `research/failure-memory-plan-v2.md` | 据 E3 重定的实验方案草案（同一失败多臂：安慰剂 / 单条候选 / 产品原样 / 神谕教训；第 0 阶段先标注再定 n）；未登记、未运行 |
 
 ## 复现
 

@@ -51,8 +51,8 @@ createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/><
 (async () => {
   const bundle = await esbuild.build({
     stdin: {contents:fixture,resolveDir:desktop,loader:'tsx'},
-    bundle:true,write:false,outfile:'preview.js',format:'esm',jsx:'automatic',
-    loader:{'.png':'dataurl'},
+    bundle:true,write:false,outfile:'preview.js',format:'esm',jsx:'automatic',define:{'import.meta.env':'{}'},
+    loader:{'.png':'dataurl','.tex':'text','.pdf':'dataurl'},
     plugins:[{name:'message-fixture',setup(build){
       build.onResolve({filter:/^\.\/ChatMessage$/},()=>({path:'message',namespace:'fixture'}));
       build.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'tsx',resolveDir:desktop,contents:`
@@ -84,7 +84,43 @@ createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/><
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   let browser;
   try {
-    browser=await chromium.launch({headless:true,executablePath:process.env.SOMNIQ_BROWSER_TEST_EXECUTABLE||undefined});
+    browser=await chromium.launch({headless:true,ignoreDefaultArgs:['--hide-scrollbars'],executablePath:process.env.SOMNIQ_BROWSER_TEST_EXECUTABLE||undefined});
+    // The virtualizer fixture uses simplified CSS. Check the real floating
+    // editor against a native scrollbar before testing scroll anchoring.
+    const layout=await browser.newPage();
+    await layout.setContent(`<!doctype html><html data-surface="default"><body>
+      <div class="chat-root" style="display:flex;height:100vh">
+        <div class="chat" style="flex:1">
+          <div class="chat-thread"><div class="chat-scroll"><div style="height:10000px"></div></div></div>
+          <div class="chat-input-wrap"><div class="chat-input" style="height:140px"></div></div>
+        </div>
+      </div></body></html>`);
+    for(const file of ['styles.css','appearance.css']){
+      await layout.addStyleTag({path:path.join(desktop,'src',file)});
+    }
+    for(const [width,brief] of [[1100,false],[544,false],[544,true]]){
+      await layout.setViewportSize({width,height:720});
+      await layout.locator('.chat-root').evaluate((el,open)=>el.classList.toggle('chat-project-brief-open',open),brief);
+      const track=await layout.evaluate(()=>{
+        const scroll=document.querySelector('.chat-scroll');
+        scroll.scrollTop=scroll.scrollHeight;
+        const box=scroll.getBoundingClientRect();
+        const editor=document.querySelector('.chat-input').getBoundingClientRect();
+        const hit=document.elementFromPoint(box.right-5,box.bottom-10);
+        return {target:hit?.className,offset:editor.left+editor.right-box.left-box.right,x:box.right-5,y:box.bottom-10};
+      });
+      assert.equal(track.target,'chat-scroll','the bottom of the scrollbar must be reachable');
+      assert(Math.abs(track.offset)<2,'the editor stays centered on the transcript');
+      await layout.mouse.move(track.x,track.y);
+      await layout.mouse.down();
+      await layout.mouse.move(track.x,track.y-80,{steps:5});
+      await layout.mouse.up();
+      await layout.waitForFunction(()=>{
+        const el=document.querySelector('.chat-scroll');
+        return el.scrollTop+el.clientHeight<el.scrollHeight-100;
+      },null,{timeout:3000});
+    }
+    await layout.close();
     const page=await browser.newPage({viewport:{width:1100,height:720}});
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));

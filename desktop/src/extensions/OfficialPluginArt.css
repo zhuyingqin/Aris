@@ -1,0 +1,20 @@
+/* Official plugin illustrations (OfficialPluginArt): drawn from the host's --art hue. */
+.official-art-svg { width: 100%; height: 100%; max-width: 230px; overflow: visible; }
+.official-art-svg .oa-paper { fill: color-mix(in srgb, #fff 90%, var(--art)); }
+.official-art-svg .oa-dim { opacity: .75; }
+.official-art-svg .oa-main { fill: var(--art); }
+.official-art-svg .oa-soft { fill: color-mix(in srgb, var(--art) 48%, transparent); }
+.official-art-svg :is(.oa-line, .oa-ink-line, .oa-main-line, .oa-wave, .oa-glass, .oa-ring) {
+  fill: none; stroke-linecap: round; stroke-linejoin: round;
+}
+.official-art-svg .oa-line { stroke: var(--art); stroke-width: 2.5; }
+.official-art-svg .oa-thick { stroke-width: 5; }
+.official-art-svg .oa-faint { opacity: .5; }
+.official-art-svg .oa-ink-line { stroke: color-mix(in srgb, var(--art) 45%, #2a3140); stroke-width: 2.5; opacity: .55; }
+.official-art-svg .oa-ink-line.oa-curve { stroke: color-mix(in srgb, var(--art) 70%, #2a3140); opacity: .9; }
+.official-art-svg .oa-main-line { stroke: var(--art); stroke-width: 4; }
+.official-art-svg .oa-wave { stroke: var(--art); stroke-width: 3; opacity: .6; }
+.official-art-svg .oa-glass { fill: color-mix(in srgb, var(--art) 22%, transparent); stroke: var(--art); stroke-width: 5; }
+.official-art-svg .oa-ring { stroke: color-mix(in srgb, #fff 70%, var(--art)); stroke-width: 1.5; }
+.official-art-svg .oa-cursor { fill: #fff; stroke: #1b2230; stroke-width: 1.6; stroke-linejoin: round; }
+.official-art-svg .oa-stand { opacity: .8; }

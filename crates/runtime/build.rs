@@ -21,6 +21,20 @@ fn main() {
     let assets_dir = Path::new("assets");
 
     println!("cargo:rerun-if-changed=assets");
+    // Emit rerun-if-changed for every directory under assets so incremental
+    // builds on Windows NTFS detect newly added skill/resource subdirectories.
+    if assets_dir.exists() {
+        for entry in WalkDir::new(assets_dir)
+            .follow_links(false)
+            .sort_by_file_name()
+            .into_iter()
+            .flatten()
+        {
+            if entry.file_type().is_dir() {
+                println!("cargo:rerun-if-changed={}", entry.path().display());
+            }
+        }
+    }
 
     let mut skill_names: Vec<String> = Vec::new();
     let mut skill_safe_names: Vec<String> = Vec::new();

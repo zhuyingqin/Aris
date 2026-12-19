@@ -2,5 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    if runtime::data_script::worker_requested() {
+        return;
+    }
     aris_desktop_lib::run();
 }

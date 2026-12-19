@@ -1,40 +1,36 @@
 # Output Manifest Protocol
 
-After writing any output file, append an entry to `MANIFEST.md` in the project root.
+Keep a `MANIFEST.md` in the project root **only when a run produces more than 15
+artifacts**. Below that, do not create one: a manifest for a handful of files is a
+duplicate index that has to be kept in sync (`output-composition.md`). Above it,
+append one row per output file.
 
 ## Format
 
-If `MANIFEST.md` does not exist, create it with this header:
+If `MANIFEST.md` does not exist, create it with:
 
 ```markdown
 # Research Output Manifest
-
-> Auto-maintained by ARIS skills. Tracks all generated artifacts across the research lifecycle.
 
 | Timestamp | Skill | File | Stage | Description |
 |-----------|-------|------|-------|-------------|
 ```
 
-Then append one row per output file written:
+Example rows:
 
 ```
-| 2025-06-15 14:30 | /idea-creator | idea-stage/IDEA_REPORT_20250615_143022.md | idea-discovery | 12 ideas generated from "LLM reasoning" direction |
+| 2025-06-15 14:30 | /idea-creator | idea-stage/IDEA_REPORT_20250615_143022.md | idea-discovery | 12 ideas for "LLM reasoning" |
 | 2025-06-15 14:30 | /idea-creator | idea-stage/IDEA_REPORT.md | idea-discovery | latest copy |
 ```
 
-## Stage Values
+Stage values: `idea-discovery` (idea-creator, idea-discovery, novelty-check,
+research-review), `implementation` (research-refine, experiment-plan,
+experiment-bridge, run-experiment), `review` (auto-review-loop), `paper`
+(paper-writing, paper-write, paper-compile).
 
-| Stage | Skills |
-|-------|--------|
-| `idea-discovery` | /idea-creator, /idea-discovery, /novelty-check, /research-review |
-| `implementation` | /research-refine, /research-refine-pipeline, /experiment-plan, /experiment-bridge, /run-experiment |
-| `review` | /auto-review-loop |
-| `paper` | /paper-writing, /paper-write, /paper-compile |
+## Prerequisite check
 
-## Pre-flight Check
-
-Before writing output, if the skill depends on a prerequisite file from a previous stage:
-1. Check if the prerequisite file exists at its expected stage-scoped path (e.g., `idea-stage/IDEA_REPORT.md`, `review-stage/AUTO_REVIEW.md`)
-2. If not found at the stage-scoped path, check the legacy root-level path (e.g., `./IDEA_REPORT.md`, `./AUTO_REVIEW.md`) — see [Path Fallback Rule](output-versioning.md#path-fallback-rule-backward-compatibility)
-3. If not found at either path, warn: "⚠️ Expected {file} (from {skill}) but not found. Run {skill} first?"
-4. Do not block — the user may have the file elsewhere or want to proceed anyway
+When a skill depends on a file from an earlier stage, look at the stage-scoped
+path, then the legacy root path (`output-versioning.md` § Path fallback). If
+neither exists, warn ("Expected {file} from {skill}; run {skill} first?") and
+continue; the user may have it elsewhere.

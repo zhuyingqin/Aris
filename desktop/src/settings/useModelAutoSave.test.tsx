@@ -119,3 +119,14 @@ it("ignores retired API keys in a stale draft", async () => {
   await advance(1000);
   expect(configSet).not.toHaveBeenCalled();
 });
+
+it("saves the GPT threshold independently and clears the override on reset", async () => {
+  const { result } = setup();
+  act(() => result.current.setDraft({ gptCompactionK: "272" }));
+  await advance(500);
+  expect(configSet).toHaveBeenLastCalledWith({ gptCompactionK: "272" });
+  expect(result.current.configView?.gptCompactionK).toBe("272");
+  act(() => result.current.setDraft({ gptCompactionK: "" }));
+  await advance(500);
+  expect(configSet).toHaveBeenLastCalledWith({ gptCompactionK: "" });
+});

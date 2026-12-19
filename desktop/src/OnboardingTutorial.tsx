@@ -1,7 +1,13 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useStore, type Language } from "./store";
 
 export const ONBOARDING_STORAGE_KEY = "somniq-onboarding-v2";
+/** Dispatched on `window` to show the tour again (account menu → Tour). */
+export const ONBOARDING_REPLAY_EVENT = "somniq:onboarding-replay";
+
+export function replayOnboarding() {
+  window.dispatchEvent(new Event(ONBOARDING_REPLAY_EVENT));
+}
 
 const PRIOR_USAGE_STORAGE_KEYS = [
   "somniq-sidebar-w",
@@ -34,9 +40,9 @@ const PRIOR_USAGE_STORAGE_KEYS = [
   "aris-providers-v1",
 ];
 
-type OnboardingPlacement = "right" | "left" | "top" | "bottom" | "inside";
+export type OnboardingPlacement = "right" | "left" | "top" | "bottom";
 
-interface TargetRect {
+export interface Rect {
   top: number;
   right: number;
   bottom: number;
@@ -45,177 +51,208 @@ interface TargetRect {
   height: number;
 }
 
-interface OnboardingStep {
+type StepId = "welcome" | "project" | "composer" | "starters" | "permission" | "modules" | "settings";
+
+interface StepCopy {
   kicker: string;
   title: string;
   body: string;
-  points: string[];
-  targetSelectors: string[];
-  placement: OnboardingPlacement;
+  points?: string[];
 }
 
-const CN_STEPS: OnboardingStep[] = [
-  {
-    kicker: "功能入口",
-    title: "左侧图标栏：在研究工作区间切换",
-    body: "点击左侧图标切换到对话、代码、LaTeX 或文献库，当前模块会保持高亮。其他功能位于更多菜单中。",
-    points: [
-      "Chat：提出任务，查看代理执行过程和结果",
-      "文献：检索、整理和引用研究资料",
-      "代码 / LaTeX：编写程序、运行实验和排版论文",
-      "更多：打开研究流程、邮箱和设置",
-    ],
-    targetSelectors: ['[data-onboarding-target="module-navigation"]'],
-    placement: "right",
-  },
-  {
-    kicker: "主工作区",
-    title: "Chat：把研究任务交给代理",
-    body: "中间区域会显示对话、工具调用、执行结果和错误提示。把目标、材料或报错直接发给 Chat。",
-    points: [
-      "左侧栏按「置顶」「项目」整理历史对话",
-      "代理执行命令时，过程和修改摘要会显示在这里",
-      "需要继续工作时，回到对应项目和会话即可",
-    ],
-    targetSelectors: ['[data-onboarding-target="workspace"]'],
-    placement: "inside",
-  },
-  {
-    kicker: "当前项目",
-    title: "项目切换器：告诉代理在哪个目录工作",
-    body: "顶部这里决定当前工作目录。切错项目时，代理会读错文件，所以开始任务前先确认这里。",
-    points: [
-      "点击顶部项目名，展开已有项目列表",
-      "在面板底部选择“添加本地项目…”来添加目录",
-      "查看项目下方的路径，或选择“打开项目文件夹”确认目录",
-    ],
-    targetSelectors: ['[data-onboarding-target="project-switcher"]'],
-    placement: "bottom",
-  },
-  {
-    kicker: "个性化设置",
-    title: "Settings：按你的习惯调整工作区",
-    body: "点击左侧图标栏底部的头像，查看账户信息、用量或打开设置。需要改变外观或功能范围时，再打开 Settings。",
-    points: [
-      "在通用设置中切换亮色 / 暗色主题和界面语言",
-      "按需显示或隐藏邮箱、研究流程等可选模块",
-      "账户设置可以查看账号、订阅和剩余用量",
-    ],
-    targetSelectors: ['[data-onboarding-target="user-settings"]', '[data-onboarding-target="user-menu"]'],
-    placement: "right",
-  },
+interface StepLayout {
+  id: StepId;
+  /** Tried in order; the first element that is on screen is highlighted.
+   * No targets: a centered card. */
+  targets?: string[];
+  /** Left out of the tour when its target is not on screen. */
+  optional?: boolean;
+  /** Where the card goes, best first. */
+  placements?: OnboardingPlacement[];
+}
+
+const target = (name: string) => `[data-onboarding-target="${name}"]`;
+
+const STEP_LAYOUT: StepLayout[] = [
+  { id: "welcome" },
+  { id: "project", targets: [target("project-switcher")], placements: ["bottom", "left", "right"] },
+  { id: "composer", targets: [target("composer")], placements: ["top", "right", "left"] },
+  { id: "starters", targets: [target("starters")], optional: true, placements: ["top", "bottom", "right"] },
+  { id: "permission", targets: [target("permission")], optional: true, placements: ["bottom", "left"] },
+  { id: "modules", targets: [target("module-navigation")], placements: ["right"] },
+  { id: "settings", targets: [target("account-area"), target("user-settings"), target("user-menu")], placements: ["right", "top"] },
 ];
 
-const EN_STEPS: OnboardingStep[] = [
-  {
-    kicker: "Navigation",
-    title: "Left icon bar: switch between research workspaces",
-    body: "Click the icons on the left to switch to Chat, Code, LaTeX, or Literature; the current module stays highlighted. Other features are in the More menu.",
-    points: [
-      "Chat: describe a task and follow the agent's progress and results",
-      "Literature: search, organize, and cite research material",
-      "Code / LaTeX: write programs, run experiments, and typeset papers",
-      "More: open Workflows, Mail, and Settings",
-    ],
-    targetSelectors: ['[data-onboarding-target="module-navigation"]'],
-    placement: "right",
-  },
-  {
-    kicker: "Main workspace",
-    title: "Chat: hand research tasks to the agent",
-    body: "The center area shows the conversation, tool calls, results, and errors. Send your goals, materials, or error messages straight to Chat.",
-    points: [
-      "The sidebar groups past conversations under Pinned and Projects",
-      "When the agent runs commands, the steps and a summary of changes appear here",
-      "To pick up where you left off, return to the matching project and conversation",
-    ],
-    targetSelectors: ['[data-onboarding-target="workspace"]'],
-    placement: "inside",
-  },
-  {
-    kicker: "Current project",
-    title: "Project switcher: tell the agent which folder to work in",
-    body: "This control at the top sets the working directory. With the wrong project selected, the agent reads the wrong files, so check it before you start a task.",
-    points: [
-      "Click the project name at the top to open the project list",
-      "Choose “Add local project…” at the bottom of the panel to add a folder",
-      "Check the path under the project, or choose “Open project folder” to confirm the folder",
-    ],
-    targetSelectors: ['[data-onboarding-target="project-switcher"]'],
-    placement: "bottom",
-  },
-  {
-    kicker: "Personalization",
-    title: "Settings: tailor the workspace to how you work",
-    body: "Click the avatar at the bottom of the left icon bar to see account details and usage, or to open Settings. Open Settings whenever you want to change the appearance or the available features.",
-    points: [
-      "Switch between light and dark themes and change the interface language in General",
-      "Show or hide optional modules such as Mail and Workflows",
-      "Account shows your account, subscription, and remaining usage",
-    ],
-    targetSelectors: ['[data-onboarding-target="user-settings"]', '[data-onboarding-target="user-menu"]'],
-    placement: "right",
-  },
-];
+interface Copy {
+  steps: Record<StepId, StepCopy>;
+  flow: string[];
+  modulesMore: string;
+  progress: (current: number, total: number) => string;
+  back: string;
+  skip: string;
+  next: string;
+  begin: string;
+  start: string;
+  close: string;
+}
 
-const ES_STEPS: OnboardingStep[] = [
-  {
-    kicker: "Navegación",
-    title: "Barra de iconos izquierda: cambia de espacio de investigación",
-    body: "Haz clic en los iconos de la izquierda para ir a Chat, Código, LaTeX o Literatura; el módulo actual queda resaltado. Las demás funciones están en el menú Más.",
-    points: [
-      "Chat: plantea una tarea y sigue el progreso y los resultados del agente",
-      "Literatura: busca, organiza y cita material de investigación",
-      "Código / LaTeX: escribe programas, ejecuta experimentos y compón artículos",
-      "Más: abre Flujos de trabajo, Correo y Configuración",
-    ],
-    targetSelectors: ['[data-onboarding-target="module-navigation"]'],
-    placement: "right",
+const COPY: Record<Language, Copy> = {
+  cn: {
+    steps: {
+      welcome: {
+        kicker: "欢迎",
+        title: "欢迎使用 SomniQ Studio",
+        body: "这是一个本地优先的科研工作台：执行代理动手做事，独立审稿代理检查结果，帮你把研究从选题、文献、实验一路推进到成稿。花一分钟认识几个常用位置。",
+      },
+      project: {
+        kicker: "第一步",
+        title: "先选好项目文件夹",
+        body: "代理读写的文件都在当前项目里。开始任务前，先确认这里是你要处理的文件夹。",
+        points: ["点击项目名，可以切换项目或添加本地文件夹", "每个项目的对话记录分开保存"],
+      },
+      composer: {
+        kicker: "第二步",
+        title: "在这里交代研究任务",
+        body: "像给同事布置工作一样，写清目标、材料和要求。代理会边做边展示每一步，你可以随时停止。",
+        points: ["点 + 添加文件或图片，也可以直接拖进来", "输入 / 调用技能，比如文献检索、论文写作", "Enter 发送，Shift + Enter 换行"],
+      },
+      starters: {
+        kicker: "不知道从哪开始",
+        title: "试试任务模板",
+        body: "点一个模板，写好的任务说明会放进输入框。按你的情况改一改，再发送。",
+      },
+      permission: {
+        kicker: "权限",
+        title: "决定代理能自己做多少",
+        body: "每个对话都可以单独设置，随时可改。",
+        points: ["计划：只查看和搜索，不改文件", "询问：需要更高权限的操作先问你", "接受编辑：可以直接读写项目文件", "自动批准：命令和工具调用不再逐个询问"],
+      },
+      modules: {
+        kicker: "工作区",
+        title: "左侧图标栏：切换工作区",
+        body: "对话之外，绘图、排版、代码、文献都在这里，当前所在的模块会高亮。",
+      },
+      settings: {
+        kicker: "最后",
+        title: "设置与账户",
+        body: "齿轮打开设置，可调整主题、语言、模型和要显示的模块。头像菜单里能看到套餐额度。",
+        points: ["想再看一遍引导，在头像菜单里选「新手引导」"],
+      },
+    },
+    flow: ["选项目", "交代任务", "审阅结果"],
+    modulesMore: "「更多」里还有定时任务、待办等",
+    progress: (current, total) => `第 ${current} 步，共 ${total} 步`,
+    back: "上一步",
+    skip: "跳过引导",
+    next: "下一步",
+    begin: "开始了解",
+    start: "开始使用",
+    close: "关闭引导",
   },
-  {
-    kicker: "Espacio principal",
-    title: "Chat: encarga tareas de investigación al agente",
-    body: "La zona central muestra la conversación, las llamadas a herramientas, los resultados y los errores. Envía tus objetivos, materiales o mensajes de error directamente al chat.",
-    points: [
-      "La barra lateral agrupa las conversaciones en Fijadas y Proyectos",
-      "Cuando el agente ejecuta comandos, aquí aparecen los pasos y un resumen de los cambios",
-      "Para retomar el trabajo, vuelve al proyecto y la conversación correspondientes",
-    ],
-    targetSelectors: ['[data-onboarding-target="workspace"]'],
-    placement: "inside",
+  en: {
+    steps: {
+      welcome: {
+        kicker: "Welcome",
+        title: "Welcome to SomniQ Studio",
+        body: "A local-first research workspace: an executor agent does the work and an independent reviewer checks it, taking your research from idea and literature through experiments to a finished paper. Take a minute to meet the places you will use most.",
+      },
+      project: {
+        kicker: "Step 1",
+        title: "Pick your project folder",
+        body: "The agent reads and writes files in the current project. Before you start a task, make sure this is the folder you want to work on.",
+        points: ["Click the project name to switch projects or add a local folder", "Each project keeps its own conversations"],
+      },
+      composer: {
+        kicker: "Step 2",
+        title: "Describe your research task here",
+        body: "Write it the way you would brief a colleague: the goal, the material, and what you expect. The agent shows each step as it works, and you can stop it at any time.",
+        points: ["Click + to add files or images, or drag them in", "Type / to use a skill, such as literature search or paper writing", "Enter sends; Shift + Enter starts a new line"],
+      },
+      starters: {
+        kicker: "Not sure where to start?",
+        title: "Try a task template",
+        body: "Click a template to put a ready-made task description in the message box. Adjust it to your case, then send it.",
+      },
+      permission: {
+        kicker: "Permissions",
+        title: "Decide how much the agent does on its own",
+        body: "Each conversation has its own setting, and you can change it at any time.",
+        points: ["Plan: inspect and search only, no file changes", "Ask: asks you before elevated actions", "Accept edits: reads and edits project files directly", "Auto-approve: runs commands and tools without asking each time"],
+      },
+      modules: {
+        kicker: "Workspaces",
+        title: "Left icon bar: switch workspaces",
+        body: "Beyond Chat, figures, typesetting, code, and literature live here. The module you are in stays highlighted.",
+      },
+      settings: {
+        kicker: "Last step",
+        title: "Settings and account",
+        body: "The gear opens Settings for theme, language, models, and which modules to show. The avatar menu shows your plan allowance.",
+        points: ["To see this tour again, choose Tour in the avatar menu"],
+      },
+    },
+    flow: ["Pick a project", "Describe the task", "Review the results"],
+    modulesMore: "More holds Scheduled tasks, To-dos, and the rest",
+    progress: (current, total) => `Step ${current} of ${total}`,
+    back: "Back",
+    skip: "Skip tour",
+    next: "Next",
+    begin: "Show me around",
+    start: "Get started",
+    close: "Close tour",
   },
-  {
-    kicker: "Proyecto actual",
-    title: "Selector de proyecto: indica al agente en qué carpeta trabajar",
-    body: "Este control de la parte superior fija el directorio de trabajo. Si eliges el proyecto equivocado, el agente leerá archivos equivocados, así que compruébalo antes de empezar una tarea.",
-    points: [
-      "Haz clic en el nombre del proyecto, arriba, para abrir la lista de proyectos",
-      "Elige «Añadir proyecto local…» al final del panel para añadir una carpeta",
-      "Revisa la ruta bajo el proyecto o elige «Abrir carpeta del proyecto» para confirmarla",
-    ],
-    targetSelectors: ['[data-onboarding-target="project-switcher"]'],
-    placement: "bottom",
+  es: {
+    steps: {
+      welcome: {
+        kicker: "Bienvenida",
+        title: "Te damos la bienvenida a SomniQ Studio",
+        body: "Un espacio de investigación local: un agente ejecutor hace el trabajo y un revisor independiente lo comprueba, para llevar tu investigación desde la idea y la literatura hasta los experimentos y el artículo terminado. Dedica un minuto a conocer los lugares que más usarás.",
+      },
+      project: {
+        kicker: "Paso 1",
+        title: "Elige la carpeta del proyecto",
+        body: "El agente lee y escribe archivos en el proyecto actual. Antes de empezar una tarea, comprueba que esta es la carpeta con la que quieres trabajar.",
+        points: ["Haz clic en el nombre del proyecto para cambiar de proyecto o añadir una carpeta local", "Cada proyecto guarda sus propias conversaciones"],
+      },
+      composer: {
+        kicker: "Paso 2",
+        title: "Describe aquí tu tarea de investigación",
+        body: "Escríbela como si se la explicaras a un colega: el objetivo, el material y lo que esperas. El agente muestra cada paso mientras trabaja y puedes detenerlo cuando quieras.",
+        points: ["Haz clic en + para añadir archivos o imágenes, o arrástralos", "Escribe / para usar una habilidad, como búsqueda de literatura o redacción", "Intro envía; Mayús + Intro añade una línea"],
+      },
+      starters: {
+        kicker: "¿No sabes por dónde empezar?",
+        title: "Prueba una plantilla de tarea",
+        body: "Haz clic en una plantilla para poner una descripción de tarea ya escrita en el cuadro de mensaje. Ajústala a tu caso y envíala.",
+      },
+      permission: {
+        kicker: "Permisos",
+        title: "Decide cuánto hace el agente por su cuenta",
+        body: "Cada conversación tiene su propio ajuste y puedes cambiarlo cuando quieras.",
+        points: ["Planificar: solo consulta y busca, sin cambiar archivos", "Preguntar: te consulta antes de acciones con más permisos", "Aceptar ediciones: lee y edita directamente los archivos del proyecto", "Aprobar automáticamente: ejecuta comandos y herramientas sin preguntar cada vez"],
+      },
+      modules: {
+        kicker: "Espacios",
+        title: "Barra de iconos izquierda: cambia de espacio",
+        body: "Además del chat, aquí están las figuras, la composición, el código y la literatura. El módulo actual queda resaltado.",
+      },
+      settings: {
+        kicker: "Último paso",
+        title: "Configuración y cuenta",
+        body: "El engranaje abre la configuración: tema, idioma, modelos y qué módulos mostrar. El menú del avatar muestra la cuota de tu plan.",
+        points: ["Para ver este recorrido otra vez, elige Recorrido en el menú del avatar"],
+      },
+    },
+    flow: ["Elige un proyecto", "Describe la tarea", "Revisa los resultados"],
+    modulesMore: "En Más están las tareas programadas, los pendientes y el resto",
+    progress: (current, total) => `Paso ${current} de ${total}`,
+    back: "Atrás",
+    skip: "Omitir recorrido",
+    next: "Siguiente",
+    begin: "Muéstrame",
+    start: "Empezar",
+    close: "Cerrar recorrido",
   },
-  {
-    kicker: "Personalización",
-    title: "Configuración: adapta el espacio de trabajo a tu manera",
-    body: "Haz clic en el avatar al final de la barra de iconos izquierda para ver tu cuenta y tu uso, o para abrir la configuración. Ábrela cuando quieras cambiar la apariencia o las funciones disponibles.",
-    points: [
-      "En General, cambia entre tema claro y oscuro y elige el idioma de la interfaz",
-      "Muestra u oculta módulos opcionales como Correo y Flujos de trabajo",
-      "En Cuenta verás tu cuenta, tu suscripción y el uso restante",
-    ],
-    targetSelectors: ['[data-onboarding-target="user-settings"]', '[data-onboarding-target="user-menu"]'],
-    placement: "right",
-  },
-];
-
-const ONBOARDING_STEPS: Record<Language, OnboardingStep[]> = { cn: CN_STEPS, en: EN_STEPS, es: ES_STEPS };
-
-const ONBOARDING_COPY: Record<Language, { progress: (label: string) => string; back: string; skip: string; next: string; start: string }> = {
-  cn: { progress: (label) => `教程进度：${label}`, back: "上一步", skip: "跳过", next: "下一步", start: "开始使用" },
-  en: { progress: (label) => `Tutorial progress: ${label}`, back: "Back", skip: "Skip", next: "Next", start: "Get started" },
-  es: { progress: (label) => `Progreso del tutorial: ${label}`, back: "Atrás", skip: "Omitir", next: "Siguiente", start: "Empezar" },
 };
 
 function readSeenFlag() {
@@ -247,222 +284,323 @@ function writeSeenFlag() {
   }
 }
 
-function clamp(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), Math.max(min, max));
-}
-
-function isVisibleRect(rect: DOMRect) {
-  const viewportWidth = window.innerWidth || 0;
-  const viewportHeight = window.innerHeight || 0;
-  return (
-    rect.width >= 12 &&
-    rect.height >= 12 &&
-    rect.right > 0 &&
-    rect.bottom > 0 &&
-    rect.left < viewportWidth &&
-    rect.top < viewportHeight
-  );
-}
-
-function targetRectFromElement(element: Element): TargetRect | null {
-  const style = window.getComputedStyle(element);
-  if (style.display === "none" || style.visibility === "hidden") return null;
-  const rect = element.getBoundingClientRect();
-  if (!isVisibleRect(rect)) return null;
-  return {
-    top: rect.top,
-    right: rect.right,
-    bottom: rect.bottom,
-    left: rect.left,
-    width: rect.width,
-    height: rect.height,
-  };
-}
-
-function findTargetRect(selectors: string[]): TargetRect | null {
+function findTarget(selectors: string[] | undefined): Element | null {
+  if (!selectors) return null;
+  const width = window.innerWidth || 0;
+  const height = window.innerHeight || 0;
   for (const selector of selectors) {
-    const element = document.querySelector(selector);
-    if (!element) continue;
-    const rect = targetRectFromElement(element);
-    if (rect) return rect;
+    for (const element of Array.from(document.querySelectorAll(selector))) {
+      const style = window.getComputedStyle(element);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.width < 8 || rect.height < 8) continue;
+      if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= width || rect.top >= height) continue;
+      return element;
+    }
   }
   return null;
 }
 
-function spotlightStyle(rect: TargetRect): CSSProperties {
-  const pad = 7;
-  return {
-    top: `${Math.max(4, rect.top - pad)}px`,
-    left: `${Math.max(4, rect.left - pad)}px`,
-    width: `${rect.width + pad * 2}px`,
-    height: `${rect.height + pad * 2}px`,
-  };
+function toRect(element: Element): Rect {
+  const { top, right, bottom, left, width, height } = element.getBoundingClientRect();
+  return { top, right, bottom, left, width, height };
 }
 
-function cardStyle(rect: TargetRect | null, placement: OnboardingPlacement): CSSProperties | undefined {
-  if (!rect) return undefined;
+const sameRect = (a: Rect | null, b: Rect | null) =>
+  a === b || (!!a && !!b && Math.abs(a.top - b.top) < 0.5 && Math.abs(a.left - b.left) < 0.5
+    && Math.abs(a.width - b.width) < 0.5 && Math.abs(a.height - b.height) < 0.5);
 
-  const margin = 16;
-  const gap = 16;
-  const cardWidth = Math.min(390, Math.max(280, window.innerWidth - margin * 2));
-  const estimatedCardHeight = 326;
-  let left = rect.right + gap;
-  let top = rect.top + rect.height / 2 - estimatedCardHeight / 2;
+const VIEWPORT_MARGIN = 12;
+const CARD_GAP = 14;
+const SPOTLIGHT_PAD = 6;
 
-  if (placement === "left") {
-    left = rect.left - gap - cardWidth;
-  } else if (placement === "top") {
-    left = rect.left + rect.width / 2 - cardWidth / 2;
-    top = rect.top - gap - estimatedCardHeight;
-  } else if (placement === "bottom") {
-    left = rect.left + rect.width / 2 - cardWidth / 2;
-    top = rect.bottom + gap;
-  } else if (placement === "inside") {
-    left = rect.left + 24;
-    top = rect.top + 24;
-  }
-
-  if (placement === "right" && left + cardWidth + margin > window.innerWidth) {
-    left = rect.left - gap - cardWidth;
-  }
-  if (placement === "left" && left < margin) {
-    left = rect.right + gap;
-  }
-  if (placement === "bottom" && top + estimatedCardHeight + margin > window.innerHeight) {
-    top = rect.top - gap - estimatedCardHeight;
-  }
-  if (placement === "top" && top < margin) {
-    top = rect.bottom + gap;
-  }
-
-  return {
-    left: `${clamp(left, margin, window.innerWidth - cardWidth - margin)}px`,
-    top: `${clamp(top, margin, window.innerHeight - estimatedCardHeight - margin)}px`,
-    width: `${cardWidth}px`,
-  };
+function clamp(value: number, min: number, max: number) {
+  return Math.min(Math.max(value, min), Math.max(min, max));
 }
 
-export default function OnboardingTutorial() {
+function overlap(a: Rect, b: Rect) {
+  const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return width > 0 && height > 0 ? width * height : 0;
+}
+
+function rectAt(left: number, top: number, width: number, height: number): Rect {
+  return { left, top, width, height, right: left + width, bottom: top + height };
+}
+
+/**
+ * Where the card goes next to `target`: the first placement that fits on
+ * screen without covering the target; otherwise the screen corner that covers
+ * the least of it. Small screens therefore never get a card on top of the
+ * thing it is pointing at when there is room anywhere else.
+ */
+export function placeCard(
+  target: Rect,
+  card: { width: number; height: number },
+  placements: OnboardingPlacement[],
+  viewport: { width: number; height: number },
+): { left: number; top: number; placement: OnboardingPlacement | "corner" } {
+  const m = VIEWPORT_MARGIN;
+  const maxLeft = viewport.width - card.width - m;
+  const maxTop = viewport.height - card.height - m;
+  const pad = SPOTLIGHT_PAD;
+  const centerX = target.left + target.width / 2 - card.width / 2;
+  const centerY = target.top + target.height / 2 - card.height / 2;
+  for (const placement of placements) {
+    let left: number;
+    let top: number;
+    if (placement === "right") {
+      left = target.right + pad + CARD_GAP;
+      top = clamp(centerY, m, maxTop);
+      if (left > maxLeft) continue;
+    } else if (placement === "left") {
+      left = target.left - pad - CARD_GAP - card.width;
+      top = clamp(centerY, m, maxTop);
+      if (left < m) continue;
+    } else if (placement === "bottom") {
+      left = clamp(centerX, m, maxLeft);
+      top = target.bottom + pad + CARD_GAP;
+      if (top > maxTop) continue;
+    } else {
+      left = clamp(centerX, m, maxLeft);
+      top = target.top - pad - CARD_GAP - card.height;
+      if (top < m) continue;
+    }
+    if (maxTop < m && top > m) continue;
+    return { left, top: Math.max(m, top), placement };
+  }
+  const corners = [
+    rectAt(maxLeft, maxTop, card.width, card.height),
+    rectAt(maxLeft, m, card.width, card.height),
+    rectAt(m, maxTop, card.width, card.height),
+    rectAt(m, m, card.width, card.height),
+  ];
+  let best = corners[0];
+  for (const corner of corners) if (overlap(corner, target) < overlap(best, target)) best = corner;
+  return { left: Math.max(m, best.left), top: Math.max(m, best.top), placement: "corner" };
+}
+
+function spotlightStyle(rect: Rect): CSSProperties {
+  const inset = 4;
+  const top = Math.max(inset, rect.top - SPOTLIGHT_PAD);
+  const left = Math.max(inset, rect.left - SPOTLIGHT_PAD);
+  const bottom = Math.min(window.innerHeight - inset, rect.bottom + SPOTLIGHT_PAD);
+  const right = Math.min(window.innerWidth - inset, rect.right + SPOTLIGHT_PAD);
+  return { top, left, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+}
+
+interface Props {
+  /** Labels of the modules on the left icon bar, in order. */
+  modules?: string[];
+}
+
+export default function OnboardingTutorial({ modules = [] }: Props) {
   const language = useStore((s) => s.language);
-  const steps = ONBOARDING_STEPS[language];
-  const copy = ONBOARDING_COPY[language];
+  const copy = COPY[language];
   const [open, setOpen] = useState(() => !readSeenFlag());
   const [index, setIndex] = useState(0);
-  const [targetRect, setTargetRect] = useState<TargetRect | null>(null);
-  const step = steps[index];
+  // Optional steps whose target is missing are dropped when the tour opens.
+  const [skipped, setSkipped] = useState<ReadonlySet<StepId>>(() => new Set());
+  const steps = useMemo(() => STEP_LAYOUT.filter((step) => !skipped.has(step.id)), [skipped]);
+  const step = steps[Math.min(index, steps.length - 1)];
+  const text = copy.steps[step.id];
   const isFirstStep = index === 0;
-  const isLastStep = index === steps.length - 1;
-  const progressLabel = useMemo(
-    () => `${index + 1} / ${steps.length}`,
-    [index, steps.length],
-  );
-  const cardPosition = useMemo(
-    () => cardStyle(targetRect, step.placement),
-    [step.placement, targetRect],
-  );
+  const isLastStep = index >= steps.length - 1;
 
-  const close = () => {
+  const [targetRect, setTargetRect] = useState<Rect | null>(null);
+  const [cardSize, setCardSize] = useState<{ width: number; height: number } | null>(null);
+  const cardRef = useRef<HTMLElement>(null);
+  const primaryRef = useRef<HTMLButtonElement>(null);
+
+  const close = useCallback(() => {
     writeSeenFlag();
     setOpen(false);
-  };
+  }, []);
+  const next = useCallback(() => {
+    if (isLastStep) close();
+    else setIndex((current) => current + 1);
+  }, [close, isLastStep]);
+  const previous = useCallback(() => setIndex((current) => Math.max(current - 1, 0)), []);
 
-  const next = () => {
-    if (isLastStep) {
-      close();
-      return;
-    }
-    setIndex((current) => Math.min(current + 1, steps.length - 1));
-  };
+  // Replays come from the account menu.
+  useEffect(() => {
+    const onReplay = () => {
+      setSkipped(new Set());
+      setIndex(0);
+      setOpen(true);
+    };
+    window.addEventListener(ONBOARDING_REPLAY_EVENT, onReplay);
+    return () => window.removeEventListener(ONBOARDING_REPLAY_EVENT, onReplay);
+  }, []);
 
-  const previous = () => {
-    setIndex((current) => Math.max(current - 1, 0));
-  };
-
+  // Pages load lazily: decide which optional steps to drop once the page has
+  // had a moment to render.
   useEffect(() => {
     if (!open) return;
+    const timer = window.setTimeout(() => {
+      const missing = STEP_LAYOUT.filter((item) => item.optional && !findTarget(item.targets)).map((item) => item.id);
+      if (missing.length) setSkipped(new Set(missing));
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [open]);
 
-    const updateTarget = () => {
-      setTargetRect(findTargetRect(step.targetSelectors));
+  // Follow the highlighted element as the layout settles or the window resizes.
+  useEffect(() => {
+    if (!open) return;
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const element = findTarget(step.targets);
+        const rect = element ? toRect(element) : null;
+        setTargetRect((current) => (sameRect(current, rect) ? current : rect));
+      });
     };
-    updateTarget();
-    const timeout = window.setTimeout(updateTarget, 80);
-    window.addEventListener("resize", updateTarget);
-    window.addEventListener("scroll", updateTarget, true);
+    update();
+    const timers = [80, 300, 800].map((delay) => window.setTimeout(update, delay));
+    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    resizeObserver?.observe(document.body);
+    const element = findTarget(step.targets);
+    if (element) resizeObserver?.observe(element);
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
     return () => {
-      window.clearTimeout(timeout);
-      window.removeEventListener("resize", updateTarget);
-      window.removeEventListener("scroll", updateTarget, true);
+      cancelAnimationFrame(frame);
+      timers.forEach((timer) => window.clearTimeout(timer));
+      resizeObserver?.disconnect();
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
     };
-  }, [index, open, step.targetSelectors]);
+  }, [open, step]);
+
+  // The card's real size decides where it fits.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const card = cardRef.current;
+    if (!card) return;
+    const measure = () => {
+      const width = card.offsetWidth;
+      const height = card.offsetHeight;
+      setCardSize((current) => (current && current.width === width && current.height === height ? current : { width, height }));
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(card);
+    return () => observer?.disconnect();
+  }, [open, step.id, language]);
+
+  useEffect(() => {
+    if (open) primaryRef.current?.focus({ preventScroll: true });
+  }, [open, step.id]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-      if (event.key === "ArrowLeft") previous();
-      if (event.key === "ArrowRight") next();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close();
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        previous();
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        next();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isLastStep, open]);
+  }, [close, next, open, previous]);
 
   if (!open) return null;
 
+  const anchored = targetRect != null && step.targets != null;
+  let cardStyle: CSSProperties | undefined;
+  let placement: string = "center";
+  if (anchored && targetRect) {
+    if (cardSize) {
+      const position = placeCard(
+        targetRect,
+        cardSize,
+        step.placements ?? ["right", "bottom", "left", "top"],
+        { width: window.innerWidth, height: window.innerHeight },
+      );
+      cardStyle = { left: position.left, top: position.top };
+      placement = position.placement;
+    } else {
+      cardStyle = { left: VIEWPORT_MARGIN, top: VIEWPORT_MARGIN, visibility: "hidden" };
+    }
+  }
+
+  const progressLabel = copy.progress(index + 1, steps.length);
+  const moduleChips = step.id === "modules" ? modules.filter(Boolean) : [];
+
   return (
-    <div className={`onboarding-backdrop${targetRect ? "" : " no-target"}`} role="presentation">
-      {targetRect && (
-        <div
-          className="onboarding-spotlight"
-          style={spotlightStyle(targetRect)}
-          aria-hidden="true"
-        />
+    <div className={`onboarding-layer${anchored ? "" : " centered"}`} role="presentation">
+      {anchored && targetRect && (
+        <div className="onboarding-spotlight" style={spotlightStyle(targetRect)} aria-hidden="true" />
       )}
       <section
-        className={`onboarding-card${targetRect ? " anchored" : ""}`}
-        style={cardPosition}
+        ref={cardRef}
+        className={`onboarding-card${anchored ? " anchored" : ""}${step.id === "welcome" ? " welcome" : ""}`}
+        data-placement={placement}
+        style={cardStyle}
         role="dialog"
         aria-modal="true"
         aria-labelledby="onboarding-title"
         aria-describedby="onboarding-body"
       >
-        <div className="onboarding-progress" aria-label={copy.progress(progressLabel)}>
-          {steps.map((item, itemIndex) => (
-            <span
-              key={item.title}
-              className={`onboarding-progress-dot${itemIndex <= index ? " active" : ""}`}
-            />
-          ))}
+        <header className="onboarding-head">
+          <span className="onboarding-kicker">{text.kicker}</span>
+          <span className="onboarding-count" aria-label={progressLabel}>{index + 1} / {steps.length}</span>
+          <button type="button" className="onboarding-close" aria-label={copy.close} title={copy.close} onClick={close}>
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+              <path d="M3.5 3.5l7 7M10.5 3.5l-7 7" />
+            </svg>
+          </button>
+        </header>
+
+        <div className="onboarding-content">
+          <h2 id="onboarding-title">{text.title}</h2>
+          <p id="onboarding-body">{text.body}</p>
+          {step.id === "welcome" && (
+            <ol className="onboarding-flow">
+              {copy.flow.map((item, itemIndex) => (
+                <li key={item}><span aria-hidden="true">{itemIndex + 1}</span>{item}</li>
+              ))}
+            </ol>
+          )}
+          {moduleChips.length > 0 && (
+            <>
+              <ul className="onboarding-chips">
+                {moduleChips.map((label) => <li key={label}>{label}</li>)}
+              </ul>
+              <p className="onboarding-note">{copy.modulesMore}</p>
+            </>
+          )}
+          {text.points && text.points.length > 0 && (
+            <ul className="onboarding-points">
+              {text.points.map((point) => <li key={point}>{point}</li>)}
+            </ul>
+          )}
         </div>
 
-        <div className="onboarding-kicker">
-          {step.kicker}
-          <span>{progressLabel}</span>
-        </div>
-        <h2 id="onboarding-title">{step.title}</h2>
-        <p id="onboarding-body">{step.body}</p>
-
-        <ul className="onboarding-points">
-          {step.points.map((point) => (
-            <li key={point}>{point}</li>
-          ))}
-        </ul>
-
-        <div className="onboarding-actions">
-          <button
-            type="button"
-            className="onboarding-back"
-            onClick={previous}
-            disabled={isFirstStep}
-          >
-            {copy.back}
-          </button>
-          <button type="button" className="onboarding-skip" onClick={close}>
-            {copy.skip}
-          </button>
-          <button type="button" className="primary" onClick={next}>
-            {isLastStep ? copy.start : copy.next}
-          </button>
-        </div>
+        <footer className="onboarding-foot">
+          <div className="onboarding-dots" aria-hidden="true">
+            {steps.map((item, itemIndex) => (
+              <span key={item.id} className={itemIndex === index ? "current" : itemIndex < index ? "done" : undefined} />
+            ))}
+          </div>
+          <div className="onboarding-actions">
+            {isFirstStep ? (
+              <button type="button" className="onboarding-secondary" onClick={close}>{copy.skip}</button>
+            ) : (
+              <button type="button" className="onboarding-secondary" onClick={previous}>{copy.back}</button>
+            )}
+            <button ref={primaryRef} type="button" className="primary onboarding-primary" onClick={next}>
+              {isFirstStep ? copy.begin : isLastStep ? copy.start : copy.next}
+            </button>
+          </div>
+        </footer>
       </section>
     </div>
   );

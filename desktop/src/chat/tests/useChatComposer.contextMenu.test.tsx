@@ -6,8 +6,18 @@ import type { ChatSession } from "../types";
 
 vi.mock("../ChatComposer", () => ({ attachmentFromFile: vi.fn() }));
 const copyImage = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+const apiMocks = vi.hoisted(() => ({
+  fileOpen: vi.fn(() => Promise.resolve()),
+  fileRead: vi.fn(() => Promise.resolve("file body")),
+  fileReveal: vi.fn(() => Promise.resolve()),
+}));
 vi.mock("../../imageClipboard", () => ({ copyImageToClipboard: copyImage }));
-vi.mock("../../api/tauri", () => ({ isTauri: () => false, fileOpen: vi.fn(), fileRead: vi.fn() }));
+vi.mock("../../api/tauri", () => ({
+  isTauri: () => false,
+  fileOpen: apiMocks.fileOpen,
+  fileRead: apiMocks.fileRead,
+  fileReveal: apiMocks.fileReveal,
+}));
 import { useChatComposer } from "../useChatComposer";
 import ChatImagePreview from "../ChatImagePreview";
 import FilePathMenu from "../FilePathMenu";
@@ -88,5 +98,77 @@ describe("generated image copy flow", () => {
     expect(screen.getByRole("dialog")).toBe(viewer);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("strips :line suffixes, normalizes Windows relative paths, and calls fileReveal", async () => {
+    useStore.setState({ language: "en" });
+    const onAttach = vi.fn();
+    const onOpenInWorkspace = vi.fn();
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.assign(navigator, { clipboard: { writeText } });
+
+    render(
+      <FilePathMenu
+        x={100}
+        y={100}
+        path="f:/proj/src/lib.rs:42"
+        projectRoot={"F:\\proj"}
+        onClose={vi.fn()}
+        onAttach={onAttach}
+        onOpenInWorkspace={onOpenInWorkspace}
+      />,
+    );
+
+    expect(screen.getByRole("menuitem", { name: "Open in Code" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy relative path" }));
+    expect(writeText).toHaveBeenCalledWith("src/lib.rs");
+
+    fireEvent.mouseEnter(screen.getByRole("menuitem", { name: "Open in…" }).parentElement!);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Show in file manager" }));
+    expect(apiMocks.fileReveal).toHaveBeenCalledWith("f:/proj/src/lib.rs");
+    expect(apiMocks.fileOpen).not.toHaveBeenCalled();
+  });
+
+  it("attaches images without reading binary bytes as text and recognizes CJK/Windows paths", () => {
+    useStore.setState({ language: "en" });
+    const onAttach = vi.fn();
+    render(
+      <FilePathMenu
+        x={40}
+        y={40}
+        path="F:/研究项目/图表/result.png"
+        image
+        onClose={vi.fn()}
+        onAttach={onAttach}
+        onOpenInWorkspace={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Attach as context" }));
+    expect(apiMocks.fileRead).not.toHaveBeenCalled();
+    expect(onAttach).toHaveBeenCalledWith("F:/研究项目/图表/result.png", "", { image: true });
+
+    cleanup();
+    function PathCheckSurface() {
+      const composer = useChatComposer({
+        currentSession: null, currentSessionRef: createRef<ChatSession>(),
+        updateSession: vi.fn(), setDraft: vi.fn(),
+      });
+      return (
+        <div onContextMenu={composer.handleChatContextMenu}>
+          <code>研究笔记/总结.md</code>
+          <code>3/4</code>
+          <a href="https://example.com/a/b">https://example.com/a/b</a>
+          <output data-testid="path-menu">{JSON.stringify(composer.fileMenu)}</output>
+        </div>
+      );
+    }
+    render(<PathCheckSurface />);
+    fireEvent.contextMenu(screen.getByText("3/4"));
+    expect(JSON.parse(screen.getByTestId("path-menu").textContent!)).toBeNull();
+    fireEvent.contextMenu(screen.getByText("https://example.com/a/b"));
+    expect(JSON.parse(screen.getByTestId("path-menu").textContent!)).toBeNull();
+    fireEvent.contextMenu(screen.getByText("研究笔记/总结.md"));
+    expect(JSON.parse(screen.getByTestId("path-menu").textContent!)).toMatchObject({ path: "研究笔记/总结.md" });
   });
 });

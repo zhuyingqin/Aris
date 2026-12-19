@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type TokenReport,
   chatCancel,
   chatSend,
   isTauri,
@@ -7,22 +8,25 @@ import {
   onChatDone,
   onChatError,
   onChatModelRetry,
+  onChatCompaction,
   onChatContextCompacted,
-  onChatContextWarning,
   onChatThinkingDelta,
   onChatPermissionRequest,
   onChatPermissionResolved,
   onChatReview,
   onChatTool,
   onChatToolProgress,
+  onChatToolStart,
   onChatToolResult,
 } from "../api/tauri";
 import type { ChatSendRequest, IndependentReviewEvent } from "../api/tauri";
 import type { PluginApprovalCard } from "../api/plugins";
-import type { ChatBlock, ChatTurn } from "../types";
+import type { ClusterApprovalCard } from "../api/cluster";
+import type { ChatBlock, ChatTurn, JobApprovalCard, ScheduleApprovalCard } from "../types";
 import { appendTextDelta, appendThinkingDelta } from "./model";
 import { isExpectedStopError } from "./chatRunHelpers";
 import { foldModelRetryNotice } from "./modelRetryNotice";
+import { applyCompactionProgress } from "./modelWait";
 import { formatUserFacingError, type ErrorMessageLanguage } from "../errorMessage";
 import { tr } from "../language";
 import { setClientChatStreamActivity } from "./chatActivity";
@@ -42,49 +46,6 @@ interface RevisionStreamBuffer {
   blocks: ChatBlock[];
 }
 
-/** Compact a token count for display: 320, 1.2k, 45.0k. */
-function formatTokenCount(tokens: number): string {
-  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
-}
-
-/** Build the auto-compaction notice. When both the pre- and post-compaction
- * token counts are known (and the context actually shrank), annotate it with
- * how much was freed: " - 45.0k -> 12.0k tokens (-73%)". Otherwise report the
- * post-compaction count when available, or just the summary without it. */
-function compactionNoticeMessage(
-  removedMessageCount: number,
-  before: number | null,
-  after: number | null,
-  language: ErrorMessageLanguage = "en",
-): string {
-  const base = removedMessageCount > 0
-    ? tr(
-      language,
-      `上下文已自动压缩；${removedMessageCount} 条较早的消息已被总结。`,
-      `Context compacted automatically; ${removedMessageCount} earlier messages were summarized.`,
-      `El contexto se compactó automáticamente; se resumieron ${removedMessageCount} mensajes anteriores.`,
-    )
-    : tr(
-      language,
-      "上下文已自动压缩；已消费的大段工具输出已被截短。",
-      "Context compacted automatically; large consumed tool payloads were shortened.",
-      "El contexto se compactó automáticamente; se acortaron las salidas grandes de herramientas ya procesadas.",
-    );
-  if (before != null && after != null && before > after) {
-    const pct = Math.round((1 - after / before) * 100);
-    return `${base} - ${formatTokenCount(before)} -> ${formatTokenCount(after)} tokens (-${pct}%)`;
-  }
-  if (after != null) {
-    return tr(
-      language,
-      `${base}后端上下文现为 ${formatTokenCount(after)} tokens。`,
-      `${base} Backend context is now ${formatTokenCount(after)} tokens.`,
-      `${base} El contexto del backend ahora tiene ${formatTokenCount(after)} tokens.`,
-    );
-  }
-  return base;
-}
-
 function reviewBlockFromEvent(event: IndependentReviewEvent): Extract<ChatBlock, { kind: "review" }> {
   return {
     kind: "review",
@@ -101,6 +62,8 @@ function reviewBlockFromEvent(event: IndependentReviewEvent): Extract<ChatBlock,
 interface StreamHandlers {
   language?: ErrorMessageLanguage;
   patchAssistant: (sessionId: string, fn: (turn: ChatTurn) => ChatTurn) => void;
+  /** Patch the turn that owns tool call `toolId` (else the last turn). */
+  patchToolTurn?: (sessionId: string, toolId: string | undefined, fn: (turn: ChatTurn) => ChatTurn) => void;
   onComplete: (sessionId: string, reply: string) => void;
   onError: (
     sessionId: string,
@@ -115,15 +78,6 @@ interface StreamHandlers {
   /** A turn finished and the backend reported its session-history token
    * estimate, in the same unit as the auto-compaction budget. */
   onContextTokens?: (sessionId: string, tokens: number) => void;
-  onContextWarning?: (event: {
-    sessionId: string;
-    usedTokens: number;
-    contextWindow?: number | null;
-    compactionBudget?: number | null;
-  }) => void;
-  /** Current authoritative context-token count for a session, used only to
-   * annotate the compaction notice with how much was freed. */
-  getContextTokens?: (sessionId: string) => number | null;
 }
 
 export function useChatStream({
@@ -133,10 +87,9 @@ export function useChatStream({
   onError,
   onContextCompacted,
   onContextTokens,
-  onContextWarning,
-  getContextTokens,
 }: StreamHandlers) {
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
+  const [tokenReports, setTokenReports] = useState(() => new Map<string, TokenReport>());
   const runningSessions = useRef(new Set<string>());
   const closeGuardActivityOwner = useRef(Symbol("chat-stream"));
   // A Stop releases the composer before the cancelled backend promise has
@@ -168,8 +121,6 @@ export function useChatStream({
     onError,
     onContextCompacted,
     onContextTokens,
-    onContextWarning,
-    getContextTokens,
   });
   handlersRef.current = {
     language,
@@ -178,8 +129,6 @@ export function useChatStream({
     onError,
     onContextCompacted,
     onContextTokens,
-    onContextWarning,
-    getContextTokens,
   };
 
   const reportCloseGuardActivity = useCallback(() => {
@@ -230,6 +179,11 @@ export function useChatStream({
     const generation = listenerGeneration.current + 1;
     listenerGeneration.current = generation;
     const isCurrentListener = () => listenerGeneration.current === generation;
+    const patchToolTurn = (sessionId: string, toolId: string | undefined, fn: (turn: ChatTurn) => ChatTurn) => {
+      const handlers = handlersRef.current;
+      if (handlers.patchToolTurn) handlers.patchToolTurn(sessionId, toolId, fn);
+      else handlers.patchAssistant(sessionId, fn);
+    };
     const unlisteners = [
       onChatDelta(({ sessionId, text }) => {
         if (!isCurrentListener()) return;
@@ -257,9 +211,16 @@ export function useChatStream({
           blocks: upsertToolCall(turn.blocks, tool),
         }));
       }),
+      onChatToolStart((start) => {
+        if (!isCurrentListener()) return;
+        patchToolTurn(start.sessionId, start.id, (turn) => ({
+          ...turn,
+          blocks: markToolStarted(turn.blocks, start.id),
+        }));
+      }),
       onChatToolProgress((progress) => {
         if (!isCurrentListener() || !shouldApplyChatToolProgress(progress.name)) return;
-        handlersRef.current.patchAssistant(progress.sessionId, (turn) => ({
+        patchToolTurn(progress.sessionId, progress.id, (turn) => ({
           ...turn,
           blocks: updateToolProgress(turn.blocks, progress),
         }));
@@ -267,7 +228,7 @@ export function useChatStream({
       onChatToolResult((result) => {
         if (!isCurrentListener()) return;
         flush(result.sessionId);
-        handlersRef.current.patchAssistant(result.sessionId, (turn) => {
+        patchToolTurn(result.sessionId, result.id, (turn) => {
           const blocks = appendToolOutput(
             turn.blocks,
             result.id,
@@ -286,6 +247,13 @@ export function useChatStream({
           ...turn,
           blocks: foldModelRetryNotice(turn.blocks, event, language),
         }));
+      }),
+      onChatCompaction((event) => {
+        if (!isCurrentListener()) return;
+        flush(event.sessionId);
+        handlersRef.current.patchAssistant(event.sessionId, (turn) => (
+          applyCompactionProgress(turn, event.phase)
+        ));
       }),
       onChatPermissionRequest((request) => {
         if (!isCurrentListener()) return;
@@ -322,8 +290,15 @@ export function useChatStream({
           )),
         }));
       }),
-      onChatDone(({ sessionId, text, contextTokens, providerUsage }) => {
+      onChatDone(({ sessionId, text, contextTokens, providerUsage, tokenReport }) => {
         if (!isCurrentListener()) return;
+        setTokenReports((prior) => {
+          const next = new Map(prior);
+          next.delete(sessionId);
+          if (tokenReport?.attempts.length) next.set(sessionId, tokenReport);
+          if (next.size > 32) next.delete(next.keys().next().value!);
+          return next;
+        });
         flush(sessionId);
         // `contextTokens` is the post-turn session-history estimate in the
         // same unit as the compaction budget. In particular, after automatic
@@ -408,25 +383,11 @@ export function useChatStream({
           sessionPreserved,
         );
       }),
-      onChatContextCompacted(({ sessionId, removedMessageCount, tokensAfter }) => {
+      onChatContextCompacted(({ sessionId, tokensAfter }) => {
         if (!isCurrentListener()) return;
-        flush(sessionId);
-        const before = handlersRef.current.getContextTokens?.(sessionId) ?? null;
-        const message = compactionNoticeMessage(
-          removedMessageCount,
-          before,
-          tokensAfter ?? null,
-          handlersRef.current.language ?? "en",
-        );
-        handlersRef.current.patchAssistant(sessionId, (turn) => ({
-          ...turn,
-          blocks: [...turn.blocks, { kind: "notice", message }],
-        }));
+        // Completion updates the meter only. Progress belongs to the streaming
+        // turn, never to the persisted list of message blocks.
         if (tokensAfter != null) handlersRef.current.onContextCompacted?.(sessionId, tokensAfter);
-      }),
-      onChatContextWarning(({ sessionId, usedTokens, contextWindow, compactionBudget }) => {
-        if (!isCurrentListener()) return;
-        handlersRef.current.onContextWarning?.({ sessionId, usedTokens, contextWindow, compactionBudget });
       }),
     ];
     return () => {
@@ -531,12 +492,25 @@ export function useChatStream({
   }, [flush, reportCloseGuardActivity]);
 
   return {
+    tokenReports,
     busy: runningSessionIds.size > 0,
     runningSessionIds,
     isRunning: (sessionId: string) => runningSessionIds.has(sessionId),
     run,
     stop,
   };
+}
+
+/** Mark call `id` as executing. Calls of the same turn that were requested
+ * but have not started are now known to be waiting behind it. */
+export function markToolStarted(blocks: ChatBlock[], id: string): ChatBlock[] {
+  if (!blocks.some((block) => block.kind === "tool" && block.id === id)) return blocks;
+  return blocks.map((block) => {
+    if (block.kind !== "tool" || block.output !== undefined) return block;
+    if (block.id === id) return block.started && !block.queued ? block : { ...block, started: true, queued: false };
+    if (block.started || block.queued) return block;
+    return { ...block, queued: true };
+  });
 }
 
 export function appendToolOutput(
@@ -581,13 +555,25 @@ export function appendToolOutput(
 
 export function upsertToolCall(
   blocks: ChatBlock[],
-  tool: { id?: string; name: string; input: string; ready?: boolean; pluginApproval?: PluginApprovalCard },
+  tool: {
+    id?: string;
+    name: string;
+    input: string;
+    ready?: boolean;
+    pluginApproval?: PluginApprovalCard;
+    scheduleApproval?: ScheduleApprovalCard;
+    jobApproval?: JobApprovalCard;
+    clusterApproval?: ClusterApprovalCard;
+  },
 ): ChatBlock[] {
   // Only the backend's waiting announcement carries these; a later streamed
   // copy of the same call must not erase them.
   const waiting = {
     ...(tool.ready === undefined ? {} : { ready: tool.ready }),
     ...(tool.pluginApproval === undefined ? {} : { pluginApproval: tool.pluginApproval }),
+    ...(tool.scheduleApproval === undefined ? {} : { scheduleApproval: tool.scheduleApproval }),
+    ...(tool.jobApproval === undefined ? {} : { jobApproval: tool.jobApproval }),
+    ...(tool.clusterApproval === undefined ? {} : { clusterApproval: tool.clusterApproval }),
   };
   if (!tool.id) {
     return [...blocks, {

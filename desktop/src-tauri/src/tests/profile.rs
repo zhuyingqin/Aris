@@ -257,7 +257,6 @@ fn reads_real_project_ledgers_and_deduplicates_durable_tool_events() {
     let stats = load_profile_stats_from_paths(
         HashSet::from([first_usage, second_usage]),
         HashSet::from([first, second]),
-        None,
         false,
     )
     .unwrap();
@@ -273,31 +272,6 @@ fn reads_real_project_ledgers_and_deduplicates_durable_tool_events() {
 }
 
 #[test]
-fn metadata_fallback_excludes_sessions_already_in_desktop_events() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("meta.jsonl");
-    fs::write(
-        &path,
-        [
-            r#"{"session":"desktop","event":"tool_call"}"#,
-            r#"{"session":"desktop","event":"skill_invoke","skill":"double-counted"}"#,
-            r#"{"session":"cli","event":"tool_failure"}"#,
-            r#"{"session":"cli","event":"skill_invoke","skill":"cli-skill"}"#,
-        ]
-        .join("\n"),
-    )
-    .unwrap();
-    let mut partial = false;
-    let (skills, calls, available) =
-        read_meta_events(&path, &HashSet::from(["desktop".into()]), &mut partial);
-    assert_eq!(calls, 1);
-    assert_eq!(skills.len(), 1);
-    assert_eq!(skills[0].name, "cli-skill");
-    assert!(available);
-    assert!(!partial);
-}
-
-#[test]
 fn corrupt_logs_are_reported_and_unreadable_usage_is_not_a_zero_snapshot() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("usage.jsonl");
@@ -310,14 +284,13 @@ fn corrupt_logs_are_reported_and_unreadable_usage_is_not_a_zero_snapshot() {
     )
     .unwrap();
     let stats =
-        load_profile_stats_from_paths(HashSet::from([path]), HashSet::new(), None, false).unwrap();
+        load_profile_stats_from_paths(HashSet::from([path]), HashSet::new(), false).unwrap();
     assert_eq!(stats.cumulative_tokens, 10);
     assert!(stats.partial_data);
     // Opening a directory as a ledger fails on both Windows and Unix.
     assert!(load_profile_stats_from_paths(
         HashSet::from([root.path().to_path_buf()]),
         HashSet::new(),
-        None,
         false
     )
     .is_err());
@@ -488,7 +461,6 @@ fn legacy_session_snapshots_contribute_calls_when_no_canonical_log_exists() {
     let stats = load_profile_stats_from_paths(
         HashSet::new(),
         HashSet::from([root.path().to_path_buf()]),
-        None,
         false,
     )
     .unwrap();
@@ -508,7 +480,6 @@ fn legacy_session_snapshots_contribute_calls_when_no_canonical_log_exists() {
     let stats = load_profile_stats_from_paths(
         HashSet::new(),
         HashSet::from([root.path().to_path_buf()]),
-        None,
         false,
     )
     .unwrap();

@@ -128,7 +128,8 @@ export default function SideTaskPanel({ taskId, initialTitle, projectId, model, 
   );
   const permission = useMemo<PermissionModeView>(() => ({
     ...READ_ONLY_PERMISSION,
-    description: tr(language, "仅检查与搜索", "Inspect and search only", "Solo inspeccionar y buscar"),
+    label: tr(language, "只读", "Read-only", "Solo lectura"),
+    description: tr(language, "侧边任务只能检查和搜索，不会修改项目", "Side tasks only inspect and search; they never change the project", "Las tareas laterales solo inspeccionan y buscan; nunca modifican el proyecto"),
   }), [language]);
   const initialStoredStateRef = useRef<StoredSideTaskState | null>(null);
   if (initialStoredStateRef.current === null) initialStoredStateRef.current = readStoredSideTaskState(projectId, taskId);

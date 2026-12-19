@@ -324,13 +324,13 @@ pub fn render_project_goal_prompt(workspace: &Path) -> String {
     let activity = crate::load_project_activity(workspace).ok().flatten();
     let goal = load_project_goal(workspace).ok().flatten();
     let mut lines = vec!["# Project continuity".to_string()];
-    lines.push("The latest explicit user request defines this turn's authorized task, including a new task outside the saved main line. Complete that request without asking the user to approve it again merely because it is absent from the project summary. Intent, activity and milestone state provide background; they do not veto or replace the current request. Ask only when an actual ambiguity or conflicting constraint prevents a necessary decision.".to_string());
+    lines.push("The latest explicit user request defines this turn's authorized task, including a task outside the saved main line: A user-requested side task already has agreement, so complete it without asking for approval again. Intent, activity and milestone state below are background; they never veto or replace the current request. Missing summary state alone is not a reason to ask for confirmation or delay the request; ask only when an actual ambiguity or conflicting constraint blocks a necessary decision.".to_string());
     if let Some(intent) = intent {
         lines.push(format!("Long-term project intent: {}", intent.objective));
         lines.push(format!("Intent confidence: {}%", intent.confidence));
-        lines.push("Keep this stable across conversations. Do not replace it merely because the latest request is a short-term task.".to_string());
+        lines.push("Keep this stable across conversations; a short-term task does not redefine it.".to_string());
     } else {
-        lines.push("Long-term project intent: still being inferred from repeated substantive user requests. Do not treat a single short-term task as the project objective.".to_string());
+        lines.push("Long-term project intent: still being inferred from repeated substantive user requests.".to_string());
     }
     // The curated main line. Without it the model can only see the intent (too
     // abstract to notice a detour from) and the milestone (which a detour
@@ -345,18 +345,18 @@ pub fn render_project_goal_prompt(workspace: &Path) -> String {
                 activity.related_work.join("; ")
             ));
         }
-        lines.push("The main line is what this project is actually working on now, curated from all of its conversations. It is not the milestone below: the milestone is one step, the main line is the through-line the steps serve.".to_string());
-        lines.push("Before an agent-initiated sub-investigation, check whether it is necessary for the current user request or recorded completion checks. If it is necessary, proceed within that request's scope. If it is unrelated, do not drift onto it silently: defer it and continue the requested work, or ask before expanding scope when the expansion is necessary. A user-requested side task already has agreement; do not require a main-line classification or another confirmation. Do not redefine the stable project intent merely to match a short-term task.".to_string());
+        lines.push("The main line is the through-line this project's conversations serve, curated from all of them; the milestone below is one step of it.".to_string());
+        lines.push("Before an agent-initiated sub-investigation, check whether the current request or its completion checks need it. If not, do not drift onto it silently: defer it and continue the requested work, or ask before expanding scope.".to_string());
         if let Some(drift) = &activity.drift {
             lines.push(format!(
                 "Main-line deviation flagged by the last project review: {}",
                 drift.evidence
             ));
             lines.push(format!("Suggested way back: {}", drift.suggestion));
-            lines.push("This is an advisory from the last review. Apply it to unrequested detours only; it must not stop, shorten, or redirect the latest explicit user task. Finish the authorized task before considering a return to the saved main line.".to_string());
+            lines.push("This advisory applies to unrequested detours only; it must not stop, shorten, or redirect the latest explicit user task.".to_string());
         }
     } else {
-        lines.push("Current main line: not curated yet (too few saved conversations, or the project summary review is disabled). Use the latest user request as the active task and the intent and milestone as background. Missing summary state alone is not a reason to ask for confirmation or delay the request.".to_string());
+        lines.push("Current main line: not curated yet (too few saved conversations, or the project summary review is disabled).".to_string());
     }
     if let Some(goal) = goal.filter(|goal| goal.status == ProjectGoalStatus::Active) {
         lines.push(format!("Current milestone: {}", goal.objective));
@@ -385,7 +385,6 @@ pub fn render_project_goal_prompt(workspace: &Path) -> String {
                     }),
             );
         }
-        lines.push("Progress may be updated only from concrete tool/test/artifact evidence after an independent Reviewer passes the result. Never treat an Assistant completion claim or polished prose as evidence by itself.".to_string());
     } else {
         lines.push("Current milestone: none active. Do not turn a greeting, model-identity question, simple factual answer, or other one-off chat request into durable project state.".to_string());
     }

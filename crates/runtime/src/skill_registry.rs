@@ -58,7 +58,7 @@ pub const SKILL_REGISTRY: &[SkillRegistryEntry] = &[
     SkillRegistryEntry {
         canonical_name: "literature-evidence",
         aliases: &[],
-        profiles: &["review", "domain-map", "wiki"],
+        profiles: &["review", "domain-map"],
         lifecycle: SkillLifecycle::Active,
     },
     SkillRegistryEntry {
@@ -71,6 +71,12 @@ pub const SKILL_REGISTRY: &[SkillRegistryEntry] = &[
         canonical_name: "patent-novelty",
         aliases: &["prior-art-search", "patent-novelty-check"],
         profiles: &["all", "search", "assess"],
+        lifecycle: SkillLifecycle::Active,
+    },
+    SkillRegistryEntry {
+        canonical_name: "paper-poster-html",
+        aliases: &["paper-poster"],
+        profiles: &["default"],
         lifecycle: SkillLifecycle::Active,
     },
     SkillRegistryEntry {

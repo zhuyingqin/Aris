@@ -15,6 +15,7 @@ import {
 import { useStore } from "../store";
 import { tr } from "../language";
 import { SvgIcon, type SvgIconName } from "../SvgIcon";
+import { confirmDialog } from "../ui/appDialog";
 import OracleWebSettings from "../settings/OracleWebSettings";
 import {
   EXTENSIONS_COPY,
@@ -331,7 +332,7 @@ export default function Extensions() {
   };
 
   const removeManagedPptMaster = async () => {
-    if (!window.confirm(copy.removePptMasterConfirm)) return;
+    if (!(await confirmDialog({ message: copy.removePptMasterConfirm, tone: "danger" }))) return;
     setPptMasterAction("remove");
     setPptMasterFailure(null);
     try {
@@ -414,11 +415,8 @@ export default function Extensions() {
     <div className="ext-page">
       <header className="ext-head">
         <div className="ext-head-inner">
-          <div className="ext-headline">
-            <h1>{copy.title}</h1>
-            <p>{copy.subtitle}</p>
-          </div>
           <div className="ext-head-controls">
+            <h1 className="ext-headline" title={copy.subtitle}>{copy.title}</h1>
             <div className="ext-tabs" role="tablist" aria-label={copy.tabsAriaLabel}>
               <button
                 type="button"

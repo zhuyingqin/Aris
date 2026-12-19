@@ -361,6 +361,14 @@ fn direct_p2p_uses_explicit_stun_only_and_preserves_tcp_relay_fallback() {
 }
 
 #[test]
+fn remote_chat_images_are_part_of_the_idempotent_turn() {
+    let digest = |jpeg| remote_chat_request_digest("s", "caption", jpeg);
+    assert_ne!(digest(None), digest(Some("a")));
+    assert_ne!(digest(Some("a")), digest(Some("b")));
+    assert_eq!(digest(Some("a")), digest(Some("a")));
+}
+
+#[test]
 fn current_desktop_advertises_optional_workspace_commands() {
     assert_eq!(
         REMOTE_WORKSPACE_CAPABILITIES,
@@ -373,6 +381,7 @@ fn current_desktop_advertises_optional_workspace_commands() {
             remote_protocol::RemoteCapability::RichChatProgress,
             remote_protocol::RemoteCapability::ChatEventSync,
             remote_protocol::RemoteCapability::AnswerChatQuestion,
+            remote_protocol::RemoteCapability::ChatImageJpeg,
         ]
     );
 }
@@ -656,7 +665,7 @@ fn account_ownership_is_announced_on_launch_and_on_first_enrollment() {
         .split("async fn announce_account_ownership")
         .nth(1)
         .expect("the announcement exists")
-        .split("\n/// Sentinel")
+        .split("\n}")
         .next()
         .expect("the announcement is bounded by the next item");
     // Every failure mode here is ordinary: not signed in, gateway offline, or
@@ -1792,4 +1801,26 @@ fn a_paired_device_has_no_way_to_approve_a_plugin() {
             "{kind} must not be a remote command"
         );
     }
+}
+
+#[test]
+fn account_headers_go_only_to_the_managed_gateway_origin() {
+    assert!(is_managed_gateway_url("https://ensuanx.com"));
+    assert!(is_managed_gateway_url("https://ENSUANX.com/"));
+    assert!(is_managed_gateway_url("https://ensuanx.com:443"));
+    // A pairing link chooses its own gateway; look-alikes must not get the token.
+    assert!(!is_managed_gateway_url("http://ensuanx.com"));
+    assert!(!is_managed_gateway_url("https://ensuanx.com.evil.example"));
+    assert!(!is_managed_gateway_url("https://evil.example/ensuanx.com"));
+    assert!(!is_managed_gateway_url("https://ensuanx.com:8443"));
+    assert!(!is_managed_gateway_url("http://127.0.0.1:8787"));
+    assert!(!is_managed_gateway_url("not a url"));
+}
+
+#[tokio::test]
+async fn self_hosted_gateway_claims_carry_no_account_headers() {
+    assert!(managed_gateway_account_headers("https://gateway.example")
+        .await
+        .unwrap()
+        .is_none());
 }

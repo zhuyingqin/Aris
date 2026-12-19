@@ -19,12 +19,13 @@ declares. It can contribute three things, alone or together:
 | A small always-visible summary (progress, counts, the next few items) at the top of the Chat's project summary | `somniq.ui` panel in `chat.brief`, `schemaVersion` 3 | `todo-workspace` (its glance) |
 | Instructions the agent should follow for a recurring task | Skills from a `dsh-skill-filesystem` row | `skill-pack` |
 | A new action the agent can run: a script, a local service, a calculation | stdio MCP server from a `dsh-mcp-client` row | `mcp-stdio-python` |
+| A local tool's own web UI (a dashboard on `localhost`), with the service started and stopped from SomniQ | `somniq.ui` panel with `web` and `service` (its start / stop tools from the package's MCP server), `schemaVersion` 3; no page | `mcp-stdio-python` for the tools |
 
 What a package cannot do: run its own HTML, CSS or JavaScript anywhere except
-a panel's `page` (sandboxed, below), add UI anywhere except the Chat
-sidebar, the Chat's project summary and a page in the navigation rail, bring
-its own icon image file (an `iconPath` outline is the exception, below), load
-anything from the network into a page, or connect to an HTTP MCP server. If the request needs one of these, say so and offer the closest
+a panel's `page` (below), add UI anywhere except the Chat sidebar, the Chat's
+project summary and a page in the navigation rail, bring its own icon image
+file (an `iconPath` outline is the exception, below), or connect to an HTTP
+MCP server. If the request needs one of these, say so and offer the closest
 supported version.
 
 ## Panels: the package draws, you fill
@@ -72,9 +73,10 @@ draws them; the content of the data widgets comes from you, through the
   composer was empty. Like titles, `text` may be one string or
   `{ "en", "cn", "es" }`; write it per language so the message the user sends
   is in their language. `open-file` opens a project-relative file beside the
-  chat. That is the whole list: a click never runs a tool or a command by
-  itself. To make a button "do" something, write the prompt that asks you to
-  do it, e.g. "Re-read results/ and update the Experiment board panel".
+  chat. `tool` runs MCP tools of the package that the panel lists in `tools`,
+  directly (see `inspect`). For work that needs judgment, write the prompt
+  that asks you to do it, e.g. "Re-read results/ and update the Experiment
+  board panel".
 - A panel is empty until someone fills it. After the user enables a new data
   panel, fill it in the verification turn with real content from the project,
   or tell the user it will fill when they press its button. Never invent
@@ -85,101 +87,97 @@ draws them; the content of the data widgets comes from you, through the
 
 ## Pages that draw themselves
 
-When the user wants a panel with its own look or interaction, and not the
-host's column of cards, give it a `page`: an `.html` file of the package that
-draws everything. The page owns the whole area: layout, typography, colors,
-motion and interaction are yours to design. Nothing about the host's widgets
-applies. `nav.page` gives it a full page; `chat.sidebar` gives it a narrow
-tab beside the conversation (design for about 320-480 px wide). Start from
-the `page-panel` template; `examples/plugins/page-gallery` in the SomniQ
-repository shows three pages with nothing in common (an editorial timeline,
-a pannable idea canvas, a chart dashboard built from modules).
+A panel may have a `page`: an `.html` file of the package that draws the
+whole panel. What it looks like and how it works is yours to decide: layout,
+style, libraries, interaction. Start from the `page-panel` template for the
+wiring; it is not a design to copy.
 
-- **Split it into files as you like.** The page may link other files of the
-  package by relative path, and SomniQ puts them in before the page loads:
-  `<link rel="stylesheet" href="style.css">` (with its `@import` and `url()`),
-  `<script src="app.js">`, `<img src="img/x.png">`, `srcset`, `poster`, CSS
-  fonts. Vendor any library you need (a chart library, D3, a Markdown
-  renderer) as a file in the package and link it the same way; there is no
-  CDN and no `npm install`. ES modules use `.mjs` files and import each other
-  by `pkg:` + package-relative path, e.g.
-  `import { draw } from "pkg:ui/lib/chart.mjs"`, and the page loads its
-  entry with `<script type="module" src="main.mjs">`; relative module imports
-  (`./x.mjs`) do not resolve. Script reads other files with
-  `somniq.asset(path)` (a `data:` URL for an image, font or media) and
-  `somniq.text(path)` (the text of a JSON, CSV or Markdown file), path
-  relative to the page. All of these files together may be up to 12 MiB.
-- **Nothing comes from the network.** The page runs in a sandboxed frame:
-  `fetch`, remote images, fonts and scripts, sockets and navigation all
-  silently fail, and `localStorage` throws. Write plain modern JavaScript;
-  there is no build step.
-- **Data lives in the panel's widgets.** Declare one or more `json` widgets
-  (any JSON you choose, up to 256 KB each) and document their shape in a
-  comment at the top of the page, because you fill them later with
-  `PluginPanel` exactly like any other widget. A page may also declare
-  `todo-list`, `notes` or the data widgets and read them the same way.
-- **The page talks to SomniQ only through `window.somniq`:**
-  `await somniq.ready()` gives `{ language, locale, theme, data }` (`locale`
-  is the app's UI language, `en`, `cn` or `es`; `language` is only `en` or
-  `cn`, for older pages);
-  `await somniq.set(widgetId, value)` saves (it rejects with the reason when
-  the value does not fit the widget, so show that to the user);
-  `somniq.onData(fn)` is called when you or another view change the data, so
-  the page updates live; `somniq.prompt(text)` puts text in the Chat composer
-  (the user sends it: a page never sends a message or runs a tool);
-  `somniq.openFile(path)` opens a project file beside the chat;
-  `somniq.openPanel(panelId)` opens a `nav.page` panel of the same package;
-  `somniq.resize(px)` sets a `chat.brief` glance's height (40-320 px; call it
-  from a `ResizeObserver` on `<body>` so the glance is exactly as tall as its
-  content).
-- **Handing work to the background.** A panel that sets `"proposeTasks": true`
-  may call `await somniq.task({ title, prompt, reportTo })` to propose a work
-  task. The app shows the proposal to the user, who can edit it, then start
-  it, only create it, or decline; the call resolves to
-  `{ status: "started" | "created" | "declined", taskId? }` and only one
-  proposal can wait at a time. The task runs on the task board in its own
-  working copy, so it suits slow, self-contained investigations (why did this
-  run diverge, check these citations); quick things still belong in
-  `somniq.prompt`. Write the prompt so a fresh agent with no chat history can
-  do the job: what to look at, what not to touch, what to report. On a
-  `"scope": "project"` panel, `reportTo: "<widget id>"` asks the finished task
-  to write its conclusion into that widget with `PluginPanel`, and the page
-  shows it through `onData` — a request the task may not follow. To follow a
-  task, use `await somniq.tasks()` and `somniq.onTasks(list => ...)`: the
-  tasks this page proposed as the task board records them, each with
-  `taskId`, `state` (`todo`, `active`, `waiting`, `ready`, `done`, `failed`,
-  `canceled`), the Reviewer's verdict under `review`, and the run's summary,
-  changed files and deliverables under `result`. Draw each row from that
-  `state`, so a row never stays "investigating" after its task ended. The
-  `experiment-triage` template is a complete example.
-- **One store, several views.** A page panel may set
-  `"dataPanel": "<id of another panel of this package>"` (same scope) and
-  declare no widgets: its page then reads and writes that panel's widgets.
-  This is how a full page and its glance in the summary show the same tasks;
-  a save in one reaches the other through `onData`. When you fill such a
-  panel with `PluginPanel`, write to the panel that owns the widgets (the one
-  `list` shows with widgets, not the one with `dataPanel`). Put shared code
-  (the data model, copy, formatting) in a `.mjs` module both pages import.
-- **Theme: blend in or stand out, but handle both modes.** The app's
-  colors arrive as CSS variables on `<html>` (`--somniq-bg`,
-  `--somniq-surface`, `--somniq-raised`, `--somniq-border`, `--somniq-text`,
-  `--somniq-muted`, `--somniq-accent`, `--somniq-font`) with
-  `data-theme="light"` or `"dark"`. A page that should feel native uses
-  them; a page with its own identity may use its own palette and fonts, as
-  long as it defines a light and a dark variant keyed on `data-theme`. Write
-  `en` and `cn` text, plus `es` when Spanish readers use it, and pick by
-  `locale ?? language` (anything else falls back to `en`).
-- **Treat stored data as untrusted.** Build DOM with `textContent` and
-  `createElement`, never `innerHTML` with widget values, and tolerate missing
-  or malformed entries: the data outlives versions of the page.
-- **Design it, deliberately.** Match the design to what the user asked for
-  rather than defaulting to a grid of cards: decide the layout, type scale,
-  palette and the one interaction that matters most, then build that. Give
-  it a clear hierarchy, real spacing, an empty state, keyboard focus styles,
-  and a layout that still works at 700 px wide (320 px in the sidebar). You cannot see the
-  page: say so, and ask the user to tell you what to adjust.
-- The approval card tells the user this panel runs the package's own page
-  code. Changing the page is a package change: raise the version and upgrade.
+A page is a screen the user works with, not a console for you. Design it as
+a whole for what they do there, with the data it will really hold: tool
+output and logs are long and unformatted, so show what matters and keep the
+rest a click away instead of dumping it into a small scrolling box. Leave out
+what the host already draws (`hostDraws`) and anything that only explains
+the host. A page beside a `web` site is for what the site lacks; starting,
+stopping and reporting on the site's service is the host's job (`service`).
+
+- **Where it is.** The page runs in a frame inside SomniQ. `await
+  somniq.ready()` includes `context`: `panel` (its declaration), `region`
+  (`kind`: `page` for a full page, `split` beside the site of a panel with
+  `web`, `sidebar` or `brief`; `width` and `height` in CSS pixels;
+  `resizable`) and `hostDraws` (what the host already shows around the page,
+  such as its title, icon, plugin name and, beside a site, the site's address
+  and buttons). `somniq.onContext(fn)` follows size changes. A `split` or
+  `brief` region is as tall as the page asks with `somniq.resize(px)`; the
+  others fill the space they have.
+- **The network and files.** The page can use the network like any web
+  page: scripts, styles and fonts from a CDN, `fetch`, WebSocket, embedded
+  frames, links. Plain `http`/`ws` reach only localhost and 127.0.0.1.
+  `localStorage` (kept for this panel, up to 1 MiB) and `sessionStorage`
+  work. It may also link other files of the package by relative path; they
+  are inlined before it loads (`.mjs` modules import each other as
+  `pkg:<package-relative path>`; script reads files with `somniq.asset(path)`
+  and `somniq.text(path)`; all files together up to 12 MiB). A page that loads
+  from a CDN needs the network to draw; put the library in the package when
+  it must work offline.
+- **`window.somniq`.** Every call returns a Promise; a refused call rejects
+  with the reason.
+  - `ready()`, `context()`, `onContext(fn)`, `onTheme(fn)`: language
+    (`locale` is `en`, `cn` or `es`), theme and place. The app's colors are
+    on `<html>` as `--somniq-bg`, `--somniq-surface`, `--somniq-raised`,
+    `--somniq-border`, `--somniq-text`, `--somniq-muted`, `--somniq-accent`,
+    `--somniq-font`, with `data-theme="light"` or `"dark"`, if you want them.
+  - `data()`, `set(widgetId, value)`, `onData(fn)`: the panel's widgets are
+    the page's stored data, and you fill the same widgets with `PluginPanel`.
+    Declare `json` widgets (any JSON, up to 256 KB each) and note their shape
+    at the top of the page. A page panel may set `"dataPanel": "<panel id>"`
+    to share another panel's widgets (a full page and its glance).
+  - `prompt(text)` puts text in the Chat composer for the user to send;
+    `openFile(path)` opens a project file; `openPanel(id)` opens a `nav.page`
+    panel of the package.
+  - `tool(name, args?)` or `tool([{ tool, arguments }])` runs the package's
+    MCP tools the panel lists in `tools`, resolving to `{ text, structured }`
+    (a list for several); `stopTools()` stops them.
+  - `task({ title, prompt, reportTo? })` proposes a background task on a panel
+    with `"proposeTasks": true`; the user starts, creates or declines it.
+    `tasks()` and `onTasks(fn)` follow the tasks the page proposed (`state`,
+    `review`, `result`). Write the prompt so an agent with no chat history can
+    do it.
+  - `resize(px)`.
+  - **The conversation.** A panel declares what its page may do with it in
+    `"chat": { "ask": true, "session": true, "events": true }` (any subset;
+    the approval card lists each):
+    - `ask(text)`: after the user's click, sends the text into the
+      conversation the user is in, as a turn marked with the plugin, and
+      resolves when it ends to `{ sessionId, status, reply }`. It rejects
+      while a turn is running.
+    - `session()` and `onSession(fn)`: the current conversation's `id`,
+      `title`, `running`, `plan` (the TodoWrite steps) and `lastReply`.
+    - `notify({ text, title?, data? })`: posts an update the user sees above
+      the composer; the next turn receives it as data. The package's MCP
+      servers post the same way by appending JSON lines
+      `{"text": ..., "title": ..., "data": ...}` to the file in
+      `SOMNIQ_PLUGIN_EVENTS`.
+    - `onEvent(fn)` (no declaration needed): events you send it with
+      `PluginPanel` `send`, as `{ name, data }`.
+  Calls that act (`prompt`, `openFile`, `openPanel`, `task`, `ask`, and
+  `tool` unless declared `auto`) follow the user's click or key press in the
+  page.
+- **From the conversation to a panel.** `PluginPanel` `write` replaces one
+  widget's value; `patch` appends list items or text, or merges object keys
+  (`"mode": "append"` also appends to an object's list keys, such as a
+  table's `rows`); `open` shows the panel to the user; `send` delivers
+  `{ event, data }` to the panel's open page (not stored: keep what the page
+  must show later in a widget).
+- **See it.** Call `PluginManager` `{"action": "preview", "source": "<draft>",
+  "render": true}`: SomniQ draws each page of the draft as the user will see
+  it, at the widths of its place, with the project's stored data, and returns
+  a screenshot with the page's console errors and refused calls. A tool the
+  page runs by itself on load (`auto`) runs from the installed version when it
+  declares the same tool there; a click's tools never run. Look at the whole
+  picture as the user would, decide whether it is what they asked for and
+  whether you would be happy to show it, change it and render again until you
+  are, then install.
+- Changing the page is a package change: raise the version and upgrade.
 
 ## Review criteria for the independent Reviewer
 
@@ -224,9 +222,10 @@ declined; `blocked` means diagnostics stop it from being enabled.
 
 Deliver one small working version first; refine after the user has it.
 
-1. **Decide the result.** Pick the contribution(s) from the table. An
-   unspecified visual request means a Chat sidebar panel. Choose sensible
-   names, titles and widgets yourself instead of asking.
+1. **Decide the result.** Pick the contribution(s) from the table, and the
+   form yourself: declared widgets for a board you keep filled, a page for
+   anything the user wants to look or work a particular way. Choose names,
+   titles and widgets yourself instead of asking.
 2. **Read the rules once.** Call `PluginManager` with `{"action": "inspect"}`.
    It returns the exact limits, accepted fields, slots, widget types and the
    built-in skill names you must not reuse. Do not guess them.
@@ -244,18 +243,37 @@ Deliver one small working version first; refine after the user has it.
    stored as plain text). Check the server before previewing:
    `printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | python server.py`
    (`python3` on macOS/Linux) must print one JSON line listing your tools.
+   **Declare what each server needs** in `package.json` under
+   `somniq.capabilities` (one entry per `serverName`; without it the package
+   cannot be enabled): `network` (`none`, or `required` with optional
+   `hosts`), `workspace` (`none`, `read` or `write`), `env` (variable names to
+   pass from the user's computer) and `workspaceFiles` (project files it
+   needs). Declare the least that works. The server starts in its own data
+   directory with a cleared environment: find package files with
+   `SOMNIQ_PLUGIN_ROOT` or `./` paths, keep state in `SOMNIQ_PLUGIN_DATA`, read
+   the project through `SOMNIQ_WORKSPACE_ROOT` (only with `workspace` read or
+   write) and declared project files from `SOMNIQ_PLUGIN_FILES` (the copies the
+   user approved; editing the original takes a new approval to reach the
+   plugin, so tell them). Prefer putting code in the package over
+   `workspaceFiles`. Avoid launchers that download code at start (`npx`,
+   `uvx`); when the user wants an existing MCP server that needs one, pin an
+   exact version. `inspect` lists the rules and how far this computer
+   enforces each limit: tell the user honestly which ones only rest on the
+   plugin ("declared").
 5. **Preview until clean.** Call
    `{"action": "preview", "source": ".somniq/plugin-drafts/<short-name>"}`.
    Fix every diagnostic: each has `file`, `path` and a `hint`. Repeat until
    `canEnable` is true and `diagnostics` is empty. If the result has an
    `upgrade` field, a package with this name is already installed: raise
    `version`, read the capability diff, and use step 8 instead of installing.
+   For a draft with a page, add `"render": true` and look at the screenshot.
 6. **Install and ask.** Call `{"action": "install", "source": "<draft>",
    "digest": "<digest from that preview>"}`; it installs disabled. Then call
    `{"action": "request_enable", "name": "<package name>"}`. Before that call,
    tell the user in one or two sentences what the plugin adds and, for MCP,
-   the command it will run: the card shows the same facts, and they decide on
-   it. The call waits for their click.
+   the command it will run and what it declared (network, project access,
+   variables, project files): the card shows the same facts with how far each
+   is enforced, and they decide on it. The call waits for their click.
 7. **After the decision.** On `next-turn`, end this turn: tell the user it is
    approved and what to check (new tools and skills are attached when a turn
    starts, so they are not callable yet). SomniQ then starts one verification
@@ -266,8 +284,7 @@ Deliver one small working version first; refine after the user has it.
    tool; for a panel, fill its data widgets with `PluginPanel` (a successful
    `write` is the proof the panel accepts them) and tell them where it is: under the
    Chat sidebar's plugin button, or for a `nav.page` panel its icon in the
-   left navigation rail (you cannot see the screen, so say that you
-   could not check it visually).
+   left navigation rail.
    `check_mcp` reports MCP health without a turn boundary when the session has
    full access. `PluginManager` results are the authority on plugin state:
    never read SomniQ's configuration, plugin store or session files (such as
@@ -304,9 +321,8 @@ plugin:
    before editing them. Keep the panel ids, the widget ids and the shape of
    the data the user already has, so their tasks, notes and boards survive.
    If a new design needs another shape, read the data from the old shape in
-   the page (tolerate both) rather than dropping it. Make the visual change
-   real: a new layout, type, palette or interaction, not a recolor, when
-   that is what was asked.
+   the page (tolerate both) rather than dropping it. Render the new version
+   and look at it before you upgrade.
 3. **Raise the version, preview until clean, then `upgrade`.** On the card
    the user can try every new page with their real data (nothing they do
    there is saved) and read each changed file line by line before they

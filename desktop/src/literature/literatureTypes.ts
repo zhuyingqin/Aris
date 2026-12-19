@@ -284,6 +284,9 @@ export interface LiteratureNote {
   evidenceId?: string;
   source?: "manual" | "annotation" | "imported";
   sourcePayload?: unknown;
+  /** `html` for notes imported from Zotero, kept verbatim; never rendered as
+   * markup, only shown as text (see `noteText`). */
+  format?: "text" | "html";
 }
 
 export interface AnswerChainSupport {
@@ -589,21 +592,6 @@ export interface PdfDownloadResult {
   bytes: number;
 }
 
-export interface RemoteLiteraturePaper {
-  id: string;
-  title: string;
-  authors: string[];
-  year?: number;
-  venue: string;
-  doi?: string;
-  arxivId?: string;
-  abstract: string;
-  url?: string;
-  pdfUrl?: string;
-  source: string;
-  published?: string;
-  citedBy?: number;
-}
 
 export interface LiteratureQueryVariant {
   kind: string;

@@ -1,0 +1,801 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research team</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --text: var(--somniq-text, CanvasText);
+    --muted: var(--somniq-muted, GrayText);
+    --border: var(--somniq-border, color-mix(in srgb, CanvasText 16%, transparent));
+    --bg: var(--somniq-bg, Canvas);
+    --surface: var(--somniq-surface, color-mix(in srgb, CanvasText 3%, Canvas));
+    --raised: var(--somniq-raised, color-mix(in srgb, CanvasText 7%, Canvas));
+    --accent: var(--somniq-accent, #2f81f7);
+    --danger: #d1242f;
+    --warn: #bf8700;
+    --ok: #1a7f37;
+    --violet: #8250df;
+    --radius: 10px;
+    --soft: color-mix(in srgb, var(--text) 4%, transparent);
+  }
+  :root[data-theme="dark"] { --danger: #f85149; --warn: #d29922; --ok: #3fb950; --violet: #a371f7; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; font: 13px/1.55 var(--somniq-font, system-ui, -apple-system, "Segoe UI", sans-serif);
+    color: var(--text); background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { max-width: 1240px; margin: 0 auto; padding: 18px 22px 40px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  svg { flex: none; }
+
+  /* ── header ─────────────────────────────────────────────── */
+  .head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  .head-mark {
+    width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+    color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .head-text { min-width: 0; flex: 1; }
+  .head-title { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+  .head-sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tool-btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 12px;
+    transition: background .15s, border-color .15s;
+  }
+  .tool-btn:hover:not(:disabled) { background: var(--raised); }
+  .tool-btn.spin svg { animation: spin .9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ── stats ──────────────────────────────────────────────── */
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .stat {
+    position: relative; text-align: left; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--surface); overflow: hidden; transition: border-color .15s, transform .15s;
+  }
+  .stat::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--tone); opacity: .9; }
+  .stat:hover { border-color: color-mix(in srgb, var(--tone) 45%, var(--border)); }
+  .stat[aria-pressed="true"] { border-color: var(--tone); background: color-mix(in srgb, var(--tone) 8%, var(--surface)); }
+  .stat-num { font-size: 24px; font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .stat[data-zero="true"] .stat-num { color: var(--muted); }
+  .stat-label { color: var(--muted); font-size: 12px; margin-top: 2px; display: flex; align-items: center; gap: 6px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tone); display: inline-block; flex: none; }
+
+  /* ── layout ─────────────────────────────────────────────── */
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
+  .section-title { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; font-weight: 650; }
+  .section-title .count { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .section-title .rule { flex: 1; height: 1px; background: var(--border); }
+  .panel { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 14px; }
+  .panel + .panel { margin-top: 14px; }
+  .group + .group { margin-top: 18px; }
+
+  /* ── team ───────────────────────────────────────────────── */
+  .team { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .member { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); min-width: 0; }
+  .member.empty { border-style: dashed; background: transparent; }
+  .avatar {
+    width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none;
+    font-weight: 650; font-size: 13px; color: var(--tone); background: color-mix(in srgb, var(--tone) 15%, transparent);
+    position: relative;
+  }
+  .member.empty .avatar { color: var(--muted); background: var(--soft); }
+  .avatar.live::after {
+    content: ""; position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%;
+    background: var(--ok); border: 2px solid var(--surface);
+  }
+  .avatar.running::after { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 50%, transparent); } 50% { box-shadow: 0 0 0 5px transparent; } }
+  .member-text { min-width: 0; }
+  .member-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .member-meta { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 550; color: var(--tone, var(--muted));
+    background: color-mix(in srgb, var(--tone, var(--muted)) 13%, transparent); white-space: nowrap;
+  }
+
+  /* ── work cards ─────────────────────────────────────────── */
+  .cards { display: grid; gap: 10px; }
+  .card {
+    border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 13px 14px 12px;
+    min-width: 0; transition: border-color .2s, box-shadow .3s; position: relative;
+  }
+  .card:hover { border-color: color-mix(in srgb, var(--tone) 35%, var(--border)); }
+  .card[data-state="closed"] { background: transparent; }
+  .card[data-state="closed"] .card-title { color: var(--muted); font-weight: 500; }
+  .card.flash { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
+  .card-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .card-id { font: 11.5px/1 ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--muted); }
+  .card-who { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .mini-avatar { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 650; color: var(--tone); background: color-mix(in srgb, var(--tone) 15%, transparent); }
+  .card-title { font-size: 14px; font-weight: 600; margin: 8px 0 6px; overflow-wrap: anywhere; }
+  .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; align-items: center; font-size: 12px; margin: 0; }
+  .facts dt { color: var(--muted); }
+  .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .files { display: flex; flex-wrap: wrap; gap: 6px; }
+  .file {
+    display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 22px; padding: 0 8px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--bg); font: 11.5px ui-monospace, "Cascadia Code", Consolas, monospace;
+    color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .file:hover { border-color: var(--accent); color: var(--accent); }
+  .file.changed { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .file.changed::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+  .callout {
+    margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: 12px; overflow-wrap: anywhere;
+    background: color-mix(in srgb, var(--tone) 8%, transparent); border: 1px solid color-mix(in srgb, var(--tone) 22%, transparent);
+  }
+  .callout b { color: var(--tone); font-weight: 600; margin-right: 6px; }
+  .news { margin-top: 8px; font-size: 12px; color: var(--accent); display: flex; align-items: center; gap: 6px; }
+  .card-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .card-foot .spacer { flex: 1; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 7px;
+    border: 1px solid var(--border); background: var(--surface); font-size: 12px; transition: background .15s, filter .15s;
+  }
+  .btn:hover:not(:disabled) { background: var(--raised); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 550; }
+  .btn.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
+  /* A light accent on a dark theme needs dark text. */
+  :root[data-theme="dark"] .btn.primary { color: var(--bg); }
+  .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 550; }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+  .btn.ghost:hover:not(:disabled) { color: var(--text); background: var(--soft); }
+  .evidence { margin-top: 8px; font-size: 12px; color: var(--ok); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ack-form { margin-top: 10px; padding: 10px; border-radius: 8px; background: var(--soft); display: grid; gap: 8px; }
+  .ack-form label { font-size: 12px; color: var(--muted); }
+  .ack-row { display: flex; gap: 8px; }
+  .ack-row input {
+    flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font: 12px ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
+  .ack-row input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+  details.closed-group > summary { list-style: none; cursor: pointer; }
+  details.closed-group > summary::-webkit-details-marker { display: none; }
+  details.closed-group > summary .chev { transition: transform .15s; color: var(--muted); }
+  details.closed-group[open] > summary .chev { transform: rotate(90deg); }
+
+  /* ── empty state ────────────────────────────────────────── */
+  .empty-state { text-align: center; padding: 34px 20px 30px; border: 1px dashed var(--border); border-radius: var(--radius); }
+  .empty-state h3 { margin: 12px 0 4px; font-size: 15px; }
+  .empty-state p { margin: 0 auto 16px; color: var(--muted); max-width: 420px; }
+
+  /* ── main agent ─────────────────────────────────────────── */
+  .agent-head { display: flex; align-items: center; gap: 10px; }
+  .agent-name { font-weight: 600; }
+  .agent-sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .progress { margin: 14px 0 8px; }
+  .progress-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .bar { height: 6px; border-radius: 999px; background: var(--soft); overflow: hidden; }
+  .bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .4s ease; }
+  .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .steps li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start; font-size: 12.5px; }
+  .steps li[data-status="completed"] { color: var(--muted); }
+  .steps li[data-status="completed"] span { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 50%, transparent); }
+  .steps .ico { width: 18px; height: 18px; display: grid; place-items: center; margin-top: 1px; }
+  .steps li[data-status="completed"] .ico { color: var(--ok); }
+  .steps li[data-status="in_progress"] .ico { color: var(--accent); }
+  .steps li[data-status="pending"] .ico { color: var(--muted); }
+  .quote {
+    margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--soft); font-size: 12.5px;
+    white-space: pre-wrap; overflow-wrap: anywhere; max-height: 8.6em; overflow: hidden; position: relative;
+  }
+  .quote.open { max-height: none; }
+  .quote:not(.open)::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2.4em; background: linear-gradient(transparent, var(--surface)); }
+  .quote-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 14px 0 0; }
+  .link-btn { border: 0; background: none; padding: 4px 0 0; color: var(--accent); font-size: 12px; }
+
+  /* ── activity ───────────────────────────────────────────── */
+  .feed { list-style: none; margin: 0; padding: 0; position: relative; }
+  .feed::before { content: ""; position: absolute; left: 5px; top: 6px; bottom: 6px; width: 1px; background: var(--border); }
+  .feed li { position: relative; padding: 0 0 12px 20px; font-size: 12.5px; overflow-wrap: anywhere; }
+  .feed li:last-child { padding-bottom: 0; }
+  .feed li::before {
+    content: ""; position: absolute; left: 1px; top: 5px; width: 9px; height: 9px; border-radius: 50%;
+    background: var(--surface); border: 2px solid var(--tone, var(--muted));
+  }
+  .feed-meta { color: var(--muted); font-size: 11.5px; display: flex; gap: 6px; align-items: center; }
+  .feed-kind { color: var(--tone); font-weight: 600; }
+  .muted { color: var(--muted); }
+
+  /* ── toast ──────────────────────────────────────────────── */
+  .toast {
+    position: fixed; left: 50%; bottom: 18px; transform: translate(-50%, 12px); opacity: 0; pointer-events: none;
+    max-width: min(560px, calc(100vw - 32px)); padding: 8px 14px; border-radius: 9px; font-size: 12.5px;
+    background: var(--raised); color: var(--text); border: 1px solid var(--border);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .25); transition: opacity .2s, transform .2s; z-index: 10;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.error { border-color: color-mix(in srgb, var(--danger) 50%, var(--border)); color: var(--danger); }
+
+  /* ── narrow / sidebar ───────────────────────────────────── */
+  .sidebar-only { display: none !important; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  @media (max-width: 560px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  body[data-region="sidebar"] .page { padding: 12px 12px 28px; }
+  body[data-region="sidebar"] .grid { grid-template-columns: 1fr; }
+  body[data-region="sidebar"] .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  body[data-region="sidebar"] .stat { padding: 8px 9px; }
+  body[data-region="sidebar"] .stat-num { font-size: 18px; }
+  body[data-region="sidebar"] .stat-label { font-size: 11px; }
+  body[data-region="sidebar"] .stat-label .dot { display: none; }
+  body[data-region="sidebar"] .team { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  body[data-region="sidebar"] .member { flex-direction: column; gap: 4px; padding: 8px 6px; text-align: center; }
+  body[data-region="sidebar"] .member-text { width: 100%; }
+  body[data-region="sidebar"] .member-name { font-size: 12px; }
+  body[data-region="sidebar"] .member-meta { font-size: 11px; }
+  body[data-region="sidebar"] .wide-only, body[data-region="sidebar"] .head-mark { display: none; }
+  body[data-region="sidebar"] .sidebar-only { display: inline-flex !important; }
+  body[data-region="sidebar"] .tool-btn .label { display: none; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="head">
+    <div class="head-mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14.6c2.3.1 4 1.5 4.5 4"/></svg></div>
+    <div class="head-text">
+      <div class="head-title" id="title"></div>
+      <div class="head-sub" id="subtitle"></div>
+    </div>
+    <button id="open-board" class="tool-btn sidebar-only" type="button"></button>
+    <button id="check" class="tool-btn" type="button"></button>
+    <button id="refresh" class="tool-btn" type="button"></button>
+  </header>
+
+  <div class="stats" id="stats"></div>
+  <div class="team" id="roles"></div>
+
+  <div class="grid">
+    <main>
+      <div id="waits"></div>
+    </main>
+    <aside>
+      <section class="panel" id="chat"></section>
+      <section class="panel wide-only">
+        <h2 class="section-title" id="activity-title"></h2>
+        <ul class="feed" id="activity"></ul>
+      </section>
+    </aside>
+  </div>
+</div>
+<div class="toast" id="status" role="status" aria-live="polite"></div>
+
+<script>
+(async function () {
+  "use strict";
+  const MAX_ASK_CHARS = 3950;
+  const clip = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + "…" : s || "");
+  const COPY = {
+    en: {
+      title: "Research team", subtitle: (n) => n ? `This conversation leads · ${n} open item${n > 1 ? "s" : ""}` : "This conversation leads the team",
+      colon: ": ", openBoard: "Full board", cancel: "Cancel",
+      refresh: "Refresh", check: "Mark seen", waits: "Work", activity: "Activity",
+      needs: "Needs you", inFlight: "In progress", closedGroup: "Closed",
+      unassigned: "Not assigned", none: "No team work yet", noneHint: "Ask the main agent to read the project goal, set up the main, engineer and Research & Writing roles, and register the first delegated step.",
+      setup: "Set up the team", setupPrompt: "Set up the research team with the superaris-team skill: read the project's goal and notes, record the main, engineer and Research & Writing roles with team_set_role, and propose the first delegated step. Register each delegated step with team_watch before dispatching it.",
+      verify: "Hand to main agent", verifyPrompt: (w) => clip(`Check the new evidence for the registered team task "${w.id}" (waiting for: ${w.wait_for}). Read the actual result files${w.deliverables.length ? " (" + w.deliverables.join(", ") + ")" : ""} and reports, apply the original task's acceptance check, and only then continue the next authorized step${w.next ? " (" + w.next + ")" : ""}. Acknowledge the wait with team_acknowledge only when it is no longer waiting.`, MAX_ASK_CHARS),
+      unblock: "Ask about blocker", unblockPrompt: (w) => clip(`The registered team task "${w.id}" reported ${w.last_report ? w.last_report.outcome + ": " + w.last_report.message : "a problem"}. Look at the actual error and decide the next viable path; do not repeat the same costly preparation.`, MAX_ASK_CHARS),
+      ack: "Close", ackConfirm: "Close wait", ackAsk: "Evidence file the main agent checked",
+      states: { waiting: "Waiting", "new-evidence": "New evidence", blocked: "Blocked", closed: "Closed" },
+      roles: { main: "Main agent", engineer: "Engineer", writer: "Research & Writing" },
+      owners: { "main-conversation": "This conversation", "sub-agent": "Sub-agent", "work-task": "Background task", human: "Person", external: "External" },
+      outcomes: { completed: "Completed", failed: "Failed", blocked: "Blocked", reply: "Reply" },
+      kinds: { correction: "Correction", decision: "Decision", delivery: "Delivery", failure: "Failure", handoff: "Hand-off" },
+      running: "Working", idle: "Idle", noSession: "Open a conversation of this project to follow the main agent here.",
+      plan: "Plan", lastReply: "Last reply", more: "Show all", less: "Show less", noActivity: "Reports and decisions will appear here.",
+      waitFor: "Waiting for", next: "Next", record: "Record", files: "Results",
+      busy: "The conversation is busy; try again when its turn ends.", asked: "Sent to the conversation…", done: "The main agent replied.",
+      errNoConv: "Open a conversation of this project first.", errOtherProject: "The open conversation belongs to another project.",
+      errRemote: "Remote agent conversations cannot be asked from this board.", errWorkTask: "Switch to a normal project conversation before asking.",
+      errAlreadyAsking: "A question from this board is already running in the conversation.", errNoModel: "Configure a model in Settings first.",
+      updated: "Updated", newFiles: "changed", newReports: (n) => `${n} new report${n > 1 ? "s" : ""}`,
+      dispatch: "Run as background task", redispatch: "Run again",
+      dispatched: (state) => state === "ready" ? "Task ready to merge" : `Task ${state}`,
+      ago: (m) => m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : `${Math.floor(m / 1440)} d ago`,
+      taskPrompt: (w) => `You are the ${w.worker_role || "engineer"} of this project's research team; the main agent registered this work as "${w.id}".\n\nGoal: ${w.wait_for}\nWrite the results to: ${w.deliverables.join(", ")}${w.record ? "\nTask record (read it first): " + w.record : ""}\n\nStay inside that scope and the project's existing conventions. Do not edit .aris/team/ directly (the host and board record your outcome). Reuse the existing environment and entry points; after two failed repairs of the same problem, stop and report the actual error instead of rewriting working code. Finish with a short summary that names each result file and what you could not verify.`,
+    },
+    cn: {
+      title: "研究团队", subtitle: (n) => n ? `当前对话担任主代理 · ${n} 项未完成` : "当前对话担任主代理",
+      colon: "：", openBoard: "完整看板", cancel: "取消",
+      refresh: "刷新", check: "标记已读", waits: "工作", activity: "动态",
+      needs: "需要处理", inFlight: "进行中", closedGroup: "已关闭",
+      unassigned: "未指派", none: "还没有团队工作", noneHint: "让主代理先读项目目标，指派主代理、工程师、研究与写作三个角色，并登记第一步委派。",
+      setup: "组建团队", setupPrompt: "请按 superaris-team 技能组建研究团队：先读项目目标和笔记，用 team_set_role 记录主代理、工程师、研究与写作三个角色，再提出第一步委派。每次派出工作前先用 team_watch 登记。",
+      verify: "交给主代理核对", verifyPrompt: (w) => clip(`请核对团队登记任务「${w.id}」的新证据（等待：${w.wait_for}）。读实际的结果文件${w.deliverables.length ? "（" + w.deliverables.join("、") + "）" : ""}和回报，按原任务的验收标准检查，之后再继续已授权的下一步${w.next ? "（" + w.next + "）" : ""}。只有不再等待时才用 team_acknowledge 关闭。`, MAX_ASK_CHARS),
+      unblock: "让主代理处理阻塞", unblockPrompt: (w) => clip(`团队登记任务「${w.id}」回报了${w.last_report ? w.last_report.outcome + "：" + w.last_report.message : "问题"}。请查看实际错误，决定下一条可行路径，不要重复同样代价高的准备工作。`, MAX_ASK_CHARS),
+      ack: "关闭", ackConfirm: "确认关闭", ackAsk: "主代理核对过的证据文件",
+      states: { waiting: "等待中", "new-evidence": "有新证据", blocked: "受阻", closed: "已关闭" },
+      roles: { main: "主代理", engineer: "工程师", writer: "研究与写作" },
+      owners: { "main-conversation": "当前对话", "sub-agent": "子代理", "work-task": "后台任务", human: "人工", external: "外部" },
+      outcomes: { completed: "完成", failed: "失败", blocked: "受阻", reply: "回复" },
+      kinds: { correction: "更正", decision: "决定", delivery: "交付", failure: "失败", handoff: "交接" },
+      running: "工作中", idle: "空闲", noSession: "打开本项目的一个对话，这里会显示主代理的进展。",
+      plan: "计划", lastReply: "最近回复", more: "展开全部", less: "收起", noActivity: "回报和决定会显示在这里。",
+      waitFor: "等待", next: "下一步", record: "任务记录", files: "结果",
+      busy: "对话正在运行，等这一轮结束再试。", asked: "已发到对话…", done: "主代理已回复。",
+      errNoConv: "请先打开本项目的一个对话。", errOtherProject: "当前打开的对话属于另一个项目。",
+      errRemote: "无法从看板向远程 Agent 对话提问。", errWorkTask: "请先切回普通项目对话再提问。",
+      errAlreadyAsking: "看板已有一个提问正在对话中执行。", errNoModel: "请先在设置中配置模型。",
+      updated: "已更新", newFiles: "有改动", newReports: (n) => `${n} 条新回报`,
+      dispatch: "派给后台任务", redispatch: "重新派出",
+      dispatched: (state) => state === "ready" ? "任务待验收合并" : `后台任务：${state}`,
+      ago: (m) => m < 1 ? "刚刚" : m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.floor(m / 60)} 小时前` : `${Math.floor(m / 1440)} 天前`,
+      taskPrompt: (w) => `你是本项目研究团队的${w.worker_role || "engineer"}；主代理把这项工作登记为「${w.id}」。\n\n目标：${w.wait_for}\n结果写到：${w.deliverables.join("、")}${w.record ? "\n任务记录（先读）：" + w.record : ""}\n\n只在这个范围内工作，遵守项目已有约定。不要直接修改 .aris/team/（宿主和看板会自动登记回报）。复用已有环境和入口；同一个问题修两次仍失败就停下，报告实际错误，不要重写能用的代码。最后用简短总结列出每个结果文件，以及没能验证的部分。`,
+    },
+  };
+  COPY.es = Object.assign({}, COPY.en, {
+    title: "Equipo de investigación", subtitle: (n) => n ? `Esta conversación dirige · ${n} pendiente${n > 1 ? "s" : ""}` : "Esta conversación dirige el equipo",
+    openBoard: "Tablero", cancel: "Cancelar", refresh: "Actualizar", check: "Marcar visto", waits: "Trabajo", activity: "Actividad",
+    needs: "Requiere atención", inFlight: "En curso", closedGroup: "Cerrado",
+    unassigned: "Sin asignar", none: "Aún no hay trabajo del equipo", noneHint: "Pide al agente principal que lea el objetivo, asigne los roles y registre el primer paso delegado.",
+    setup: "Formar el equipo", setupPrompt: "Configura el equipo de investigación con la habilidad superaris-team: lee el objetivo y las notas del proyecto, registra los roles main, engineer y Research & Writing con team_set_role y propón el primer paso delegado. Registra cada paso con team_watch antes de despacharlo.",
+    verify: "Pasar al agente principal", unblock: "Consultar bloqueo", ack: "Cerrar", ackConfirm: "Cerrar espera", ackAsk: "Archivo de evidencia comprobado",
+    states: { waiting: "Esperando", "new-evidence": "Nueva evidencia", blocked: "Bloqueado", closed: "Cerrado" },
+    roles: { main: "Agente principal", engineer: "Ingeniería", writer: "Investigación y redacción" },
+    owners: { "main-conversation": "Esta conversación", "sub-agent": "Subagente", "work-task": "Tarea en segundo plano", human: "Persona", external: "Externo" },
+    outcomes: { completed: "Completado", failed: "Fallido", blocked: "Bloqueado", reply: "Respuesta" },
+    kinds: { correction: "Corrección", decision: "Decisión", delivery: "Entrega", failure: "Fallo", handoff: "Traspaso" },
+    running: "Trabajando", idle: "Inactivo", noSession: "Abre una conversación de este proyecto para seguir aquí al agente principal.",
+    plan: "Plan", lastReply: "Última respuesta", more: "Ver todo", less: "Ver menos", noActivity: "Aquí aparecerán informes y decisiones.",
+    waitFor: "Esperando", next: "Siguiente", record: "Registro", files: "Resultados",
+    busy: "La conversación está ocupada; inténtalo cuando termine el turno.", asked: "Enviado a la conversación…", done: "El agente principal respondió.",
+    errNoConv: "Abre primero una conversación de este proyecto.", errOtherProject: "La conversación abierta pertenece a otro proyecto.",
+    updated: "Actualizado", newFiles: "modificado", newReports: (n) => `${n} informe${n > 1 ? "s" : ""} nuevo${n > 1 ? "s" : ""}`,
+    dispatch: "Ejecutar en segundo plano", redispatch: "Volver a ejecutar",
+    dispatched: (state) => state === "ready" ? "Tarea lista para integrar" : `Tarea: ${state}`,
+    ago: (m) => m < 1 ? "ahora" : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.floor(m / 60)} h` : `hace ${Math.floor(m / 1440)} d`,
+  });
+
+  const start = await somniq.ready();
+  const t = COPY[start.locale] || COPY[start.language] || COPY.en;
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, attrs, ...children) => {
+    const node = document.createElement(tag);
+    Object.entries(attrs || {}).forEach(([key, value]) => {
+      if (key === "class") node.className = value;
+      // Custom properties (--tone) only take setProperty.
+      else if (key === "style" && typeof value === "object") Object.entries(value).forEach(([name, v]) => node.style.setProperty(name.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()), v));
+      else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+      else if (key === "disabled") node.disabled = Boolean(value);
+      else if (key === "html") node.innerHTML = value;
+      else if (value !== null && value !== undefined && value !== false) node.setAttribute(key, value);
+    });
+    children.flat().forEach((child) => {
+      if (child === null || child === undefined || child === false) return;
+      node.append(child && child.nodeType ? child : document.createTextNode(String(child)));
+    });
+    return node;
+  };
+  // Icons: a handful of strokes on a 16px grid, drawn in currentColor.
+  const ICONS = {
+    refresh: '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/>',
+    check: '<path d="M3.5 8.5l3 3 6-7"/>',
+    eye: '<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/>',
+    send: '<path d="M2.5 8h9M8 4l4 4-4 4"/>',
+    file: '<path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3"/>',
+    play: '<path d="M5 3.2l7 4.8-7 4.8z"/>',
+    alert: '<path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/>',
+    expand: '<path d="M2.5 6V2.5H6M13.5 10v3.5H10M2.5 2.5l4.5 4.5M13.5 13.5L9 9"/>',
+    chev: '<path d="M6 3.5l4.5 4.5L6 12.5"/>',
+    circle: '<circle cx="8" cy="8" r="5"/>',
+    done: '<circle cx="8" cy="8" r="6"/><path d="M5.2 8.2l2 2 3.6-4"/>',
+    progress: '<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" stroke="none"/>',
+    spark: '<path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3M3.4 3.4l2 2M10.6 10.6l2 2M3.4 12.6l2-2M10.6 5.4l2-2"/>',
+  };
+  const icon = (name, size = 14) => el("span", { "aria-hidden": "true", style: { display: "inline-grid", placeItems: "center" },
+    html: `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>` });
+
+  let toastTimer = 0;
+  const say = (message, error) => {
+    const box = $("status");
+    box.textContent = message || "";
+    box.classList.toggle("error", Boolean(error));
+    box.classList.toggle("show", Boolean(message));
+    clearTimeout(toastTimer);
+    if (message) toastTimer = setTimeout(() => box.classList.remove("show"), error ? 6000 : 3200);
+  };
+  const parseTime = (time) => { const at = Date.parse(time || ""); return Number.isFinite(at) ? at : null; };
+  const ago = (time) => { const at = parseTime(time); return at === null ? "" : t.ago(Math.max(0, Math.round((Date.now() - at) / 60000))); };
+  const localizeAskError = (msg) => {
+    const text = String(msg || "");
+    if (/busy/i.test(text)) return t.busy;
+    if (/no conversation/i.test(text)) return t.errNoConv;
+    if (/another project/i.test(text)) return t.errOtherProject;
+    if (/remote agent/i.test(text)) return t.errRemote;
+    if (/background task/i.test(text)) return t.errWorkTask;
+    if (/already has a question/i.test(text)) return t.errAlreadyAsking;
+    if (/configure a model/i.test(text)) return t.errNoModel;
+    return text;
+  };
+  const TONE = { blocked: "var(--danger)", "new-evidence": "var(--accent)", waiting: "var(--warn)", closed: "var(--ok)" };
+  const ROLE_TONE = { main: "var(--accent)", engineer: "var(--warn)", writer: "var(--violet)" };
+  const OUTCOME_TONE = { completed: "var(--ok)", failed: "var(--danger)", blocked: "var(--danger)", reply: "var(--accent)" };
+  const KIND_TONE = { correction: "var(--warn)", decision: "var(--accent)", delivery: "var(--ok)", failure: "var(--danger)", handoff: "var(--violet)" };
+  const roleName = (role) => (t.roles[role] || role || "");
+  const initial = (role) => (roleName(role) || "?").trim().charAt(0).toUpperCase();
+
+  const place = (context) => { document.body.dataset.region = context && context.region ? context.region.kind : "page"; };
+  place(start.context);
+  somniq.onContext(place);
+
+  $("title").textContent = t.title;
+  $("open-board").append(icon("expand"), el("span", { class: "label" }, t.openBoard));
+  $("refresh").append(icon("refresh"), el("span", { class: "label" }, t.refresh));
+  $("check").append(icon("eye"), el("span", { class: "label" }, t.check));
+  $("refresh").title = t.refresh; $("check").title = t.check; $("open-board").title = t.openBoard;
+  $("activity-title").append(t.activity, el("span", { class: "rule" }));
+
+  let ledger = null;
+  let session = null;
+  let actionBusy = false;
+  let refreshSeq = 0;
+  let followingTasks = false;
+  let pendingTaskList = null;
+  let filter = null;
+  let replyOpen = false;
+
+  const LINKS = "superaris-team:task-links";
+  let links = {};
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LINKS) || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) links = parsed;
+  } catch {
+    links = {};
+  }
+  const saveLinks = () => { try { localStorage.setItem(LINKS, JSON.stringify(links)); } catch { /* ignore quota */ } };
+  let tasks = [];
+
+  function findLinkedTask(waitId) {
+    const link = links[waitId];
+    if (link) {
+      const exact = tasks.find((item) => item.taskId === link.taskId);
+      if (exact) return exact;
+    }
+    const prefix = `[${waitId}] `;
+    const matched = tasks.find((item) => typeof item.title === "string" && item.title.startsWith(prefix));
+    if (matched) {
+      links[waitId] = { taskId: matched.taskId, reported: links[waitId]?.reported || null };
+      saveLinks();
+      return matched;
+    }
+    return null;
+  }
+
+  async function dispatch(wait) {
+    if (actionBusy) return;
+    actionBusy = true;
+    drawWaits();
+    try {
+      const outcome = await somniq.task({ title: `[${wait.id}] ${wait.wait_for}`.slice(0, 120), prompt: t.taskPrompt(wait) });
+      if (outcome.taskId) { links[wait.id] = { taskId: outcome.taskId, reported: null }; saveLinks(); }
+      say(outcome.status === "declined" ? "" : t.dispatched(outcome.status));
+    } catch (error) {
+      say(error.message, true);
+    } finally {
+      actionBusy = false;
+      drawWaits();
+    }
+  }
+
+  // Reconcile linked background tasks with the ledger. Avoids reporting "completed"
+  // on "ready" (unmerged worktree) and guards against re-entrancy / heartbeat storms.
+  async function followTasks(list, options) {
+    const opts = options || {};
+    if (followingTasks) {
+      pendingTaskList = list;
+      return;
+    }
+    followingTasks = true;
+    try {
+      tasks = list || [];
+      let reportedAny = false;
+      const waits = (ledger && ledger.waits) || [];
+      for (const wait of waits) findLinkedTask(wait.id);
+      for (const [id, link] of Object.entries(links)) {
+        const task = tasks.find((item) => item.taskId === link.taskId);
+        if (!task || !["done", "ready", "failed", "canceled"].includes(task.state) || link.reported === task.state) continue;
+        // "ready" means finished in worktree and awaiting merge on the Tasks board,
+        // NOT merged into workspace deliverables yet: report as "reply", and only
+        // report "completed" once accepted/merged ("done").
+        const outcome = task.state === "failed" ? "failed"
+          : task.state === "canceled" ? "blocked"
+          : task.state === "ready" ? "reply"
+          : "completed";
+        const reviewNote = task.review && task.review.verdict ? ` [reviewer: ${task.review.verdict}]` : "";
+        const summary = (task.result && task.result.summary) || task.error || task.status || task.state;
+        const prefix = task.state === "ready"
+          ? `Background task ${task.taskId} finished in worktree (accept/merge on Tasks before checking workspace files)${reviewNote}: `
+          : `Background task ${task.taskId} ${task.state}${reviewNote}: `;
+        try {
+          await somniq.tool("team_report", { id, outcome, by: "work-task", message: `${prefix}${String(summary).slice(0, 1400)}` });
+          link.reported = task.state;
+          saveLinks();
+          reportedAny = true;
+        } catch (error) {
+          if (/no active registered wait/i.test(String(error.message))) {
+            link.reported = task.state;
+            saveLinks();
+          } else {
+            say(String(error.message), true);
+          }
+        }
+      }
+      if (ledger) drawWaits();
+      if (reportedAny && opts.refreshOnChange !== false) await refresh();
+    } finally {
+      followingTasks = false;
+      if (pendingTaskList !== null) {
+        const queued = pendingTaskList;
+        pendingTaskList = null;
+        void followTasks(queued, options);
+      }
+    }
+  }
+
+  let askingHere = false;
+  async function ask(text) {
+    if (actionBusy) return;
+    actionBusy = true;
+    askingHere = true;
+    drawWaits();
+    try {
+      say(t.asked);
+      const outcome = await somniq.ask(clip(text, MAX_ASK_CHARS));
+      say(outcome.status === "done" ? t.done : localizeAskError(outcome.error || outcome.status), outcome.status !== "done");
+      await refresh();
+    } catch (error) {
+      say(localizeAskError(error.message), true);
+    } finally {
+      actionBusy = false;
+      askingHere = false;
+      drawWaits();
+    }
+  }
+
+  function fileChips(paths, changed) {
+    return el("div", { class: "files" }, paths.map((p) => el("button", {
+      type: "button",
+      class: changed && changed.includes(p) ? "file changed" : "file",
+      title: p,
+      onclick: () => somniq.openFile(p).catch((err) => say(err.message, true)),
+    }, icon("file", 12), p.split("/").slice(-2).join("/"))));
+  }
+
+  function drawRoles() {
+    const roles = (ledger && ledger.roles) || {};
+    const names = Array.from(new Set(["main", "engineer", "writer", ...Object.keys(roles)]));
+    $("roles").replaceChildren(...names.map((name) => {
+      const role = roles[name] || (name === "main" ? { owner: "main-conversation" } : null);
+      const tone = ROLE_TONE[name] || "var(--accent)";
+      const live = name === "main" && session;
+      return el("div", { class: role ? "member" : "member empty", style: { "--tone": tone } },
+        el("div", { class: `avatar${live ? " live" : ""}${live && session.running ? " running" : ""}`, style: { "--tone": tone } }, initial(name)),
+        el("div", { class: "member-text" },
+          el("div", { class: "member-name" }, roleName(name)),
+          el("div", { class: "member-meta", title: role && role.scope || "" },
+            role ? [t.owners[role.owner] || role.owner, role.model, role.scope].filter(Boolean).join(" · ") : t.unassigned)));
+    }));
+  }
+
+  function isEditingAck() {
+    const active = document.activeElement;
+    return Boolean(active && active.tagName === "INPUT" && $("waits").contains(active));
+  }
+
+  function card(wait, focus) {
+    const tone = TONE[wait.state] || "var(--muted)";
+    const actions = [];
+    if (wait.state === "new-evidence") actions.push(el("button", { class: "btn primary", type: "button", disabled: actionBusy, onclick: () => ask(t.verifyPrompt(wait)) }, icon("send", 13), t.verify));
+    if (wait.state === "blocked") actions.push(el("button", { class: "btn danger", type: "button", disabled: actionBusy, onclick: () => ask(t.unblockPrompt(wait)) }, icon("alert", 13), t.unblock));
+    const linked = findLinkedTask(wait.id);
+    const canDispatch = wait.active && wait.worker_role !== "main" && (!linked || linked.state === "failed" || linked.state === "canceled");
+    if (canDispatch) actions.push(el("button", { class: "btn", type: "button", disabled: actionBusy, onclick: () => dispatch(wait) }, icon("play", 12), linked ? t.redispatch : t.dispatch));
+    if (linked) actions.push(el("span", { class: "pill", style: { "--tone": "var(--violet)" } }, el("span", { class: "dot" }), t.dispatched(linked.state)));
+    const canAck = wait.active && (ledger.tools || []).includes("team_acknowledge") && !ackOpen.has(wait.id);
+    const news = [];
+    if (wait.active && wait.new_reports.length) news.push(t.newReports(wait.new_reports.length));
+    if (wait.active && wait.changed_files.length) news.push(`${wait.changed_files.map((p) => p.split("/").pop()).join(", ")} ${t.newFiles}`);
+    const report = wait.last_report;
+    const node = el("article", { class: "card", "data-state": wait.state, "data-id": wait.id, style: { "--tone": tone } },
+      el("div", { class: "card-top" },
+        el("span", { class: "pill", style: { "--tone": tone } }, el("span", { class: "dot" }), t.states[wait.state] || wait.state),
+        el("span", { class: "card-id" }, wait.id),
+        el("span", { class: "card-who" },
+          wait.worker_role ? el("span", { class: "mini-avatar", style: { "--tone": ROLE_TONE[wait.worker_role] || "var(--accent)" } }, initial(wait.worker_role)) : null,
+          [roleName(wait.worker_role), ago(wait.closed || wait.created)].filter(Boolean).join(" · "))),
+      el("div", { class: "card-title" }, wait.wait_for),
+      el("dl", { class: "facts" },
+        wait.deliverables.length ? [el("dt", {}, t.files), el("dd", {}, fileChips(wait.deliverables, wait.changed_files))] : null,
+        wait.record ? [el("dt", {}, t.record), el("dd", {}, fileChips([wait.record]))] : null,
+        wait.next && wait.active ? [el("dt", {}, t.next), el("dd", {}, wait.next)] : null),
+      report && wait.active ? el("div", { class: "callout", style: { "--tone": OUTCOME_TONE[report.outcome] || "var(--muted)" } },
+        el("b", {}, t.outcomes[report.outcome] || report.outcome), report.message) : null,
+      news.length ? el("div", { class: "news" }, icon("spark", 12), news.join(" · ")) : null,
+      wait.evidence ? el("div", { class: "evidence" }, icon("check", 13), fileChips([wait.evidence])) : null,
+      actions.length || canAck ? el("div", { class: "card-foot" }, actions, el("span", { class: "spacer" }),
+        canAck ? el("button", { class: "btn ghost", type: "button", disabled: actionBusy, onclick: () => acknowledge(wait) }, icon("check", 13), t.ack) : null) : null,
+      wait.active && ackOpen.has(wait.id) ? ackForm(wait) : null);
+    if (focus && focus === wait.id) {
+      node.classList.add("flash");
+      setTimeout(() => node.classList.remove("flash"), 1600);
+      setTimeout(() => node.scrollIntoView({ block: "nearest", behavior: "smooth" }), 0);
+    }
+    return node;
+  }
+
+  function drawWaits(focus, force) {
+    if (!force && !focus && isEditingAck()) return;
+    const waits = (ledger && ledger.waits) || [];
+    if (!waits.length) {
+      $("waits").replaceChildren(el("div", { class: "empty-state" },
+        el("div", { style: { color: "var(--accent)", display: "grid", placeItems: "center" }, html: '<svg width="56" height="56" viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="28" cy="14" r="6"/><circle cx="12" cy="40" r="6"/><circle cx="44" cy="40" r="6"/><path d="M24 19l-8 15M32 19l8 15M18 40h20" stroke-dasharray="3 3"/></svg>' }),
+        el("h3", {}, t.none), el("p", {}, t.noneHint),
+        el("button", { class: "btn primary", type: "button", disabled: actionBusy, onclick: () => ask(t.setupPrompt) }, icon("send", 13), t.setup)));
+      return;
+    }
+    const newest = (a, b) => String(b.created).localeCompare(String(a.created));
+    const shown = filter ? waits.filter((w) => w.state === filter) : waits;
+    const needs = shown.filter((w) => w.state === "blocked" || w.state === "new-evidence").sort((a, b) => (a.state === "blocked" ? -1 : 0) - (b.state === "blocked" ? -1 : 0) || newest(a, b));
+    const flying = shown.filter((w) => w.state === "waiting").sort(newest);
+    const closed = shown.filter((w) => w.state === "closed").sort((a, b) => String(b.closed).localeCompare(String(a.closed)));
+    const title = (text, n) => el("h2", { class: "section-title" }, text, el("span", { class: "count" }, n), el("span", { class: "rule" }));
+    const groups = [];
+    if (needs.length) groups.push(el("div", { class: "group" }, title(t.needs, needs.length), el("div", { class: "cards" }, needs.map((w) => card(w, focus)))));
+    if (flying.length) groups.push(el("div", { class: "group" }, title(t.inFlight, flying.length), el("div", { class: "cards" }, flying.map((w) => card(w, focus)))));
+    if (closed.length) {
+      const open = filter === "closed" || Boolean(focus && closed.some((w) => w.id === focus)) || (!needs.length && !flying.length);
+      groups.push(el("details", { class: "group closed-group", open },
+        el("summary", {}, el("h2", { class: "section-title" }, icon("chev", 12), t.closedGroup, el("span", { class: "count" }, closed.length), el("span", { class: "rule" }))),
+        el("div", { class: "cards" }, closed.map((w) => card(w, focus)))));
+    }
+    $("waits").replaceChildren(...groups);
+  }
+
+  function drawStats() {
+    const counts = (ledger && ledger.counts) || {};
+    $("stats").replaceChildren(...["blocked", "new-evidence", "waiting", "closed"].map((key) => {
+      const n = counts[key.replace("-", "_")] || 0;
+      return el("button", {
+        class: "stat", type: "button", "aria-pressed": String(filter === key), "data-zero": String(n === 0), style: { "--tone": TONE[key] },
+        onclick: () => { filter = filter === key ? null : key; drawStats(); drawWaits(undefined, true); },
+      }, el("div", { class: "stat-num" }, n), el("div", { class: "stat-label" }, el("span", { class: "dot" }), t.states[key]));
+    }));
+    const open = (counts.blocked || 0) + (counts.new_evidence || 0) + (counts.waiting || 0);
+    $("subtitle").textContent = t.subtitle(open);
+  }
+
+  function drawActivity() {
+    const items = [
+      ...((ledger && ledger.reports) || []).map((r) => ({ time: r.time, tone: OUTCOME_TONE[r.outcome], kind: t.outcomes[r.outcome] || r.outcome, tag: r.id, text: r.message })),
+      ...((ledger && ledger.memory) || []).map((m) => ({ time: m.time, tone: KIND_TONE[m.kind], kind: t.kinds[m.kind] || m.kind, tag: m.scope, text: m.text })),
+    ].sort((a, b) => String(b.time).localeCompare(String(a.time))).slice(0, 12);
+    $("activity").replaceChildren(...(items.length ? items.map((item) => el("li", { style: { "--tone": item.tone || "var(--muted)" } },
+      el("div", { class: "feed-meta" }, el("span", { class: "feed-kind" }, item.kind), el("span", {}, item.tag), el("span", {}, "· " + ago(item.time))),
+      el("div", {}, clip(item.text, 220)))) : [el("li", { class: "muted", style: { "--tone": "var(--border)" } }, t.noActivity)]));
+  }
+
+  function drawSession() {
+    const box = $("chat");
+    if (!session) {
+      box.replaceChildren(el("div", { class: "agent-head" },
+        el("div", { class: "avatar", style: { "--tone": "var(--muted)" } }, initial("main")),
+        el("div", { class: "member-text" }, el("div", { class: "agent-name" }, roleName("main")), el("div", { class: "agent-sub" }, t.noSession))));
+      return;
+    }
+    const plan = session.plan || [];
+    const done = plan.filter((s) => s.status === "completed").length;
+    const stepIcon = (status) => status === "completed" ? "done" : status === "in_progress" ? "progress" : "circle";
+    box.replaceChildren(...[
+      el("div", { class: "agent-head" },
+        el("div", { class: `avatar live${session.running ? " running" : ""}`, style: { "--tone": "var(--accent)" } }, initial("main")),
+        el("div", { class: "member-text" },
+          el("div", { class: "agent-name" }, roleName("main"), " ",
+            el("span", { class: "pill", style: { "--tone": session.running ? "var(--ok)" : "var(--muted)" } }, el("span", { class: "dot" }), session.running ? t.running : t.idle)),
+          el("div", { class: "agent-sub", title: session.title || "" }, session.title || ""))),
+      plan.length ? el("div", { class: "progress" },
+        el("div", { class: "progress-row" }, el("span", {}, t.plan), el("span", {}, `${done} / ${plan.length}`)),
+        el("div", { class: "bar" }, el("span", { style: { width: `${Math.round((done / plan.length) * 100)}%` } }))) : null,
+      plan.length ? el("ul", { class: "steps" }, plan.map((step) => el("li", { "data-status": step.status }, el("span", { class: "ico" }, icon(stepIcon(step.status), 14)), el("span", {}, step.content)))) : null,
+      session.lastReply ? el("div", { class: "quote-label" }, t.lastReply) : null,
+      session.lastReply ? el("div", { class: replyOpen ? "quote open" : "quote" }, session.lastReply) : null,
+      session.lastReply && session.lastReply.length > 280 ? el("button", { class: "link-btn", type: "button", onclick: () => { replyOpen = !replyOpen; drawSession(); } }, replyOpen ? t.less : t.more) : null,
+    ].filter(Boolean));
+    drawRoles();
+  }
+
+  function draw(focus) {
+    drawStats(); drawRoles(); drawWaits(focus); drawActivity(); drawSession();
+  }
+
+  async function refresh(focus) {
+    const seq = ++refreshSeq;
+    $("refresh").classList.add("spin");
+    try {
+      const result = await somniq.tool("team_status");
+      if (seq !== refreshSeq) return;
+      ledger = result.structured || JSON.parse(result.text);
+      ledger.tools = (somniq.context() && somniq.context().panel.tools) || [];
+      draw(focus);
+    } catch (error) {
+      if (seq === refreshSeq) say(error.message, true);
+    } finally {
+      if (seq === refreshSeq) $("refresh").classList.remove("spin");
+    }
+  }
+
+  const ackOpen = new Map();
+  function acknowledge(wait) {
+    if (!ackOpen.has(wait.id)) ackOpen.set(wait.id, wait.record || "");
+    drawWaits(undefined, true);
+    const input = document.querySelector(`article[data-id="${CSS.escape(wait.id)}"] form input`);
+    if (input) input.focus();
+  }
+  function ackForm(wait) {
+    const input = el("input", { type: "text", placeholder: "notes/WORK.md", "aria-label": t.ackAsk });
+    input.value = ackOpen.get(wait.id) || "";
+    input.addEventListener("input", () => ackOpen.set(wait.id, input.value));
+    const form = el("form", { class: "ack-form" }, el("label", {}, t.ackAsk),
+      el("div", { class: "ack-row" }, input,
+        el("button", { type: "submit", class: "btn primary", disabled: actionBusy }, t.ackConfirm),
+        el("button", { type: "button", class: "btn ghost", onclick: () => { ackOpen.delete(wait.id); drawWaits(undefined, true); } }, t.cancel)));
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const evidence = input.value.trim();
+      if (!evidence || actionBusy) return;
+      actionBusy = true;
+      try {
+        await somniq.tool("team_acknowledge", { id: wait.id, evidence });
+        ackOpen.delete(wait.id);
+        say(t.updated);
+        await refresh();
+      } catch (error) {
+        say(error.message, true);
+      } finally {
+        actionBusy = false;
+        drawWaits(undefined, true);
+      }
+    });
+    return form;
+  }
+
+  $("open-board").addEventListener("click", () => {
+    somniq.openPanel("board").catch((error) => say(error.message, true));
+  });
+  $("refresh").addEventListener("click", () => refresh());
+  $("check").addEventListener("click", async () => {
+    if (actionBusy) return;
+    actionBusy = true;
+    try { await somniq.tool("team_check"); await refresh(); say(t.updated); }
+    catch (error) { say(error.message, true); }
+    finally { actionBusy = false; }
+  });
+
+  try { session = await somniq.session(); } catch (error) { session = null; }
+  drawSession();
+  somniq.onSession((next) => {
+    const finished = session && session.running && next && !next.running;
+    session = next;
+    drawSession();
+    // A turn just ended (outside our own ask() which refreshes itself): reload ledger.
+    if (finished && !askingHere) void refresh();
+  });
+  somniq.onEvent((event) => {
+    if (event.name === "focus") void refresh(event.data && event.data.id);
+    else if (event.name === "refresh") void refresh();
+  });
+  await refresh();
+  try {
+    somniq.onTasks((list) => { void followTasks(list, { refreshOnChange: true }); });
+    await followTasks(await somniq.tasks(), { refreshOnChange: true });
+  } catch (error) { /* Outside the desktop app there is no task board. */ }
+  setInterval(() => { if (!document.hidden && !isEditingAck()) void refresh(); }, 30000);
+})();
+</script>
+</body>
+</html>

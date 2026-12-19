@@ -7,6 +7,7 @@
 相关文档：[插件包与信任锚](deepseek-plugin-packages.md)、
 [Chat UI 插件](chat-ui-plugins.md)、[Agent 自建插件](agent-authored-plugins.md)、
 [插件能力清单](plugin-capabilities.md)。
+后续：[Chat 内核与插件包](chat-kernel-plugin-packs.md)（把触发词、Skill 归属和领域提示词也改为插件声明，设计稿）。
 
 ## 目标
 

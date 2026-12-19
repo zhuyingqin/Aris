@@ -25,6 +25,9 @@ const PREVIEW_CONFIG: ComputeNodeConfig = {
   acceptImageHelp: false,
   imageHelpDailyLimit: 10,
   preferImageHelp: false,
+  acceptBatchJobs: true,
+  ownerPolicy: "low_priority",
+  pauseOnBattery: true,
 };
 
 export default function LocalDeviceCapabilities({
@@ -67,6 +70,9 @@ export default function LocalDeviceCapabilities({
           next.acceptImageHelp,
           next.imageHelpDailyLimit,
           next.preferImageHelp,
+          next.acceptBatchJobs,
+          next.ownerPolicy,
+          next.pauseOnBattery,
         );
         const latest = latestConfigRef.current;
         if (
@@ -76,6 +82,9 @@ export default function LocalDeviceCapabilities({
           && latest.acceptImageHelp === next.acceptImageHelp
           && latest.imageHelpDailyLimit === next.imageHelpDailyLimit
           && latest.preferImageHelp === next.preferImageHelp
+          && latest.acceptBatchJobs === next.acceptBatchJobs
+          && latest.ownerPolicy === next.ownerPolicy
+          && latest.pauseOnBattery === next.pauseOnBattery
         ) {
           latestConfigRef.current = saved;
           setConfig(saved);
@@ -132,6 +141,39 @@ export default function LocalDeviceCapabilities({
           <button type="button" className="settings-switch" role="switch"
             aria-label={copy.acceptRemoteJobsTitle} aria-checked={config.acceptRemoteJobs}
             onClick={() => persistConfig({ ...config, acceptRemoteJobs: !config.acceptRemoteJobs })}>
+            <span />
+          </button>
+        </SettingRow>
+
+        <SettingRow title={copy.acceptBatchJobsTitle} description={copy.acceptBatchJobsDesc}>
+          <button type="button" className="settings-switch" role="switch"
+            aria-label={copy.acceptBatchJobsTitle}
+            aria-checked={config.acceptRemoteJobs && config.acceptBatchJobs}
+            disabled={!config.acceptRemoteJobs}
+            onClick={() => persistConfig({ ...config, acceptBatchJobs: !config.acceptBatchJobs })}>
+            <span />
+          </button>
+        </SettingRow>
+
+        <SettingRow title={copy.ownerPolicyTitle} description={copy.ownerPolicyDesc}>
+          <select className="sp-settings-select" aria-label={copy.ownerPolicyTitle}
+            value={config.ownerPolicy ?? "low_priority"}
+            disabled={!config.acceptRemoteJobs || !config.acceptBatchJobs}
+            onChange={(event) => persistConfig({
+              ...config,
+              ownerPolicy: event.currentTarget.value === "idle_only" ? "idle_only" : "low_priority",
+            })}>
+            <option value="low_priority">{copy.ownerPolicyLowPriority}</option>
+            <option value="idle_only">{copy.ownerPolicyIdleOnly}</option>
+          </select>
+        </SettingRow>
+
+        <SettingRow title={copy.pauseOnBatteryTitle} description={copy.pauseOnBatteryDesc}>
+          <button type="button" className="settings-switch" role="switch"
+            aria-label={copy.pauseOnBatteryTitle}
+            aria-checked={config.acceptRemoteJobs && config.acceptBatchJobs && (config.pauseOnBattery ?? true)}
+            disabled={!config.acceptRemoteJobs || !config.acceptBatchJobs}
+            onClick={() => persistConfig({ ...config, pauseOnBattery: !(config.pauseOnBattery ?? true) })}>
             <span />
           </button>
         </SettingRow>

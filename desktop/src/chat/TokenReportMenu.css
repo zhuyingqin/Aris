@@ -1,0 +1,9 @@
+.token-report { position: relative; display: flex; }
+.token-report > button { display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.token-report > button:hover, .token-report > button[aria-expanded=true] { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+.token-report > section { position: absolute; z-index: 50; bottom: calc(100% + 10px); right: -80px; width: min(300px, 75vw); max-height: 58vh; overflow: auto; background: var(--panel, var(--bg)); color: var(--text); border: 1px solid var(--border); box-shadow: 0 6px 24px #0002; border-radius: 12px; padding: 14px; font-size: 12px; line-height: 1.65; font-variant-numeric: tabular-nums; }
+.token-report section > div { display: flex; justify-content: space-between; gap: 10px; }
+.token-report section > strong { display: block; margin: 6px 0; font-size: 13px; }
+.token-report section > b, .token-report section div b { font-weight: 500; }
+.token-report select { width: 100%; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 4px; margin: 7px 0; }
+.token-report small { margin-top: 6px; display: block; color: var(--text-dim); white-space: normal; }
