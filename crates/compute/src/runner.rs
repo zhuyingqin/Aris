@@ -892,10 +892,12 @@ mod tests {
             }
         } else {
             ComputeWorkload::Command {
-                executable: "sh".to_string(),
+                // Hold resident pages across multiple MEMORY_POLL intervals.
+                // A fast pipeline can release its buffer before the first poll.
+                executable: "python3".to_string(),
                 args: vec![
                     "-c".to_string(),
-                    "head -c 400000000 /dev/zero | tail > /dev/null; sleep 3".to_string(),
+                    "import time; data = b'x' * (400 * 1024 * 1024); time.sleep(5)".to_string(),
                 ],
             }
         };

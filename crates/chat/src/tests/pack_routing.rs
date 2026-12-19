@@ -3,7 +3,7 @@
 //!
 //! Two fixtures pin what a turn sees from its first request:
 //!
-//! - `fixtures/routing-baseline.txt`: the active and pinned tool sets for a
+//! - `fixtures/routing-baseline*.txt`: the active and pinned tool sets for a
 //!   fixed set of prompts against the full desktop catalog. Moving a domain's
 //!   routing from Chat into a plugin declaration must not change it unless the
 //!   change is deliberate; regenerate with `UPDATE_ROUTING_BASELINE=1` and
@@ -163,19 +163,25 @@ pub(super) fn render_baseline() -> String {
     let catalog = full_desktop_catalog();
     let mut rendered = String::from(
         "# Routing baseline: active and pinned tools of the first request.\n\
-         # Regenerate with UPDATE_ROUTING_BASELINE=1 and review the diff.\n\n",
+         # Regenerate with UPDATE_ROUTING_BASELINE=1 and review the diff.\n",
     );
     for prompt in BASELINE_PROMPTS {
         let plan = route_chat_tools(prompt, &catalog, ToolRoutingMode::Active);
-        rendered.push_str(&render_plan(prompt, &plan));
         rendered.push('\n');
+        rendered.push_str(&render_plan(prompt, &plan));
     }
     rendered
 }
 
 #[test]
 fn routing_matches_the_recorded_baseline() {
-    let path = fixture("routing-baseline.txt");
+    // Only Windows pins PowerShell. On other targets the freed slot can
+    // admit another tool, so compare the full sets on each platform.
+    let path = fixture(if cfg!(windows) {
+        "routing-baseline.txt"
+    } else {
+        "routing-baseline-unix.txt"
+    });
     let rendered = render_baseline();
     if std::env::var_os("UPDATE_ROUTING_BASELINE").is_some() {
         std::fs::create_dir_all(path.parent().expect("fixture dir")).expect("fixture dir");

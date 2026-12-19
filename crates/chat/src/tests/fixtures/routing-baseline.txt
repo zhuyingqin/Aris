@@ -168,4 +168,3 @@ pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search
 ## 跑一下消融实验并监控训练
 active: AskUserQuestion, ComputeJobSubmit, ComputeNodes, NotebookEdit, NotebookExecute, NotebookKernel, NotebookRun, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
 pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
-
