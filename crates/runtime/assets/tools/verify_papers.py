@@ -9,9 +9,8 @@ fabricated references propagate through downstream skills.
 
 Used by `/research-lit` (Step 1.5, mandatory), `/idea-creator`, `/novelty-check`.
 
-Helper resolution chain: `.aris/tools/verify_papers.py` →
-`tools/verify_papers.py` → `$ARIS_REPO/tools/verify_papers.py`. See
-`skills/shared-references/wiki-helper-resolution.md` for the canonical pattern.
+Helper resolution: see `shared-references/integration-contract.md` §2
+(SomniQ bundles this file under `$ARIS_CACHE_DIR/tools/`).
 
 CLI:
 
@@ -87,6 +86,8 @@ import json
 import os
 import random
 import re
+import shutil
+import subprocess
 import sys
 import time
 import unicodedata
@@ -104,11 +105,24 @@ from typing import Any
 ARXIV_API = "https://export.arxiv.org/api/query"
 CROSSREF_API = "https://api.crossref.org/works"
 S2_API = "https://api.semanticscholar.org/graph/v1/paper/search"
+# Semantic Scholar's documented limit for an issued key is 1 request/second,
+# cumulative across all endpoints; unauthenticated callers share one pool and get
+# 429 under any load. Pace ourselves and send the key when the env var is set.
+S2_MIN_INTERVAL_SEC = 1.05
+# 429 is the expected answer under that ceiling, not a terminal failure.
+S2_ATTEMPTS = 3
+_s2_last_call = 0.0
 
 DEFAULT_BATCH_SIZE = 40
 DEFAULT_FUZZY_THRESHOLD = 0.6
 DEFAULT_CACHE_TTL_DAYS = 30
 DEFAULT_HALLUCINATION_WARN_THRESHOLD = 0.2
+
+def _arxiv_user_agent() -> str:
+    contact = os.environ.get("ARIS_VERIFY_EMAIL", "").strip()
+    base = "verify-papers/1.0 (+https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep)"
+    return f"{base} (mailto:{contact})" if contact else base
+
 
 ARXIV_VERSION_RE = re.compile(r"v\d+$")
 TITLE_NORMALIZE_RE = re.compile(r"[^\w\s]", re.UNICODE)
@@ -151,7 +165,12 @@ def normalize_arxiv_id(raw: str) -> tuple[str, str | None]:
 
 
 def normalize_doi(raw: str) -> str:
-    return raw.strip().lower().lstrip("https://doi.org/").lstrip("doi.org/")
+    s = raw.strip().lower()
+    for prefix in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "http://dx.doi.org/", "doi.org/", "dx.doi.org/", "doi:"):
+        if s.startswith(prefix):
+            s = s[len(prefix):]
+            break
+    return s.strip()
 
 
 def normalize_title(raw: str) -> str:
@@ -197,8 +216,8 @@ def load_cache(path: Path, ttl_days: int) -> dict[str, dict[str, Any]]:
     if not path or not path.is_file():
         return {}
     try:
-        raw = json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return {}
     now = time.time()
     cutoff = now - ttl_days * 86400
@@ -209,27 +228,68 @@ def save_cache(path: Path, cache: dict[str, dict[str, Any]]) -> None:
     if not path:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(cache, ensure_ascii=False, indent=2))
+    path.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 # ──────────────────────────────────────────────────────────────────────────
 # Retry helpers
 # ──────────────────────────────────────────────────────────────────────────
 
+def _curl_get(url: str, headers: dict, timeout: float) -> bytes | None:
+    """Re-issue a GET through ``curl`` after urllib was answered HTTP 406.
+
+    export.arxiv.org refuses urllib from some networks for minutes at a time
+    while curl gets 200 on the same URL, so retrying urllib cannot recover.
+    Returns the body, or None when curl is missing or the request fails.
+    """
+    curl = shutil.which("curl")
+    if curl is None:
+        return None
+    cmd = [curl, "-sfL", "--max-time", str(int(timeout))]
+    for key, value in headers.items():
+        cmd += ["-H", f"{key}: {value}"]
+    try:
+        proc = subprocess.run(cmd + [url], capture_output=True, timeout=timeout + 5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
 def http_get(url: str, headers: dict[str, str] | None = None, timeout: int = 30) -> tuple[int, str | None]:
-    """Return (status_code, body) or (status_code, None) on error. Status -1 = network error."""
+    """Return (status_code, body) or (status_code, None) on error. Status -1 = network error.
+
+    An HTTP 406 is re-issued once through curl before it is reported.
+    """
     req = urllib.request.Request(url, headers=headers or {})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
+        if e.code == 406:
+            rescued = _curl_get(url, headers or {}, timeout)
+            if rescued is not None:
+                return 200, rescued.decode("utf-8", errors="replace")
         return e.code, None
     except (urllib.error.URLError, TimeoutError, ConnectionError):
         return -1, None
 
 
 def is_transient(status: int) -> bool:
-    return status == -1 or status == 429 or 500 <= status < 600
+    # export.arxiv.org returns 406 Not Acceptable intermittently: the same URL
+    # alternates between 200 and 406 seconds apart, for IDs that exist and IDs
+    # that do not alike (a missing ID is 200 + 0 results, never 406). Whatever
+    # the cause, it is not a permanent client error — treating it as one marks a
+    # whole batch of real papers "unverified", a false fabrication signal.
+    return status == -1 or status in (406, 408, 429) or 500 <= status < 600
+
+
+def is_refusal(status: int) -> bool:
+    """The service declined to answer (bad or missing key, access denied).
+
+    That says nothing about whether the paper exists, so it is never
+    ``unverified`` — only ``verify_pending``.
+    """
+    return status in (401, 403)
 
 
 def backoff(attempt: int) -> float:
@@ -256,20 +316,28 @@ def _verify_arxiv_batch_with_retry(batch: list[str]) -> dict[str, str]:
     base_ids = [normalize_arxiv_id(x)[0] for x in batch]
     url = f"{ARXIV_API}?id_list={','.join(base_ids)}&max_results={len(base_ids)}"
     for attempt in range(3):
-        status, body = http_get(url, timeout=30)
+        status, body = http_get(url, headers={"User-Agent": _arxiv_user_agent()}, timeout=30)
         if status == 200 and body is not None:
             found = set()
             for bid in base_ids:
-                if f"<id>http://arxiv.org/abs/{bid}" in body:
+                # Anchor the match: a bare substring test lets the 4-digit id
+                # `2501.1234` match the feed entry of the real `2501.12345`.
+                if re.search(rf"<id>https?://arxiv\.org/abs/{re.escape(bid)}(v\d+)?</id>", body):
                     found.add(bid)
             return {
                 orig: "verified" if normalize_arxiv_id(orig)[0] in found else "unverified"
                 for orig in batch
             }
+        if is_refusal(status):
+            return {orig: "verify_pending" for orig in batch}
         if not is_transient(status):
             # 4xx (non-transient) — likely malformed query; mark whole batch unverified
             return {orig: "unverified" for orig in batch}
         time.sleep(backoff(attempt))
+    if status == 406:
+        # arXiv is refusing this client, not this batch: smaller batches get the
+        # same answer, so splitting only multiplies the requests.
+        return {orig: "verify_pending" for orig in batch}
     # Persistent failure — split & retry
     if len(batch) > 1:
         mid = len(batch) // 2
@@ -294,6 +362,8 @@ def verify_doi(doi: str, user_email: str) -> str:
             return "verified"
         if status == 404:
             return "unverified"
+        if is_refusal(status):
+            return "verify_pending"
         if not is_transient(status):
             return "unverified"
         time.sleep(backoff(attempt))
@@ -304,6 +374,21 @@ def verify_doi(doi: str, user_email: str) -> str:
 # Layer 3: Semantic Scholar fuzzy title match
 # ──────────────────────────────────────────────────────────────────────────
 
+def _s2_headers() -> dict[str, str]:
+    """Send the API key when SEMANTIC_SCHOLAR_API_KEY is set; anonymous otherwise."""
+    key = os.environ.get("SEMANTIC_SCHOLAR_API_KEY", "").strip()
+    return {"x-api-key": key} if key else {}
+
+
+def _s2_throttle() -> None:
+    """Keep successive S2 calls at least S2_MIN_INTERVAL_SEC apart."""
+    global _s2_last_call
+    wait = S2_MIN_INTERVAL_SEC - (time.monotonic() - _s2_last_call)
+    if wait > 0:
+        time.sleep(wait)
+    _s2_last_call = time.monotonic()
+
+
 def verify_title_s2(title: str, fuzzy_threshold: float) -> tuple[str, dict[str, str] | None]:
     """Return (status, identifiers_dict_or_None)."""
     normalized = normalize_title(title)
@@ -311,8 +396,9 @@ def verify_title_s2(title: str, fuzzy_threshold: float) -> tuple[str, dict[str, 
         return "unverified", None
     q = urllib.parse.quote(normalized[:200])
     url = f"{S2_API}?query={q}&limit=3&fields=title,year,externalIds"
-    for attempt in range(2):
-        status, body = http_get(url, timeout=15)
+    for attempt in range(S2_ATTEMPTS):
+        _s2_throttle()
+        status, body = http_get(url, headers=_s2_headers(), timeout=15)
         if status == 200 and body is not None:
             try:
                 data = json.loads(body)
@@ -335,11 +421,16 @@ def verify_title_s2(title: str, fuzzy_threshold: float) -> tuple[str, dict[str, 
                         "doi": ext.get("DOI", ""),
                     }
             return "unverified", None
-        if status == 429:
+        if is_refusal(status):
             return "verify_pending", None
-        if not is_transient(status):
+        if status != 429 and not is_transient(status):
             return "unverified", None
-        time.sleep(backoff(attempt))
+        # 429 included: the 1 req/s ceiling is shared across every endpoint, so a
+        # single nearby call earns one. Observed empirically: 429, then 200 on the
+        # next try. Giving up on the first 429 turns "rate limited" into "cannot
+        # tell" for a paper S2 knows, so retry within the attempt budget.
+        if attempt < S2_ATTEMPTS - 1:
+            time.sleep(max(backoff(attempt), S2_MIN_INTERVAL_SEC))
     return "verify_pending", None
 
 
@@ -366,7 +457,8 @@ def verify_papers(
 
     for p in papers:
         key = cache_key_for(p)
-        if cache is not None and key and key in cache:
+        # a cached verify_pending is a past outage, not an answer — ask again
+        if cache is not None and key and key in cache and cache[key].get("status") != "verify_pending":
             cached = cache[key]
             results[p.id] = PaperResult(
                 id=p.id,
@@ -483,14 +575,14 @@ def parse_input(args: argparse.Namespace) -> list[PaperInput]:
         if args.input == "-":
             raw = sys.stdin.read()
         else:
-            raw = Path(args.input).read_text()
+            raw = Path(args.input).read_text(encoding="utf-8")
         data = json.loads(raw)
         return [PaperInput(**d) for d in data]
     if args.arxiv_ids:
         ids = [x.strip() for x in args.arxiv_ids.split(",") if x.strip()]
         return [PaperInput(id=f"arxiv-{i}", arxiv_id=x) for i, x in enumerate(ids)]
     if args.titles_file:
-        path = sys.stdin if args.titles_file == "-" else open(args.titles_file)
+        path = sys.stdin if args.titles_file == "-" else open(args.titles_file, encoding="utf-8")
         try:
             titles = [line.strip() for line in path if line.strip()]
         finally:
@@ -595,8 +687,14 @@ def main() -> int:
 
     payload = json.dumps(output, indent=2, ensure_ascii=False)
     if args.output and args.output != "-":
-        Path(args.output).write_text(payload)
+        Path(args.output).write_text(payload, encoding="utf-8")
     else:
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                try:
+                    stream.reconfigure(errors="replace")
+                except Exception:
+                    pass
         print(payload)
     return 0
 

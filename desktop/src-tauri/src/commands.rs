@@ -2,16 +2,20 @@
 
 pub use crate::env::LocalEnvironmentCheck;
 
+use crate::blocking::off_main_thread;
 use crate::state;
 
 #[tauri::command]
-pub fn skills_list() -> Vec<tools::SkillMeta> {
-    tools::discover_skills()
+pub async fn skills_list() -> Result<Vec<tools::SkillMeta>, String> {
+    off_main_thread(|| Ok(tools::discover_skills())).await
 }
 
 #[tauri::command]
-pub fn skill_view(name: String) -> Result<String, String> {
-    tools::skill_markdown(&name).ok_or_else(|| format!("skill not found: {name}"))
+pub async fn skill_view(name: String) -> Result<String, String> {
+    off_main_thread(move || {
+        tools::skill_markdown(&name).ok_or_else(|| format!("skill not found: {name}"))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -43,6 +47,13 @@ fn allowed_external_url(url: &str) -> bool {
         scheme.to_ascii_lowercase().as_str(),
         "http" | "https" | "mailto" | "tel"
     )
+}
+
+/// What every app window is built with: new windows go to the system browser.
+pub fn harden_app_webview<R: tauri::Runtime>(
+    builder: tauri::WebviewWindowBuilder<'_, R, tauri::AppHandle<R>>,
+) -> tauri::WebviewWindowBuilder<'_, R, tauri::AppHandle<R>> {
+    route_new_windows_to_browser(builder)
 }
 
 /// Every new-window request of an app webview (`target="_blank"`,

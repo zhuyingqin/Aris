@@ -336,6 +336,16 @@ fn scripted_parent(
     (runtime, requests)
 }
 
+/// The schedule tools declare ReadOnly (they gate changes themselves), so the
+/// permission filter alone would hand them to a child. The allow-list must not:
+/// a delegated child has nobody to confirm a card and must not schedule work.
+#[test]
+fn children_never_get_the_schedule_tools() {
+    for spec in crate::scheduled::schedule_tool_specs() {
+        assert!(!CHILD_TOOLS.contains(&spec.name), "{} reached a child", spec.name);
+    }
+}
+
 #[test]
 fn simulated_simple_function_explanation_does_not_create_tasks() {
     let f = Fixture::new();
@@ -517,13 +527,20 @@ fn prerequisites_roles_capacity_and_child_tool_permissions_are_runtime_constrain
     contract["prerequisites_ready"] = json!(true);
     contract["role"] = json!("writer");
     assert!(f.call("spawn_agent", contract).is_err());
+    // Children that are still working hold the slots; the limit is enforced
+    // by the runtime, not left to the prompt.
     f.call("spawn_agent", Fixture::contract("backend")).unwrap();
-    f.call("spawn_agent", Fixture::contract("frontend"))
-        .unwrap();
+    for n in 2..=runtime::agent_control::DEFAULT_MAX_THREADS {
+        f.call("spawn_agent", Fixture::contract(&format!("worker_{n}")))
+            .unwrap();
+    }
     assert!(f
-        .call("spawn_agent", Fixture::contract("third"))
+        .call("spawn_agent", Fixture::contract("one_too_many"))
         .unwrap_err()
-        .contains("at most 2"));
+        .contains(&format!(
+            "at most {} agents can work at once",
+            runtime::agent_control::DEFAULT_MAX_THREADS
+        )));
     let handle = f.host.control.resolve(&f.host.parent, "backend").unwrap();
     assert!(f
         .host

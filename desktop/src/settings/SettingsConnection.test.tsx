@@ -77,6 +77,30 @@ describe("Settings against a native backend", () => {
     await waitFor(() => expect(configSet).toHaveBeenCalledWith({ reviewerProvider: "custom", reviewerModel: "gpt-5.5" }));
   });
 
+  it("restores the saved GPT threshold, sends just that preference and resets it", async () => {
+    let saved: ConfigView = { ...preview.configView, gptCompactionK: "272" };
+    vi.mocked(configGet).mockImplementation(async () => saved);
+    vi.mocked(configSet).mockImplementation(async (patch) => {
+      saved = { ...saved, gptCompactionK: patch.gptCompactionK || null };
+      return saved;
+    });
+    const first = render(<Settings />);
+    const slider = await screen.findByRole("slider", { name: "GPT 自动压缩阈值" }) as HTMLInputElement;
+    expect(slider.value).toBe("272");
+    expect(screen.getByText("预留 128K")).toBeTruthy();
+    fireEvent.change(slider, { target: { value: "315" } });
+    await waitFor(() => expect(configSet).toHaveBeenCalledWith({ gptCompactionK: "315" }), { timeout: 3000 });
+    first.unmount();
+    sessionStorage.setItem("somniq-settings-tab-request", "models");
+    render(<Settings />);
+    const reopened = await screen.findByRole("slider", { name: "GPT 自动压缩阈值" }) as HTMLInputElement;
+    expect(reopened.value).toBe("315");
+    fireEvent.click(screen.getByRole("button", { name: "350K 默认" }));
+    expect(reopened.value).toBe("350");
+    await waitFor(() => expect(configSet).toHaveBeenLastCalledWith({ gptCompactionK: "" }), { timeout: 3000 });
+    expect(saved.gptCompactionK).toBeNull();
+  });
+
   it("saves the review mode by itself, reads it back on the next visit, and keeps the confirmed mode when a save fails", async () => {
     let confirmed: ConfigView = { ...preview.configView, reviewMode: "thread" };
     vi.mocked(configGet).mockImplementation(async () => confirmed);

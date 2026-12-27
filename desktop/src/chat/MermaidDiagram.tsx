@@ -83,8 +83,18 @@ export async function renderMermaid(code: string, theme: Theme): Promise<string>
     if (!parsed) {
       throw new Error(tr(useStore.getState().language, "Mermaid 语法错误。", "Mermaid syntax error.", "Error de sintaxis de Mermaid."));
     }
-    const rendered = await mermaid.render(nextRenderId(), code);
-    resolveRender(rendered.svg);
+    // Mermaid measures a live SVG. Keep its temporary nodes out of the
+    // document flow without display:none, which would break text measurement.
+    const host = document.createElement("div");
+    host.setAttribute("aria-hidden", "true");
+    host.style.cssText = "position:fixed;inset:0;contain:strict;visibility:hidden;pointer-events:none";
+    document.body.appendChild(host);
+    try {
+      const rendered = await mermaid.render(nextRenderId(), code, host);
+      resolveRender(rendered.svg);
+    } finally {
+      host.remove();
+    }
   }).catch((error: unknown) => {
     rejectRender(error);
   });
@@ -181,7 +191,8 @@ export default function MermaidDiagram({
   const latestTheme = useRef(theme);
   latestCode.current = code;
   latestTheme.current = theme;
-  const svg = useMemo(() => state.svg, [state.svg]);
+  const displayed = useRef<{ code: string; theme: Theme } | null>(null);
+  const svg = state.svg;
 
   // Track the canvas content box so a diagram wider than the chat column is
   // scaled down to fit instead of overflowing into a horizontal scrollbar,
@@ -211,7 +222,13 @@ export default function MermaidDiagram({
 
   useEffect(() => {
     const trimmed = code.trim();
+    // Finishing a response is not a new version of an already rendered graph.
+    if (displayed.current?.code === trimmed && displayed.current.theme === theme) {
+      setState(previous => previous.status === "ready" ? previous : { ...previous, status: "ready" });
+      return;
+    }
     if (!trimmed) {
+      displayed.current = null;
       setState({
         status: "idle",
         svg: "",
@@ -240,6 +257,7 @@ export default function MermaidDiagram({
             && latestTheme.current === theme
           ) {
             const metrics = extractSvgMetrics(svg);
+            displayed.current = { code: trimmed, theme };
             setState({ status: "ready", ...metrics, error: "" });
           }
         })
@@ -249,6 +267,10 @@ export default function MermaidDiagram({
             && latestCode.current.trim() === trimmed
             && latestTheme.current === theme
           ) {
+            // Incomplete syntax is normal mid-stream. Keep the last good
+            // frame and only show the error/source once the answer is final.
+            if (streaming) return;
+            displayed.current = null;
             const message = error instanceof Error ? error.message : String(error);
             setState({
               status: "error",
@@ -268,13 +290,17 @@ export default function MermaidDiagram({
   }, [code, streaming, theme]);
 
   const showSource = sourceOpen || state.status === "error";
-  const hasDiagram = Boolean(svg) && state.status === "ready";
+  const hasDiagram = Boolean(svg);
   const sizeKey = useMemo(() => mermaidSizeKey(code), [code]);
   const reservedHeight = readRenderedHeight(sizeKey);
 
   useEffect(() => {
-    if (hasDiagram) rememberRenderedHeight(sizeKey, stageHeight);
-  }, [hasDiagram, sizeKey, stageHeight]);
+    // The scrollable canvas includes padding and caps tall graphs. The inner
+    // stage can be thousands of pixels taller than the visible transcript row.
+    if (state.status === "ready" && displayed.current?.code === code.trim() && canvasRef.current) {
+      rememberRenderedHeight(sizeKey, canvasRef.current.offsetHeight);
+    }
+  }, [state.status, code, sizeKey, stageHeight]);
 
   return (
     <div className={`md-mermaid${state.status === "error" ? " has-error" : ""}`}>
@@ -340,7 +366,8 @@ export default function MermaidDiagram({
       <div
         className="md-mermaid-canvas"
         ref={canvasRef}
-        style={reservedHeight && !hasDiagram ? { minHeight: reservedHeight } : undefined}
+        style={reservedHeight && !hasDiagram && state.status !== "error"
+          ? { height: reservedHeight } : undefined}
       >
         {state.status === "loading" && !svg && (
           <div className="md-mermaid-placeholder">{tr(language, "正在渲染图表…", "Rendering diagram...", "Renderizando diagrama…")}</div>

@@ -30,11 +30,11 @@ impl FailureKind {
 
     fn hint(self) -> &'static str {
         match self {
-            Self::RegexEscape => "The regex/escape mechanism failed. For existing-file edits, read the exact source window and use edit_file or multi_edit with literal old_string/new_string and the returned revision. Do not try another nested shell/Python regex rewrite of LaTeX backslashes. If a script is essential, write a standalone script with write_file, pass data as arguments, and use literal replacement or re.escape for literal patterns.",
-            Self::Quoting => "The command's quoting or string syntax failed. Avoid nested shell/Python/LaTeX escaping: use edit_file or multi_edit for a source change, or write a standalone script with write_file and run that file with separate arguments. Preserve literal backslashes and actual newlines; do not build another inline one-liner.",
-            Self::MissingPath => "The requested path was not found. Use the returned path suggestions or glob/read_file to locate the existing source, then reuse its exact path and revision. Check the working directory before another command; do not guess sibling paths or create a replacement artifact.",
-            Self::StaleAnchor => "The edit anchor did not match the current source. The failed structured edit left the file unchanged. Read the relevant source window again, copy an exact unique anchor and its revision, then submit the known replacements together with multi_edit. Do not fall back to an unchecked whole-file shell rewrite.",
-            Self::ScriptType => "The editing script raised a type error. For source edits, read_file plus edit_file/multi_edit avoids ad-hoc decoding and regex code. If computation is needed, inspect the actual value/type in a standalone script and correct the smallest step before rerunning.",
+            Self::RegexEscape => "For literal edits, read the source and use edit_file or multi_edit; escape regex patterns separately.",
+            Self::Quoting => "Avoid nested quoting: use a standalone script with arguments, or edit_file for text changes.",
+            Self::MissingPath => "Check the working directory and locate the path with glob/read_file before retrying.",
+            Self::StaleAnchor => "Check the reported lines and revision. Retry with an exact unique anchor from the current text.",
+            Self::ScriptType => "Check the actual value/type before retrying the failing step.",
         }
     }
 }
@@ -89,13 +89,21 @@ impl ToolRecoveryState {
             // Merely reading a file does not erase its unresolved failures.
             if matches!(
                 tool_name,
-                "edit_file" | "multi_edit" | "edit_docx" | "write_file" | "write_files" | "WriteFileCommit"
+                "edit_file"
+                    | "multi_edit"
+                    | "edit_docx"
+                    | "write_file"
+                    | "write_files"
+                    | "WriteFileCommit"
             ) {
                 self.reset();
             }
             return output;
         }
         let Some(kind) = failure_kind(tool_name, &output) else {
+            if matches!(tool_name, "bash" | "PowerShell") {
+                return shell_probe_advice(tool_name, input, output);
+            }
             return output;
         };
         let failure = self
@@ -118,12 +126,11 @@ impl ToolRecoveryState {
             .entry((mechanism.to_string(), kind))
             .or_default();
         *family_failures += 1;
-        let advice = json!({
+        let mut advice = json!({
             "failureKind": kind.name(),
             "failedAttempts": request_failures,
             "sameMechanismFailures": *family_failures,
-            "changeMechanismRequired": *family_failures >= MAX_UNCHANGED_FAILURES,
-            "recoveryHint": kind.hint()
+            "changeMechanismRequired": *family_failures >= MAX_UNCHANGED_FAILURES
         });
         match serde_json::from_str::<Value>(&output) {
             Ok(Value::Object(mut value)) => {
@@ -134,9 +141,84 @@ impl ToolRecoveryState {
                 value.insert("toolRecovery".to_string(), advice);
                 Value::Object(value).to_string()
             }
-            _ => format!("{output}\n\nTool recovery: {advice}"),
+            _ => {
+                advice["recoveryHint"] = Value::from(kind.hint());
+                format!("{output}\n\nTool recovery: {advice}")
+            }
         }
     }
+}
+
+// A pipeline's final status cannot prove its upstream stages succeeded.
+// Replace generic retry advice, never the exit code, command or retry policy.
+fn shell_probe_advice(tool: &str, input: &str, output: String) -> String {
+    let Ok(mut result) = serde_json::from_str::<Value>(&output) else {
+        return output;
+    };
+    if result["returnCodeInterpretation"] != "exit_code:1"
+        || result["interrupted"] == true
+        || !result["stderr"]
+            .as_str()
+            .is_some_and(|s| s.trim().is_empty())
+        || result["recoveryHint"]
+            .as_str()
+            .is_some_and(|h| !h.starts_with("The command exited non-zero."))
+    {
+        return output;
+    }
+    let Ok(args) = serde_json::from_str::<Value>(input) else {
+        return output;
+    };
+    let Some(command) = args["command"].as_str() else {
+        return output;
+    };
+    let Some(hint) = probe_hint(tool, command, cfg!(windows)) else {
+        return output;
+    };
+    result["recoveryHint"] = Value::from(hint);
+    result.to_string()
+}
+
+fn probe_hint(tool: &str, command: &str, windows: bool) -> Option<&'static str> {
+    let command = command.rsplit([';', '\n']).next()?.trim();
+    if command.contains(['&', '`']) || command.contains("||") {
+        return None;
+    }
+    let mut stages = command.split('|').map(str::trim);
+    let first = stages.next()?;
+    let last = stages.clone().next_back().unwrap_or(first);
+    let search =
+        last.starts_with("grep ") || last.starts_with("rg ") || last.starts_with("git grep ");
+    let preview = tool == "PowerShell"
+        && stages.clone().all(|stage| {
+            stage.split_whitespace().next().is_some_and(|verb| {
+                verb.eq_ignore_ascii_case("Select-Object")
+                    || verb.eq_ignore_ascii_case("Select-String")
+            })
+        });
+    if search || (preview && first.starts_with("git grep ")) {
+        return Some("Search exit 1 may mean no matches. Check upstream errors before retrying; grep_search returns empty results directly.");
+    }
+    if windows && preview && first.starts_with("git ") {
+        let mut args = first.split_whitespace().skip(1);
+        let verb = match args.next()? {
+            "-C" => args.nth(1)?,
+            verb => verb,
+        };
+        if matches!(verb, "show" | "log" | "diff" | "ls-remote")
+            && stages.any(|stage| {
+                let mut words = stage.split_whitespace();
+                words
+                    .next()
+                    .is_some_and(|word| word.eq_ignore_ascii_case("Select-Object"))
+                    && words.any(|word| word.eq_ignore_ascii_case("-First"))
+                    && !stage.to_ascii_lowercase().contains("-wait")
+            })
+        {
+            return Some("PowerShell may have cut Git output short. Verify the preview; -Wait on Select-Object can drain finite output.");
+        }
+    }
+    None
 }
 
 fn request_key(tool_name: &str, input: &str) -> String {

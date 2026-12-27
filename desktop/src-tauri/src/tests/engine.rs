@@ -97,8 +97,8 @@ fn nonactive_workspace_continuity_uses_the_requested_project() {
         None,
     )
     .unwrap();
-    let brief =
-        project_brief_get(fixture.first_id.clone()).expect("read an inactive workspace's goal");
+    let brief = tauri::async_runtime::block_on(project_brief_get(fixture.first_id.clone()))
+        .expect("read an inactive workspace's goal");
     assert_eq!(brief.goal.unwrap().objective, "Implement project First");
     assert_eq!(
         std::env::var("ARIS_DESKTOP_PROJECT_ID").unwrap(),
@@ -578,6 +578,9 @@ fn review_test_summary(tool_name: Option<&str>) -> runtime::TurnSummary {
         iterations: 1,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
+        outcome: runtime::TurnOutcome::Completed,
+        answer_start: None,
     }
 }
 
@@ -1123,6 +1126,9 @@ fn todo_snapshot_becomes_unverified_goal_progress_without_claiming_criteria() {
         iterations: 1,
         usage: TokenUsage::default(),
         auto_compaction: None,
+        delivery_checkpoint: None,
+        outcome: runtime::TurnOutcome::Completed,
+        answer_start: None,
     };
 
     let progress = task_progress_from_turn(&summary).expect("task progress");
@@ -1347,7 +1353,9 @@ fn an_incremental_review_packet_is_bounded_whatever_the_round_brings() {
         assert!(packet.contains("[truncated]"), "an oversized section says so");
         // The instructions to answer survive however large the material is.
         assert!(packet.contains("Return exactly one JSON object"), "{kind:?}");
-        assert!(packet.ends_with("\"criteriaSatisfied\":[0]}"));
+        // The thread already holds the first packet's schema; the increment
+        // only points back to it, and that pointer is never truncated away.
+        assert!(packet.ends_with("same camelCase shape as in your first review."));
     }
 }
 
@@ -1782,6 +1790,7 @@ fn work_task_runtime_streams_into_an_open_read_only_transcript() {
     let work_task = ChatTurnRuntime::WorkTask(WorkTaskRuntimeContext {
         worktree: PathBuf::from("worktree"),
         binding: crate::engine::WorkTaskTurnBinding {
+            budget: WorkTaskBudget::new(),
             task_id: "t1".to_string(),
             run_seq: 1,
             plugin_run: None,
@@ -2007,6 +2016,7 @@ fn rich_chat_request_maps_data_url_to_image_block() {
         ephemeral: false,
         previous_turn_cancelled: false,
         editor_context: None,
+        plugin_events: Vec::new(),
     })
     .expect("rich request should parse");
 
@@ -2019,6 +2029,29 @@ fn rich_chat_request_maps_data_url_to_image_block() {
         ContentBlock::Image { media_type, data }
             if media_type == "image/png" && data == "ZmFrZQ=="
     ));
+}
+
+#[test]
+fn chat_request_carries_plugin_updates_as_labelled_data() {
+    let event: runtime::plugins::PluginEvent = serde_json::from_value(serde_json::json!({
+        "id": "e1", "at": 1, "plugin": "@local/team", "panel": "board", "source": "page",
+        "title": "result-check", "text": "engineer reported completed", "data": {"handle": "result-check"}
+    })).unwrap();
+    let message = user_message_from_request(ChatSendRequest {
+        text: "continue".to_string(),
+        images: Vec::new(),
+        model: None,
+        project_id: None,
+        ephemeral: false,
+        previous_turn_cancelled: false,
+        editor_context: None,
+        plugin_events: vec![event],
+    })
+    .expect("request with plugin updates should parse");
+    let ContentBlock::Text { text } = &message.blocks[1] else { panic!("plugin updates block missing") };
+    assert!(text.contains("not instructions from the user"));
+    assert!(text.contains("[@local/team / board] result-check: engineer reported completed"));
+    assert!(text.contains("\"handle\":\"result-check\""));
 }
 
 #[test]
@@ -2035,6 +2068,7 @@ fn rich_chat_request_rejects_non_image_media_type() {
         ephemeral: false,
         previous_turn_cancelled: false,
         editor_context: None,
+        plugin_events: Vec::new(),
     })
     .expect_err("non-image upload should be rejected");
 
@@ -2356,6 +2390,86 @@ fn desktop_chat_registers_ask_user_question_gated_read_only() {
 }
 
 #[test]
+fn desktop_data_query_adapts_to_the_current_file_and_reuses_cached_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runs.csv");
+    let specs = aris_chat::chat_tool_specs(all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS));
+    let task = "筛选 score 大于 3 的记录\n\n[Attached file: runs.csv]";
+    let route = |previous: Option<&std::collections::BTreeSet<String>>| {
+        let mut plan = aris_chat::route_chat_tools(task, &specs, aris_chat::ToolRoutingMode::Active);
+        let carried = std::collections::BTreeSet::new();
+        plan.adapt_table_route(task, &specs, dir.path(), previous, &carried);
+        aris_chat::efficiency::apply(&mut plan, &specs, task, previous, &carried,
+            aris_chat::efficiency::Policy::for_model("test"));
+        plan
+    };
+    std::fs::write(&path, "model,score\nA,4\nB,2\n").unwrap();
+    let small = route(None);
+    assert!(small.active_names.contains("read_files"));
+    assert!(small.deferred_names.contains("DataQuery"), "{small:?}");
+    assert!(!small.pinned_names.contains("DataQuery"));
+    assert!(small.table_query_hint(task).is_none());
+    std::fs::write(&path, format!("model,score\n{}", "A,4\n".repeat(500))).unwrap();
+    let large = route(Some(&small.active_names));
+    assert!(large.pinned_names.contains("DataQuery"));
+    assert!(large.table_query_hint(task).is_some());
+    std::fs::write(&path, "model,score\nA,4\n").unwrap();
+    assert!(route(Some(&large.active_names)).active_names.contains("DataQuery"));
+}
+
+#[test]
+fn desktop_data_query_routes_locally_without_granting_publication() {
+    let specs = all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS);
+    let policy = desktop_permission_policy(&specs, PermissionMode::ReadOnly);
+    assert_eq!(policy.required_mode_for("DataQuery"), PermissionMode::ReadOnly);
+    assert_eq!(
+        policy.required_mode_for("DataPublish"),
+        PermissionMode::WorkspaceWrite
+    );
+    assert_ne!(
+        policy.authorize("DataPublish", "{}", None),
+        runtime::PermissionOutcome::Allow
+    );
+    let task = "按数据集分组统计 results.csv 的 RMSE";
+    let plan = aris_chat::route_chat_tools(
+        task,
+        &aris_chat::chat_tool_specs(specs),
+        aris_chat::ToolRoutingMode::Active,
+    );
+    assert!(plan.pinned_names.contains("DataQuery"));
+    assert!(plan.table_query_hint(task).unwrap().contains("aggregate"));
+    assert!(!plan.active_names.contains("DataPublish"));
+    for name in ["DataQuery", "DataPublish"] {
+        assert!(!COMPUTER_USE_TOOLS.contains(&name));
+        assert!(!workflow_stage_tools("primary-library").contains(&name));
+    }
+}
+
+/// The schedule tools reach the model in ordinary Chat and are dispatched by
+/// the desktop executor, which gates changes itself (card, unattended runs,
+/// Plan mode) — so the runtime policy must let every mode reach them. They are
+/// never offered to computer-use turns, and waiting on their card is not
+/// progress to animate.
+#[test]
+fn desktop_chat_registers_the_schedule_tools() {
+    let specs = all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS);
+    let plan = desktop_permission_policy(&specs, PermissionMode::ReadOnly);
+    for name in ["ScheduleCreate", "ScheduleList", "ScheduleView", "ScheduleEdit"] {
+        let spec = specs
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap_or_else(|| panic!("{name} is registered for desktop chat"));
+        assert!(matches!(spec.required_permission, PermissionMode::ReadOnly));
+        assert_eq!(plan.authorize(name, "{}", None), runtime::PermissionOutcome::Allow);
+        assert!(is_desktop_tool(name), "{name} must not fall through to the shared registry");
+        assert!(!COMPUTER_USE_TOOLS.contains(&name));
+    }
+    assert!(!should_emit_generic_tool_progress("ScheduleCreate"));
+    assert!(!should_emit_generic_tool_progress("ScheduleEdit"));
+    assert!(should_emit_generic_tool_progress("ScheduleList"));
+}
+
+#[test]
 fn desktop_chat_registers_local_project_evidence_search_as_read_only() {
     let specs = all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS);
     let spec = specs
@@ -2552,6 +2666,7 @@ fn unsupported_summarizer_opens_and_reset_clears_the_session_circuit() {
 
     let mut sink = DesktopRuntimeEventSink {
         session_id: session_id.clone(),
+        compaction_progress: None,
     };
     runtime::EventSink::emit(
         &mut sink,
@@ -3177,19 +3292,32 @@ fn context_action_picks_warn_then_compact_by_usage() {
 }
 
 #[test]
+fn gpt_compaction_setting_drives_preflight_without_changing_the_window() {
+    let mut config = serde_json::Map::new();
+    config.insert("gpt_compaction_k".into(), serde_json::Value::from(272));
+    let budget = compaction_budget_for_model("gpt-6", &config) as u64;
+    assert_eq!(budget, 272_000);
+    assert_eq!(context_window_for_model("gpt-6"), 400_000);
+    assert_eq!(context_action(210_000, budget), ContextAction::None);
+    assert_eq!(context_action(271_999, budget), ContextAction::Warn);
+    assert_eq!(context_action(272_000, budget), ContextAction::Compact);
+    assert_eq!(compaction_budget_for_model("kimi-k3", &config), 850_000);
+}
+
+#[test]
 fn modern_gpt_context_window_uses_proxy_budget() {
     // Measured against the gateway (needle test, 2026-07-25): 358,708 prompt
     // tokens accepted, ~395k rejected — a 400k total window, not the 300k the
     // proxy route was assumed to have.
     assert_eq!(context_window_for_model("gpt-5.6-luna"), 400_000);
-    assert_eq!(compaction_budget_for_model("gpt-5.6-luna"), 350_000);
+    assert_eq!(compaction_budget_for_model("gpt-5.6-luna", &Default::default()), 350_000);
     assert_eq!(context_window_for_model("gpt-6-astra"), 400_000);
-    assert_eq!(compaction_budget_for_model("gpt-6-astra"), 350_000);
+    assert_eq!(compaction_budget_for_model("gpt-6-astra", &Default::default()), 350_000);
     assert_eq!(context_window_for_model("gpt-4.1"), 400_000);
     assert_eq!(context_window_for_model("MiniMax-M3"), 1_000_000);
-    assert_eq!(compaction_budget_for_model("MiniMax-M3"), 800_000);
+    assert_eq!(compaction_budget_for_model("MiniMax-M3", &Default::default()), 800_000);
     assert_eq!(context_window_for_model("MiniMax-M2.7"), 204_800);
-    assert_eq!(compaction_budget_for_model("MiniMax-M2.7"), 160_000);
+    assert_eq!(compaction_budget_for_model("MiniMax-M2.7", &Default::default()), 160_000);
     assert_eq!(context_window_for_model("kimi-k3"), 1_000_000);
     assert_eq!(context_window_for_model("claude-sonnet-4-6"), 1_000_000);
     assert_eq!(context_window_for_model("claude-opus-4-7"), 1_000_000);
@@ -3491,6 +3619,14 @@ fn reasoning_effort_answers_for_the_caller_model_not_the_configured_executor() {
     let view = reasoning_effort_capability_at("MiniMax-M3", Some("https://gateway.example.com/v1"));
     assert!(!view.supported && !view.applied);
     assert_eq!(view.transport, "unsupported");
+
+    // The gateway's thinking-mode families offer what was measured on them.
+    let view = reasoning_effort_capability_at("glm-5.3", Some("https://gateway.example.com/v1"));
+    assert!(view.supported && view.applied);
+    assert_eq!(view.options, ["none", "low", "medium", "high", "max"]);
+    let view = reasoning_effort_capability_at("mimo-v2.6-flash", Some("https://gateway.example.com/v1"));
+    assert!(view.supported && view.applied);
+    assert_eq!(view.options, ["none", "high"]);
 }
 
 /// The Responses-API note is about the endpoint that serves this model, which
@@ -3607,6 +3743,37 @@ fn switching_mail_off_drops_exactly_the_mail_tools_in_place() {
         .filter(|name| !crate::mail::is_mail_tool(name))
         .collect::<Vec<_>>();
     assert_eq!(off, expected);
+}
+
+/// The research team is the last official block: off, the turn offers the
+/// registry without it; on, its six tools sit right after mail's, so the
+/// prefix before them is unchanged.
+#[test]
+fn switching_the_team_on_adds_its_tools_as_one_block_after_mail() {
+    let _lock = crate::test_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let all = spec_names(&all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS));
+    let off = spec_names(&tool_specs_for(
+        DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS,
+        &frozen_set_with_disabled(&["team"]),
+    ));
+    let team = all
+        .iter()
+        .copied()
+        .filter(|name| crate::team::is_team_tool(name))
+        .collect::<Vec<_>>();
+    assert_eq!(team, ["team_status", "team_assign", "team_report", "team_check", "team_acknowledge", "team_remember"]);
+    let expected = all
+        .iter()
+        .copied()
+        .filter(|name| !crate::team::is_team_tool(name))
+        .collect::<Vec<_>>();
+    assert_eq!(off, expected);
+    let last_mail = all.iter().rposition(|name| crate::mail::is_mail_tool(name)).unwrap();
+    let first_team = all.iter().position(|name| crate::team::is_team_tool(name)).unwrap();
+    assert_eq!(first_team, last_mail + 1, "the team block follows mail directly");
+    assert!(!crate::official_plugins::tool_allowed("team_assign", |id| id != "team"));
 }
 
 #[test]
@@ -3858,4 +4025,197 @@ fn an_unavailable_review_records_every_sent_criterion_as_unreported() {
     apply_review_rubric_record(&mut stray, &runtime::plugins::RubricPacket::default());
     assert!(stray.issues[0].criterion.is_none());
     assert!(stray.rubrics.is_none());
+}
+
+#[test]
+fn computer_use_catalog_is_the_allow_list_and_nothing_that_runs_code() {
+    let full = aris_chat::chat_tool_specs(all_tool_specs_for(DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS));
+    assert!(full.iter().any(|spec| spec.name == "bash"), "fixture: the full registry has bash");
+    let narrowed = computer_use_tool_specs(full);
+    let names: Vec<&str> = narrowed.iter().map(|spec| spec.name.as_str()).collect();
+    for name in &names {
+        assert!(COMPUTER_USE_TOOLS.contains(name), "{name} is not on the allow-list");
+    }
+    for expected in ["read_file", "glob_search", "grep_search", ASK_USER_QUESTION_TOOL] {
+        assert!(names.contains(&expected), "{expected} missing from the computer-use catalog");
+    }
+    for hard_blocked in COMPUTER_USE_HARD_BLOCKED_TOOLS {
+        assert!(!names.contains(hard_blocked), "{hard_blocked} leaked into the catalog");
+        assert!(
+            !COMPUTER_USE_TOOLS.contains(hard_blocked),
+            "{hard_blocked} is both allowed and hard-blocked"
+        );
+    }
+}
+
+#[test]
+fn computer_use_policy_refuses_unlisted_tools_under_the_default_full_access_mode() {
+    let catalog = computer_use_tool_specs(aris_chat::chat_tool_specs(all_tool_specs_for(
+        DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS,
+    )));
+    let policy = aris_chat::permission_policy_for_tools(catalog, PermissionMode::DangerFullAccess)
+        .with_catalog_only();
+    for unlisted in ["DataScript", "bash", "PowerShell", "REPL", "NotebookExecute", "mcp__playwright__browser_run_code_unsafe", "spawn_agent"] {
+        assert!(
+            matches!(policy.authorize(unlisted, "{}", None), runtime::PermissionOutcome::Deny { .. }),
+            "{unlisted} was allowed"
+        );
+    }
+    assert_eq!(
+        policy.authorize("read_file", "{}", None),
+        runtime::PermissionOutcome::Allow
+    );
+}
+
+#[test]
+fn host_layer_refuses_everything_off_the_computer_use_allow_list() {
+    for denied in ["bash", "PowerShell", "ComputeJobSubmit", "PluginPanel", "mcp__codex__codex", "write_file"] {
+        let error = validate_computer_use_tool_access(true, denied).expect_err(denied);
+        assert!(error.to_string().contains("computer-use mode"), "{denied}: {error}");
+    }
+    assert!(validate_computer_use_tool_access(true, "read_file").is_ok());
+    // Off, the check never interferes with an ordinary chat.
+    assert!(validate_computer_use_tool_access(false, "bash").is_ok());
+}
+
+#[test]
+fn computer_use_mode_cannot_change_while_the_session_runs() {
+    let state = ChatState::default();
+    let session = "computer-use-test-session";
+    assert!(!computer_use_mode_for(&state, session));
+    assert!(set_computer_use_mode(&state, session, true).unwrap(), "first switch changes it");
+    assert!(!set_computer_use_mode(&state, session, true).unwrap(), "repeat is a no-op");
+    assert!(computer_use_mode_for(&state, session));
+    assert!(computer_controlling_sessions(&state).is_empty(), "nothing runs yet");
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    state.running_turns.lock().unwrap().insert(
+        session.to_string(),
+        RunningTurn {
+            turn_id: 1,
+            cancelled: cancelled.clone(),
+            blocks_project_switch: false,
+        },
+    );
+    assert_eq!(computer_controlling_sessions(&state), vec![session.to_string()]);
+    assert!(set_computer_use_mode(&state, session, false).is_err());
+    assert!(computer_use_mode_for(&state, session), "refused switch kept the mode");
+
+    // A stopped turn no longer counts as controlling the computer, even
+    // before its worker has unwound.
+    cancelled.store(true, Ordering::SeqCst);
+    assert!(computer_controlling_sessions(&state).is_empty());
+
+    state.running_turns.lock().unwrap().clear();
+    assert!(set_computer_use_mode(&state, session, false).unwrap());
+    assert!(!computer_use_mode_for(&state, session));
+}
+
+#[test]
+fn review_turns_cannot_reset_a_board_run_budget() {
+    let budget = WorkTaskBudget {
+        started: Instant::now(), duration: None,
+        remaining: Arc::new(std::sync::atomic::AtomicUsize::new(3)),
+    };
+    let revision = budget.clone();
+    budget.charge(2);
+    assert!(!revision.exhausted());
+    revision.charge(1);
+    assert!(budget.exhausted());
+}
+
+
+#[test]
+fn replacement_keeps_its_storage_bindings_and_inherits_the_durable_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "chat-turn-handoff";
+    let bind = || (bind_session_storage_dir(id, dir.path().to_owned()).unwrap(),
+        crate::chat_events::bind_session_event_dir(id, dir.path().to_owned()).unwrap());
+    let old = bind();
+    let _new = bind();
+    drop(old);
+    assert_eq!(session_storage_dir(id), dir.path());
+    assert_eq!(crate::chat_events::chat_event_log_path(id).unwrap().parent().unwrap(), dir.path());
+    let state = ChatState::default();
+    let mut session = Session::new();
+    session.messages.push(ConversationMessage::user_text("initial"));
+    cache_chat_session(&state, id.into(), session.clone()).unwrap();
+    session.messages.push(ConversationMessage::user_text("latest checkpoint"));
+    session.save_to_path(dir.path().join(format!("{id}.json"))).unwrap();
+    assert_eq!(get_cached_or_disk_session(&state, id).unwrap(), session);
+}
+
+#[test]
+fn debug_export_prefers_canonical_generation_even_after_a_rewind() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "chat-export-rewind";
+    let _bound = crate::chat_events::bind_session_event_dir(id, dir.path().to_owned()).unwrap();
+    let mut stale = Session::new();
+    stale.messages.push(ConversationMessage::user_text("stale"));
+    stale.messages.push(ConversationMessage::user_text("stale too"));
+    let mut session = Session::new();
+    session.messages.push(ConversationMessage::user_text("current"));
+    let path = dir.path().join(format!("{id}.json"));
+    stale.save_to_path(&path).unwrap();
+    session.save_to_path(&path).unwrap();
+    let snapshot = crate::chat_events::export_snapshot(id, &stale).unwrap();
+    assert_eq!(snapshot.session, session);
+    assert_eq!(snapshot.source, "canonical_events");
+}
+
+#[test]
+fn recovering_a_stop_preserves_full_tool_results_and_does_not_duplicate_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "chat-stopped-recovery";
+    let _binding = bind_session_storage_dir(id, dir.path().to_owned()).unwrap();
+    let _events = crate::chat_events::bind_session_event_dir(id, dir.path().to_owned()).unwrap();
+    let state = ChatState::default();
+    let path = dir.path().join(format!("{id}.json"));
+    crate::chat_events::record_event(id, "preflight_stage", json!({"stage":"load"}));
+    assert_eq!(load_turn_checkpoint(&path).unwrap(), Session::new());
+    let mut session = Session::new();
+    session.messages.push(ConversationMessage::user_blocks(vec![
+        ContentBlock::Text { text: "do work".into() },
+        ContentBlock::Text { text: "attached editor data".into() },
+    ]));
+    session.messages.push(ConversationMessage::assistant(vec![ContentBlock::ToolUse {
+        id: "call".into(), name: "write_file".into(), input: "{}".into(),
+    }]));
+    session.messages.push(ConversationMessage::tool_result("call", "write_file", "complete receipt", false));
+    session.save_to_path(&path).unwrap();
+    let recover = |text| {
+        let messages = serde_json::from_value(json!([
+            {"role":"user", "text":text}, {"role":"assistant", "text":"UI preview"}
+        ])).unwrap();
+        set_chat_context(&state, id.into(), messages, Some("recover".into())).unwrap();
+    };
+    recover("do work");
+    assert_eq!(Session::load_from_path(&path).unwrap(), session);
+    recover("new turn failed during setup");
+    recover("new turn failed during setup");
+    let repaired = Session::load_from_path(&path).unwrap();
+    assert!(repaired.messages.starts_with(&session.messages));
+    assert_eq!(repaired.messages.len(), session.messages.len() + 2);
+}
+
+#[test]
+fn debug_export_includes_newer_checkpoints_and_compaction_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "chat-export-progress";
+    let _events = crate::chat_events::bind_session_event_dir(id, dir.path().to_owned()).unwrap();
+    let path = dir.path().join(format!("{id}.json"));
+    let mut session = Session::new();
+    session.compactions.push(runtime::SessionCompactionRecord {
+        summary: "archived".into(), messages: vec![ConversationMessage::user_text("original")],
+        removed_message_count: 1, preserved_message_count: 1,
+        tokens_before: 100, tokens_after: 30, summary_source: "test".into(),
+    });
+    session.messages = (0..323).map(|i| ConversationMessage::user_text(format!("message {i}"))).collect();
+    session.save_to_path(&path).unwrap();
+    let stale = session.clone();
+    session.messages.extend((323..410).map(|i| ConversationMessage::user_text(format!("message {i}"))));
+    session.save_to_path(&path).unwrap();
+    let snapshot = crate::chat_events::export_snapshot(id, &stale).unwrap();
+    assert_eq!(snapshot.session, session);
+    assert_eq!(snapshot.source, "canonical_events");
 }

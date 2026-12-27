@@ -440,3 +440,44 @@ fn the_manifest_publishes_the_logical_message_count() {
     fs::remove_file(path).expect("remove manifest");
     fs::remove_file(event_path).expect("remove event log");
 }
+
+#[test]
+fn incremental_checkpoints_interleave_telemetry_and_reconcile_after_compaction() {
+    let path = temp_session_path("cursor");
+    let log = path.with_extension("events.jsonl");
+    let mut session = Session::new();
+    let mut cursor = super::CheckpointCursor::default();
+    for step in 0..500 {
+        session.messages.push(ConversationMessage::user_text(format!("step {step}")));
+        cursor.save(&path, &session).unwrap();
+        if step == 20 || step == 200 {
+            let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+            // Include a valid final object without its line delimiter.
+            write!(file, "{{\"kind\":\"assistant_delta\",\"seq\":{}}}{}", step * 10,
+                if step == 20 { "\n" } else { "" }).unwrap();
+        }
+    }
+    assert_eq!(Session::load_from_path(&path).unwrap(), session);
+    let events = fs::read_to_string(&log).unwrap();
+    let seqs = events.lines().map(|line| {
+        serde_json::from_str::<serde_json::Value>(line).unwrap()["seq"].as_u64().unwrap()
+    }).collect::<Vec<_>>();
+    assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(events.matches("\"session_message\"").count(), 500);
+    session.compactions.push(SessionCompactionRecord {
+        summary: "first 400".into(), messages: session.messages.drain(..400).collect(),
+        removed_message_count: 400, preserved_message_count: 100,
+        tokens_before: 1000, tokens_after: 300, summary_source: "test".into(),
+    });
+    cursor.save(&path, &session).unwrap();
+    *session.messages.last_mut().unwrap() = ConversationMessage::user_text("corrected");
+    cursor.save(&path, &session).unwrap();
+    session.messages.push(ConversationMessage::user_text("after compaction"));
+    cursor.save(&path, &session).unwrap();
+    assert_eq!(super::session_manifest_logical_message_count(&path), Some(501));
+    assert_eq!(Session::load_from_path(&path).unwrap(), session);
+    session.save_to_path(&path).unwrap();
+    assert_eq!(Session::load_from_path(&path).unwrap(), session);
+    fs::remove_file(path).unwrap();
+    fs::remove_file(log).unwrap();
+}

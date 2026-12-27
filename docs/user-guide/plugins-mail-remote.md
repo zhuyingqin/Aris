@@ -19,7 +19,7 @@ MCP（Model Context Protocol）服务器可以为助手提供额外的工具，�
 | 预设 | 用途 | 前提 |
 | --- | --- | --- |
 | **Playwright** | 浏览器自动化（打开网页、获取 PDF 等） | 应用已内置运行时；Windows 使用系统自带的 Microsoft Edge，macOS 使用 Google Chrome（需已安装） |
-| **Codex** | 外部推理与独立审稿 | 本机已安装并登录 Codex |
+| **Codex** | 使用 Codex CLI 工具（审稿不需要它，统一走设置里配置的审稿模型） | 本机已安装并登录 Codex |
 | **Claude Code** | 使用 Claude Code 工具 | 本机已安装并登录 Claude Code |
 
 **添加自定义 MCP**：

@@ -242,7 +242,11 @@ enum OracleCommand {
 }
 
 #[tauri::command]
-pub fn oracle_web_status() -> Result<OracleWebStatusView, String> {
+pub async fn oracle_web_status() -> Result<OracleWebStatusView, String> {
+    crate::blocking::off_main_thread(oracle_web_status_blocking).await
+}
+
+pub(crate) fn oracle_web_status_blocking() -> Result<OracleWebStatusView, String> {
     status_for_root(&oracle_root())
 }
 

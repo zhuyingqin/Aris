@@ -2,7 +2,7 @@ use super::{
     append_event, append_event_in_dir, append_wire_event, bind_session_event_dir,
     chat_wire_rotated_log_paths, current_turn_tag, govern_wire_payload,
     read_events_for_session_in_dir, read_events_from_path, read_last_seq,
-    recover_session_for_export, remove_chat_wire_logs, replay_events,
+    export_projection, recover_session_for_export, remove_chat_wire_logs, replay_events,
     replay_session_events_in_dir, should_record_wire_event, turns_from_session,
     wire_trace_enabled, ChatEventLogEntry, TurnTag,
 };
@@ -85,6 +85,50 @@ fn replay_updates_a_streamed_question_when_its_answer_channel_becomes_ready() {
     assert_eq!(replay.turns.len(), 1);
     assert_eq!(replay.turns[0]["blocks"].as_array().unwrap().len(), 1);
     assert_eq!(replay.turns[0]["blocks"][0]["ready"], json!(true));
+}
+
+/// A turn rebuilt from the log keeps the card a waiting call announced, so the
+/// answered call still renders as that card rather than a bare tool row.
+#[test]
+fn replay_keeps_the_confirmation_card_a_schedule_call_announced() {
+    let card = json!({ "action": "create", "digest": "00ab", "task": { "title": "Daily summary" } });
+    let events = vec![
+        event(
+            1,
+            "tool_call",
+            json!({ "sessionId":"chat-test", "id":"sched-1", "name":"ScheduleCreate", "input":"{}" }),
+        ),
+        event(
+            2,
+            "tool_call",
+            json!({
+                "sessionId":"chat-test",
+                "id":"sched-1",
+                "name":"ScheduleCreate",
+                "input":"{}",
+                "ready":true,
+                "scheduleApproval": card,
+            }),
+        ),
+    ];
+
+    let replay = replay_events("chat-test", &events);
+    let block = &replay.turns[0]["blocks"][0];
+    assert_eq!(block["scheduleApproval"], card);
+    assert_eq!(block["ready"], json!(true));
+}
+
+#[test]
+fn replay_keeps_the_card_a_job_start_call_announced() {
+    let card = json!({ "title": "Fill review speed", "itemCount": 12, "digest": "00cd" });
+    let events = vec![event(
+        1,
+        "tool_call",
+        json!({ "sessionId":"chat-test", "id":"job-1", "name":"JobStart", "input":"{}", "ready":true, "jobApproval": card }),
+    )];
+
+    let replay = replay_events("chat-test", &events);
+    assert_eq!(replay.turns[0]["blocks"][0]["jobApproval"], card);
 }
 
 #[test]
@@ -482,7 +526,7 @@ fn narrowed_replay_reader_keeps_every_event_when_the_log_has_no_canonical_stream
 /// The cut-off is the newest *checkpoint*, not the newest canonical event, so
 /// the tail-first scan must keep looking past a later `session_message`.
 #[test]
-fn narrowed_replay_reader_cuts_at_the_checkpoint_not_at_a_later_canonical_event() {
+fn narrowed_replay_reader_uses_the_latest_in_turn_checkpoint() {
     let dir = temp_event_dir("replay-late-canonical");
     let events = vec![
         event(1, "assistant_delta", json!({"text":"stale"})),
@@ -983,4 +1027,53 @@ fn wire_trace_rows_are_stamped_with_the_turn_too() {
         .expect("append wire event");
 
     assert_eq!(entry.turn_id(), Some("turn-a"));
+}
+
+#[test]
+fn replay_keeps_compaction_telemetry_out_of_the_conversation() {
+    let events = vec![
+        event(1, "context_warning", json!({})),
+        event(2, "compaction_progress", json!({"phase":"started"})),
+        event(3, "context_compacted", json!({"removedMessageCount":12})),
+        event(4, "compaction_progress", json!({"phase":"finished"})),
+    ];
+    let replay = replay_events("chat-test", &events);
+    assert!(replay.turns.is_empty());
+    assert_eq!(replay.last_seq, 4);
+}
+
+#[test]
+fn step_replay_does_not_duplicate_previous_ui_deltas_or_promote_a_paused_draft() {
+    let events = vec![
+        event(1, "session_checkpoint", json!({})),
+        event(2, "user_message", json!({"text":"do it"})),
+        event(3, "session_message", json!({"index":0,"message":{"role":"user","blocks":[{"type":"text","text":"do it"}]}})),
+        event(4, "assistant_delta", json!({"text":"early draft"})),
+        event(5, "done", json!({"text":"still waiting", "outcome":"needs_continuation"})),
+    ];
+    let replay = replay_events("chat-test", &events);
+    assert_eq!(replay.turns.len(), 2);
+    assert_eq!(replay.turns[1]["outcome"], "needs_continuation");
+    assert_eq!(replay.turns[1]["blocks"], json!([{"kind":"text", "text":"still waiting"}]));
+}
+
+#[test]
+fn export_joins_partial_receipts_to_their_intent_without_duplicating_completed_tools() {
+    let events = vec![
+        event(1, "session_reset", json!({})),
+        event(2, "session_message", json!({"index":0, "message":{"role":"assistant","blocks":[
+            {"type":"tool_use", "id":"t1", "name":"read_file", "input":"{}"}
+        ]}})),
+        event(4, "tool_result", json!({"id":"t1","name":"read_file","output":"preview"})),
+    ];
+    let partial = export_projection("chat-test", &events, &Session::new()).unwrap().0;
+    assert_eq!(partial.messages.len(), 2);
+    assert!(partial.unresolved_tool_calls().is_empty());
+    let mut events = events;
+    events.insert(2, event(3, "session_message", json!({"index":1,"message":{"role":"tool","blocks":[
+        {"type":"tool_result","tool_use_id":"t1","tool_name":"read_file","output":"full result","is_error":false}
+    ]}})));
+    let saved = export_projection("chat-test", &events, &Session::new()).unwrap().0;
+    assert_eq!(saved.messages.len(), 2);
+    assert!(matches!(&saved.messages[1].blocks[0], ContentBlock::ToolResult {output, ..} if output == "full result"));
 }

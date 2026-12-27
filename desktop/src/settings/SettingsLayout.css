@@ -31,8 +31,6 @@
 .sp-settings-shell .settings-page .settings-section-body { overflow: visible; }
 .sp-settings-shell .settings-page .settings-section-body > :only-child { margin-block: 0; }
 .sp-settings-shell .settings-page .settings-section-body > :is(.sp-field-hint, .sp-update-message) { padding-block: 16px; }
-.sp-settings-shell .settings-page .settings-section-body > .sp-update-panel { padding-inline: 0; border: 0; background: transparent; box-shadow: none; }
-.sp-settings-shell .settings-page .settings-section-body > .sp-about-links-row { padding-block: 16px; margin: 0; }
 .sp-settings-shell .settings-model-sections { display: flex; flex-direction: column; gap: 32px; }
 .sp-settings-shell .settings-page :is(.sp-section-head, .mail-settings-panel-head, .sp-profile-section-head) { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 16px; }
 .sp-settings-shell .settings-page :is(.sp-section-head-text, .sp-update-copy) { min-width: 0; max-width: none; }
@@ -46,21 +44,9 @@
 
 /* Ordinary fields use the same compact label/control geometry as General. */
 .sp-settings-shell .settings-page :is(.st-row, .sp-model-select-row, .sp-env-python-config) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, var(--settings-control-width)); align-items: center; gap: 24px; min-height: var(--settings-row-height); padding: var(--settings-row-padding) 0; margin: 0; border: 0; background: transparent; border-radius: 0; }
-.sp-settings-shell .settings-page .st-row + .st-row,
-.sp-settings-shell .settings-page .sp-model-select-row + .sp-model-select-row { border-top: 1px solid var(--border); }
 .sp-settings-shell .settings-page :is(.st-row-label, .sp-model-select-row > span:first-child) { min-width: 0; padding: 0; color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.5; }
-.sp-settings-shell .settings-page .st-label { color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.5; }
-.sp-settings-shell .settings-page .sp-adv-rows { display: flex; flex-direction: column; gap: 0; padding: 0; }
-.sp-settings-shell .settings-page .st-row-control { min-width: 0; width: 100%; }
-.sp-settings-shell .settings-page .st-row-control > :is(input, select, .st-key-wrap, .st-preset-control) { width: 100%; max-width: 100%; }
 .sp-settings-shell .settings-page .st-preset-control { grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); }
 .sp-settings-shell .settings-page .st-preset-control > * { min-width: 0; max-width: 100%; }
-.sp-settings-shell .settings-page .st-search-service-control { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.sp-settings-shell .settings-page .st-search-service-control > .st-key-wrap { flex-basis: 100%; }
-.sp-settings-shell .settings-page .st-search-service-control > button { margin: 0; }
-.sp-settings-shell .settings-page .sp-model-pair { display: flex; flex-direction: column; gap: 0; padding: 0; }
-.sp-settings-shell .settings-page .sp-model-transport { grid-column: 2; justify-self: end; margin-top: -16px; }
-.sp-settings-shell .settings-page .sp-model-pair + .sp-update-panel { margin: 0; padding: 14px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; }
 .sp-settings-shell .settings-page :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select) { min-width: 0; min-height: var(--settings-control-height); max-width: 100%; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); color: var(--text); font-size: 13px; line-height: 1.5; }
 /* Search fields already have a bordered wrapper around the icon and input. */
 .sp-settings-shell .settings-page :is(.memory-library-search, .ext-skills-search-bar) { min-height: var(--settings-control-height); }
@@ -73,10 +59,7 @@
 .sp-settings-shell .settings-page .settings-page-advanced { margin: 0; }
 .sp-settings-shell .settings-page-advanced > summary > span { transition: transform .15s; }
 .sp-settings-shell .settings-page-advanced[open] > summary > span { transform: rotate(180deg); }
-.sp-settings-shell .settings-page-advanced .sp-adv-rows { padding: 0 20px; border: 1px solid var(--border); border-radius: var(--appearance-radius, 16px); background: var(--bg-1); }
 .sp-settings-shell .settings-page .settings-actions { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; margin: 0; padding: 14px 0; border-top: 1px solid var(--border); background: var(--bg); box-shadow: 0 -8px 16px color-mix(in srgb, var(--bg) 85%, transparent); }
-.sp-settings-shell .settings-actions-note { flex: 1 1 240px; color: var(--text-dim); font-size: 11px; line-height: 1.6; }
-.sp-settings-shell .settings-page .st-save-info { flex-basis: 100%; text-align: right; color: var(--green); font-size: 12px; }
 .sp-settings-shell .settings-page :is(.st-hint.failed, .mail-settings-result.failed, .sp-update-message-error) { color: var(--danger, #dc5050); }
 .sp-settings-shell .settings-page :is(.st-hint.ok, .mail-settings-result.ok) { color: var(--green); }
 
@@ -90,8 +73,6 @@
 .sp-settings-shell .settings-page .sp-profile-tiles { gap: 12px; }
 .sp-settings-shell .settings-page .sp-profile-avatar-button { display: inline-grid; place-items: center; line-height: 1; }
 .sp-settings-shell .settings-page .sp-profile-avatar-edit { width: max(20px, 1.25rem); height: max(20px, 1.25rem); }
-.sp-settings-shell .settings-page .sp-env-python-control { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; width: 100%; }
-.sp-settings-shell .settings-page .sp-env-python-control input { flex-basis: 100%; width: 100%; }
 .sp-settings-shell .settings-page .sp-env-grid { padding-block: 16px; gap: 12px; }
 .sp-settings-shell .settings-page .sp-env-card { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-2); box-shadow: none; }
 .sp-settings-shell .settings-page .sp-tool-availability-grid { padding-block: 16px; }
@@ -140,9 +121,6 @@
 
 @media (max-width: 1100px) {
   .sp-settings-shell .settings-page :is(.st-row, .sp-model-select-row, .sp-env-python-config, .mail-settings-detail .sp-field) { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .sp-settings-shell .settings-page .st-row-control { max-width: 100%; }
-  .sp-settings-shell .settings-page .sp-model-transport { grid-column: 1; margin: 0; }
-  .sp-settings-shell .settings-page .sp-env-python-control { justify-content: flex-start; }
   .sp-settings-shell .settings-page .sp-usage-hero { grid-template-columns: minmax(0, 1fr); }
   .sp-settings-shell .settings-page .sp-profile-columns { grid-template-columns: minmax(0, 1fr); }
 }
@@ -159,11 +137,9 @@
   .sp-settings-shell .settings-page .sp-env-grid { grid-template-columns: minmax(0, 1fr); }
   .sp-settings-shell .settings-page .sp-profile-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sp-settings-shell .settings-page :is(.sp-about-links-row, .sp-tool-availability-grid) { grid-template-columns: minmax(0, 1fr); }
-  .sp-settings-shell .settings-page .sp-about-link { width: 100%; }
   .sp-settings-shell .settings-page .sp-remote-status-card { flex-wrap: wrap; }
   .sp-settings-shell .settings-page .sp-remote-tabs { width: 100%; }
   .sp-settings-shell .settings-page .sp-remote-tab { flex: 1; }
-  .sp-settings-shell .settings-page .settings-actions-note { flex-basis: 100%; }
 }
 /* The Literature plugin's settings page: its cards fill the column like every other page. */
 .sp-settings-shell .settings-page-literature .sp-literature-page > .sp-update-section { width: 100%; box-sizing: border-box; margin-inline: 0; }

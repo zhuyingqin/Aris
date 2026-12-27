@@ -3805,7 +3805,16 @@ fn normalize_provider_request(providers: Option<&[String]>) -> Result<Vec<String
     for value in &values {
         if !matches!(
             value.as_str(),
-            "auto" | "all" | "deepseek" | "custom" | "bocha" | "brave" | "exa" | "zhihu" | "duckduckgo" | "ddg"
+            "auto"
+                | "all"
+                | "deepseek"
+                | "custom"
+                | "bocha"
+                | "brave"
+                | "exa"
+                | "zhihu"
+                | "duckduckgo"
+                | "ddg"
         ) {
             return Err(format!(
                 "web_search_error:invalid_provider unsupported provider {value:?}"
@@ -3830,7 +3839,9 @@ fn resolve_provider_candidates(requested: &[String]) -> Result<Vec<WebProvider>,
     // default and broad modes, and surface access/quota failures directly.
     // The shared headless runtime retains its existing provider integrations.
     if crate::research_account::current_provider().is_some()
-        && requested.iter().any(|name| matches!(name.as_str(), "auto" | "all"))
+        && requested
+            .iter()
+            .any(|name| matches!(name.as_str(), "auto" | "all"))
     {
         return Ok(vec![WebProvider::DeepSeek(
             deepseek::DeepSeekProvider::from_account()?,

@@ -843,51 +843,72 @@ impl McpStdioProcess {
     pub fn spawn(transport: &McpStdioTransport) -> io::Result<Self> {
         let runtime_handle = tokio::runtime::Handle::try_current()
             .map_err(|_| io::Error::other("stdio MCP process requires an active Tokio runtime"))?;
-        let mut command = crate::hidden_tokio_command(&transport.command);
-        command
-            .args(&transport.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            // Desktop release builds use the Windows GUI subsystem and do not
-            // own a console stderr handle. Inheriting that missing handle can
-            // make Node-based MCP servers exit during process bootstrap, and
-            // it also turns the useful child error into an unexplained stdout
-            // EOF. Give every server a real pipe and drain it continuously.
-            .stderr(Stdio::piped());
         let plugin = plugin_process(&transport.env)?;
-        if let Some(plugin) = &plugin {
-            apply_plugin_env(&mut command, &transport.env, plugin);
-            command.current_dir(&plugin.data);
-        } else {
-            apply_env(&mut command, &transport.env);
-        }
-        if plugin.is_some() {
-            // Set above: never the project, never a package-chosen directory.
-        } else if let Some(working_directory) = transport.env.get("SOMNIQ_MCP_WORKING_DIRECTORY") {
-            let working_directory = std::path::PathBuf::from(working_directory);
-            if !working_directory.is_absolute() || !working_directory.is_dir() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "SOMNIQ_MCP_WORKING_DIRECTORY must name an existing absolute directory",
-                ));
-            }
-            command.current_dir(working_directory);
-        } else if let Some(workspace) = crate::execution_env_var_os("ARIS_WORKSPACE_ROOT") {
-            let workspace = std::path::PathBuf::from(workspace);
-            if !workspace.as_os_str().is_empty() {
-                command.current_dir(workspace);
-            }
-        }
-        crate::configure_managed_tokio_command(&mut command);
-        // A plugin's server always belongs to SomniQ's process tree.
         let owns_process_tree = plugin.is_some()
             || transport
                 .env
                 .get("SOMNIQ_MCP_OWN_PROCESS_TREE")
                 .is_some_and(|value| value == "1");
-        command.kill_on_drop(owns_process_tree);
+        let build_command = |program: &str| -> io::Result<tokio::process::Command> {
+            let mut command = crate::hidden_tokio_command(program);
+            command
+                .args(&transport.args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                // Desktop release builds use the Windows GUI subsystem and do not
+                // own a console stderr handle. Inheriting that missing handle can
+                // make Node-based MCP servers exit during process bootstrap, and
+                // it also turns the useful child error into an unexplained stdout
+                // EOF. Give every server a real pipe and drain it continuously.
+                .stderr(Stdio::piped());
+            if let Some(plugin) = &plugin {
+                apply_plugin_env(&mut command, &transport.env, plugin);
+                command.current_dir(&plugin.data);
+            } else {
+                apply_env(&mut command, &transport.env);
+            }
+            if plugin.is_some() {
+                // Set above: never the project, never a package-chosen directory.
+            } else if let Some(working_directory) = transport.env.get("SOMNIQ_MCP_WORKING_DIRECTORY") {
+                let working_directory = std::path::PathBuf::from(working_directory);
+                if !working_directory.is_absolute() || !working_directory.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "SOMNIQ_MCP_WORKING_DIRECTORY must name an existing absolute directory",
+                    ));
+                }
+                command.current_dir(working_directory);
+            } else if let Some(workspace) = crate::execution_env_var_os("ARIS_WORKSPACE_ROOT") {
+                let workspace = std::path::PathBuf::from(workspace);
+                if !workspace.as_os_str().is_empty() {
+                    command.current_dir(workspace);
+                }
+            }
+            crate::configure_managed_tokio_command(&mut command);
+            // A plugin's server always belongs to SomniQ's process tree.
+            command.kill_on_drop(owns_process_tree);
+            Ok(command)
+        };
 
-        let mut child = command.spawn()?;
+        let mut command = build_command(&transport.command)?;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let fallback = match transport.command.as_str() {
+                    #[cfg(unix)]
+                    "python" => Some("python3"),
+                    #[cfg(windows)]
+                    "python3" => Some("python"),
+                    _ => None,
+                };
+                if let Some(alt) = fallback {
+                    build_command(alt)?.spawn()?
+                } else {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        };
         let process_guard = if owns_process_tree {
             Some(crate::register_owned_tokio_process(
                 &child,
@@ -1427,12 +1448,72 @@ fn apply_plugin_env(command: &mut Command, env: &BTreeMap<String, String>, plugi
     command.env("PYTHONIOENCODING", "utf-8");
     #[cfg(windows)]
     command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    // What the server declared (see `plugins::capabilities`): variables from
+    // this computer by name, the network settings it needs, the directory
+    // the run works in. Only what was declared and approved.
+    if let Some(names) = env.get(crate::PLUGIN_PASSTHROUGH_ENV) {
+        for name in names.split(',').filter(|name| !name.is_empty()) {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
+    if env.get(crate::PLUGIN_NETWORK_ENV).is_some_and(|value| value == "required") {
+        if let Some(proxy) = plugin_proxy_url() {
+            for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+                command.env(key, &proxy);
+            }
+        }
+        // Campus and company networks that intercept TLS need these.
+        for key in ["NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+    }
+    if let Some(project) = env.get(crate::PLUGIN_WORKSPACE_ENV) {
+        // A work task's turn works in its worktree; anything else in the project.
+        let root = crate::execution_env_var_os("ARIS_WORKSPACE_ROOT")
+            .filter(|root| !root.is_empty())
+            .unwrap_or_else(|| project.into());
+        command.env(crate::PLUGIN_WORKSPACE_ROOT_ENV, root);
+    }
     // The package's own variables, already checked against the reserved
-    // names at preview, and the host's SOMNIQ_PLUGIN_ROOT / _DATA.
+    // names at preview, and the host's SOMNIQ_PLUGIN_ROOT / _DATA / _FILES.
+    // The launcher's own instructions stay out of the process.
     for (key, value) in env {
+        if [crate::PLUGIN_PASSTHROUGH_ENV, crate::PLUGIN_NETWORK_ENV, crate::PLUGIN_WORKSPACE_ENV].contains(&key.as_str()) {
+            continue;
+        }
         command.env(key, value);
     }
+    // Python keeps its bytecode beside the source unless told otherwise: in
+    // the reviewed snapshot, where a new file makes the package look tampered
+    // with, and where a shipped .pyc could run instead of the source the user
+    // reviewed. With a prefix it reads and writes bytecode only there. Set
+    // last, so nothing can move it back.
+    command.env("PYTHONPYCACHEPREFIX", plugin.data.join(PLUGIN_PYCACHE_DIR));
 }
+
+/// The research proxy for a plugin that needs the network: SomniQ's own
+/// setting (`ARIS_WEB_PROXY_URL`), never a proxy inherited from the shell
+/// that started SomniQ, which may carry a password. Only an http(s) address
+/// of host and port is passed.
+fn plugin_proxy_url() -> Option<String> {
+    let value = std::env::var("ARIS_WEB_PROXY_URL").ok()?;
+    let parsed = url::Url::parse(value.trim()).ok()?;
+    let plain = matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && matches!(parsed.path(), "" | "/")
+        && parsed.query().is_none()
+        && parsed.fragment().is_none();
+    plain.then(|| value.trim().trim_end_matches('/').to_string())
+}
+
+/// Where a plugin's Python bytecode goes, inside its data directory.
+pub(crate) const PLUGIN_PYCACHE_DIR: &str = ".pycache";
 
 fn apply_env(command: &mut Command, env: &BTreeMap<String, String>) {
     for (key, value) in env {

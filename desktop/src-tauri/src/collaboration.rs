@@ -87,6 +87,9 @@ pub(super) fn bind(
         );
 }
 
+/// Time a child has after its turn budget to deliver before it is cut off.
+const CHILD_DELIVERY_GRACE_SECS: u64 = 90;
+
 // No shells, file mutation, paid generation, arbitrary MCP or delegation.
 // The only coordination action separately added is send_message to /root.
 const CHILD_TOOLS: &[&str] = &[
@@ -146,6 +149,12 @@ pub(super) fn execute(
                 return Err("only this parent's children can be addressed".into());
             }
             let followup = name == "followup_task";
+            if followup {
+                // Waking an idle child takes a working slot, as a new one would.
+                host.control
+                    .ensure_can_start(&target.session_id)
+                    .map_err(|e| e.to_string())?;
+            }
             let receipt = host
                 .control
                 .send(SendRequest {
@@ -416,7 +425,12 @@ impl Host {
             .info(&handle.session_id)
             .and_then(|i| i.task)
             .ok_or("missing delegation contract")?;
-        let deadline = Instant::now() + Duration::from_secs(task.max_seconds);
+        // The turn's own time budget is `max_seconds`: then the child gets a
+        // delivery checkpoint and can still report and save what it found.
+        // Only after the grace period is it cut off. A deadline equal to the
+        // budget cancelled the child at the moment it should have delivered.
+        let deadline =
+            Instant::now() + Duration::from_secs(task.max_seconds + CHILD_DELIVERY_GRACE_SECS);
         let _binding = crate::chat_events::bind_session_event_dir(
             &handle.session_id,
             crate::agent_threads::agents_dir(&self.sessions_dir),
@@ -461,7 +475,7 @@ impl Host {
         };
         let policy =
             aris_chat::permission_policy_for_tools(self.tool_specs.clone(), self.permission);
-        let prompt=vec![format!("You are a read-only research child in {}. Complete only the delegated contract. Do not mutate files, run commands, contact people, spawn agents, change models or act as the formal Reviewer. Use send_message to target /root when you need to coordinate with your parent; this does not start a new parent turn. Use supplied evidence and read-only tools; report exact evidence locations, uncertainty and stopping conditions. Return a concise summary with findings, evidence and limitations. Stop at the contract's budget. Reason: {}",self.context.current_dir().display(),task.reason)];
+        let prompt=vec![format!("You are a read-only research child in {}. Complete only the delegated contract with the supplied evidence and your read-only tools; you are not the formal Reviewer. Use send_message to target /root when you need to coordinate with your parent; this does not start a new parent turn. Return a concise summary with findings, exact evidence locations and limitations, and stop at the contract's budget. Reason: {}",self.context.current_dir().display(),task.reason)];
         let runtime = aris_chat::build_conversation_runtime(
             session,
             self.config.clone(),
@@ -492,6 +506,13 @@ impl Host {
             ));
         self.publish();
         let started = Instant::now();
+        if self.app.is_some() && !cfg!(test) {
+            runtime = runtime.with_usage_listener(crate::usage_log::request_recorder(
+                crate::usage_log::usage_log_path(), &handle.session_id, turn, "subagent",
+                &self.model, &connection_label(&self.config), &executor_server_label(&self.config),
+                "", started,
+            ));
+        }
         let before = runtime.usage().cumulative_usage();
         let outcome = runtime.run_turn("Read the task and any additional messages from your mailbox; deliver the requested evidence.",None);
         let after = runtime.usage().cumulative_usage();
@@ -510,20 +531,6 @@ impl Host {
             "agent.usage",
             json!({"turnId":turn,"model":self.model,"usage":crate::chat_events::token_usage_to_value(usage)}),
         );
-        if self.app.is_some() {
-            let _ = crate::usage_log::append_turn_usage(
-                &handle.session_id,
-                turn,
-                "subagent",
-                &self.model,
-                &connection_label(&self.config),
-                &executor_server_label(&self.config),
-                &[usage],
-                &[],
-                started.elapsed().as_millis() as u64,
-                "",
-            );
-        }
         outcome.map(|_| ()).map_err(|e| e.to_string())
     }
 
@@ -552,6 +559,7 @@ impl runtime::EventSink for ChildSink {
                 "agent.turn.finished",
                 match outcome {
                     runtime::TurnOutcome::Completed => json!({"status":"completed"}),
+                    runtime::TurnOutcome::BudgetLimited | runtime::TurnOutcome::NeedsContinuation | runtime::TurnOutcome::Blocked => json!({"status":"paused", "reason":outcome.as_str()}),
                     runtime::TurnOutcome::Interrupted => json!({"status":"interrupted"}),
                     runtime::TurnOutcome::Failed { message } => {
                         json!({"status":"errored","reason":redact_review_evidence(message)})
@@ -621,6 +629,16 @@ impl aris_executor::StreamObserver for ChildObserver {
         self.cancel.load(Ordering::SeqCst)
             || self.parent_cancel.load(Ordering::SeqCst)
             || Instant::now() >= self.deadline
+    }
+    fn cancel_probe(&self) -> Option<aris_executor::CancelProbe> {
+        let cancel = Arc::clone(&self.cancel);
+        let parent_cancel = Arc::clone(&self.parent_cancel);
+        let deadline = self.deadline;
+        Some(Arc::new(move || {
+            cancel.load(Ordering::SeqCst)
+                || parent_cancel.load(Ordering::SeqCst)
+                || Instant::now() >= deadline
+        }))
     }
     fn on_tool_call(&mut self, id: &str, name: &str, _input: &str) -> Result<(), RuntimeError> {
         if self.is_cancelled() || !self.control.is_current_turn(&self.session, &self.turn) {
@@ -802,7 +820,18 @@ pub(super) fn review_evidence(
 }
 
 #[tauri::command]
-pub fn chat_agent_detail(
+pub async fn chat_agent_detail(
+    session_id: String,
+    project_id: Option<String>,
+    child_session_id: String,
+) -> Result<Value, String> {
+    crate::blocking::off_main_thread(move || {
+        chat_agent_detail_blocking(session_id, project_id, child_session_id)
+    })
+    .await
+}
+
+fn chat_agent_detail_blocking(
     session_id: String,
     project_id: Option<String>,
     child_session_id: String,
@@ -915,14 +944,17 @@ fn task_timeline(agents_dir: &Path, session_id: &str) -> Result<Vec<Value>, Stri
 }
 
 #[tauri::command]
-pub fn chat_agent_list(session_id: String, project_id: Option<String>) -> Result<Value, String> {
-    validate_session_id(&session_id)?;
-    let dir = chat_sessions_dir_for_project(project_id.as_deref())?;
-    let control = crate::agent_threads::control_for(&dir).ok_or("agent state unavailable")?;
-    control
-        .register_root(&session_id, project_id.as_deref())
-        .map_err(|e| e.to_string())?;
-    cards(&control, &session_id, &dir)
+pub async fn chat_agent_list(session_id: String, project_id: Option<String>) -> Result<Value, String> {
+    crate::blocking::off_main_thread(move || {
+        validate_session_id(&session_id)?;
+        let dir = chat_sessions_dir_for_project(project_id.as_deref())?;
+        let control = crate::agent_threads::control_for(&dir).ok_or("agent state unavailable")?;
+        control
+            .register_root(&session_id, project_id.as_deref())
+            .map_err(|e| e.to_string())?;
+        cards(&control, &session_id, &dir)
+    })
+    .await
 }
 
 #[tauri::command]

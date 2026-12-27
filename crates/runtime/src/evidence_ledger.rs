@@ -120,7 +120,19 @@ impl EvidenceLedger {
             .or_default() += 1;
         self.total_observations += 1;
 
-        let fingerprint = evidence_fingerprint(tool_name, output, is_error);
+        // Successful writes/checks on different concrete targets may all
+        // return the same receipt. Query wording and errors are not targets.
+        let fingerprint = evidence_fingerprint(tool_name, output, is_error).map(|hash| {
+            if !is_error && matches!(tool_name, "edit_file" | "write_file" | "append_file" | "multi_edit" | "NotebookExecute" | "LaTeXCompile" | "RetrievalEvidence") {
+                if let Ok(args) = serde_json::from_str::<Value>(input) {
+                    if let Some(key) = ["path", "file_path", "candidateId", "notebook"].iter()
+                        .find_map(|key| args.get(key)?.as_str()) {
+                        return digest(&format!("{key}\n{hash}"));
+                    }
+                }
+            }
+            hash
+        });
         let novelty = match fingerprint.as_ref() {
             None => {
                 self.empty_observations += 1;

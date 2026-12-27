@@ -94,13 +94,41 @@ pub trait StreamObserver: Send {
     fn is_cancelled(&self) -> bool {
         false
     }
+
+    /// A handle that answers [`Self::is_cancelled`] without the observer, so
+    /// a side request of the same turn (the compaction summarizer) stops when
+    /// the turn does. `None` when this observer is never cancelled.
+    fn cancel_probe(&self) -> Option<CancelProbe> {
+        None
+    }
 }
+
+/// A thread-safe "has this been cancelled?" check.
+pub type CancelProbe = Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub struct NoopStreamObserver;
 
 impl StreamObserver for NoopStreamObserver {}
 
+/// An observer that only reports cancellation, taken from `probe`.
+pub struct CancelProbeObserver(pub CancelProbe);
+
+impl StreamObserver for CancelProbeObserver {
+    fn is_cancelled(&self) -> bool {
+        (self.0)()
+    }
+
+    fn cancel_probe(&self) -> Option<CancelProbe> {
+        Some(Arc::clone(&self.0))
+    }
+}
+
 pub trait ExecutorTraceSink: Send + Sync {
+    /// Synchronous inspection only. Never log the request through this hook.
+    fn observe_send(&self, _protocol: &str, _body: &Value) {}
+    fn observe_result(&self, _ok: bool, _usage: Option<runtime::TokenUsage>) {}
+    /// A new continuation was committed, including fallback summaries.
+    fn observe_compaction(&self) {}
     fn record(&self, kind: &str, payload: Value);
 
     /// A narrow lifecycle signal that must remain available to interactive
@@ -129,6 +157,12 @@ struct ApiTraceSinkAdapter {
 }
 
 impl api::ApiTraceSink for ApiTraceSinkAdapter {
+    fn observe_send(&self, request: &api::MessageRequest) {
+        if let Ok(body) = serde_json::to_value(request) {
+            self.inner.observe_send("messages", &body);
+        }
+    }
+
     fn record(&self, kind: &str, payload: Value) {
         let retry_lifecycle_event = matches!(kind, "llm.retry" | "llm.request_adjusted");
         if wire_trace_enabled() {
@@ -404,6 +438,17 @@ pub enum ExecutorClient {
     OpenAI(OpenAIRuntimeClient),
 }
 
+impl ExecutorClient {
+    /// Ask for `level` instead of the chat's configured reasoning level.
+    #[must_use]
+    pub fn with_reasoning_level(self, level: &str) -> Self {
+        match self {
+            Self::Anthropic(client) => Self::Anthropic(client.with_reasoning_level(level)),
+            Self::OpenAI(client) => Self::OpenAI(client.with_reasoning_level(level)),
+        }
+    }
+}
+
 impl ApiClient for ExecutorClient {
     fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
         match self {
@@ -434,10 +479,23 @@ impl ApiClient for ExecutorClient {
         }
     }
 
+    fn set_prompt_cache_scope(&mut self, scope: u128) {
+        if let Self::OpenAI(client) = self {
+            client.set_prompt_cache_scope(scope);
+        }
+    }
+
     fn on_session_compacted(&mut self, removed_count: usize) {
         match self {
-            Self::Anthropic(_) => {}
+            Self::Anthropic(client) => client.on_session_compacted(removed_count),
             Self::OpenAI(client) => client.on_session_compacted(removed_count),
+        }
+    }
+
+    fn clone_for_parallel(&self) -> Option<Box<dyn ApiClient + Send>> {
+        match self {
+            Self::Anthropic(client) => client.clone_for_parallel(),
+            Self::OpenAI(client) => client.clone_for_parallel(),
         }
     }
 }
@@ -456,6 +514,9 @@ pub struct AnthropicRuntimeClient {
     trace_sink: Option<Arc<dyn ExecutorTraceSink>>,
     cache_message_prefix: bool,
     bounded_request: bool,
+    /// Reasoning level this client asks for instead of the global
+    /// `ARIS_REASONING_EFFORT`; see [`Self::with_reasoning_level`].
+    reasoning_level: Option<String>,
 }
 
 impl AnthropicRuntimeClient {
@@ -487,6 +548,7 @@ impl AnthropicRuntimeClient {
             trace_sink: None,
             cache_message_prefix: false,
             bounded_request: false,
+            reasoning_level: None,
         })
     }
 
@@ -506,6 +568,16 @@ impl AnthropicRuntimeClient {
         self.bounded_request = true;
         self
     }
+
+    /// Ask for `level` instead of the chat's configured reasoning level, still
+    /// narrowed to what the model accepts. See
+    /// [`OpenAIRuntimeClient::with_reasoning_level`].
+    #[must_use]
+    pub fn with_reasoning_level(mut self, level: &str) -> Self {
+        let level = level.trim().to_ascii_lowercase();
+        self.reasoning_level = (!level.is_empty()).then_some(level);
+        self
+    }
 }
 
 /// What one Anthropic request asks for in thinking. Earlier thinking blocks go
@@ -523,12 +595,28 @@ impl AnthropicThinkingPlan {
 }
 
 /// The thinking request for `model` at the configured level.
+#[cfg(test)]
+fn anthropic_thinking_plan(
+    model: &str,
+    max_tokens: u32,
+    messages: &[ConversationMessage],
+) -> AnthropicThinkingPlan {
+    anthropic_thinking_plan_at(
+        model,
+        &reasoning_effort::configured_level(),
+        max_tokens,
+        messages,
+    )
+}
+
+/// The thinking request for `model` at the level `wanted`.
 ///
 /// Claude 4.6 and later take adaptive thinking steered by effort; 4.7 and
 /// later answer the old `{"type": "enabled"}` shape with a 400, and the 5.x
 /// models think by default. Only 3.7 – 4.5 still need a manual budget.
-fn anthropic_thinking_plan(
+fn anthropic_thinking_plan_at(
     model: &str,
+    wanted: &str,
     max_tokens: u32,
     messages: &[ConversationMessage],
 ) -> AnthropicThinkingPlan {
@@ -536,8 +624,7 @@ fn anthropic_thinking_plan(
     let Some(mode) = reasoning_effort::claude_thinking(model) else {
         return AnthropicThinkingPlan::default();
     };
-    let Some(level) = reasoning_effort::closest_level(model, &reasoning_effort::configured_level())
-    else {
+    let Some(level) = reasoning_effort::closest_level(model, wanted) else {
         return AnthropicThinkingPlan::default();
     };
     match mode {
@@ -638,8 +725,7 @@ fn is_thinking_request_rejected(message: &str) -> bool {
 
 fn anthropic_open_error(error: &api::ApiError) -> RuntimeError {
     // Tag a "model unavailable on this account" failure (404 not_found_error
-    // from the initial POST) so the CLI can fall back from the default Opus
-    // 4.8 to 4.7.
+    // from the initial POST) so callers stop retrying the same model.
     if error.is_model_unavailable() {
         RuntimeError::model_unavailable(error.to_string())
     } else if openai::is_context_window_exceeded_error(&error.to_string()) {
@@ -653,6 +739,12 @@ fn anthropic_open_error(error: &api::ApiError) -> RuntimeError {
 }
 
 impl ApiClient for AnthropicRuntimeClient {
+    fn on_session_compacted(&mut self, _removed_count: usize) {
+        if let Some(sink) = &self.trace_sink {
+            sink.observe_compaction();
+        }
+    }
+
     fn set_session_id(&mut self, session_id: &str) {
         self.client = self
             .client
@@ -668,6 +760,33 @@ impl ApiClient for AnthropicRuntimeClient {
         self.cache_message_prefix = enabled;
     }
 
+    fn clone_for_parallel(&self) -> Option<Box<dyn ApiClient + Send>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let observer: Box<dyn StreamObserver> = match self.observer.cancel_probe() {
+            Some(probe) => Box::new(CancelProbeObserver(probe)),
+            None => Box::new(NoopStreamObserver),
+        };
+        Some(Box::new(Self {
+            runtime,
+            client: self.client.clone(),
+            model: self.model.clone(),
+            enable_tools: self.enable_tools,
+            tool_specs: self.tool_specs.clone(),
+            active_tool_names: self.active_tool_names.clone(),
+            max_tokens: self.max_tokens,
+            observer,
+            base_url: self.base_url.clone(),
+            send_betas: self.send_betas,
+            trace_sink: self.trace_sink.clone(),
+            cache_message_prefix: self.cache_message_prefix,
+            bounded_request: self.bounded_request,
+            reasoning_level: self.reasoning_level.clone(),
+        }))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
         let active_tool_specs =
@@ -675,7 +794,11 @@ impl ApiClient for AnthropicRuntimeClient {
         let thinking_plan = if self.bounded_request {
             AnthropicThinkingPlan::default()
         } else {
-            anthropic_thinking_plan(&self.model, self.max_tokens, &request.messages)
+            let wanted = self
+                .reasoning_level
+                .clone()
+                .unwrap_or_else(reasoning_effort::configured_level);
+            anthropic_thinking_plan_at(&self.model, &wanted, self.max_tokens, &request.messages)
         };
         let build_request = |plan: &AnthropicThinkingPlan| MessageRequest {
             model: self.model.clone(),
@@ -1001,6 +1124,12 @@ impl ApiClient for AnthropicRuntimeClient {
             );
             response_to_events(response, observer)
         });
+        if let Some(sink) = &self.trace_sink {
+            let usage = result.as_ref().ok().and_then(|events| events.iter().rev().find_map(|event| {
+                if let AssistantEvent::Usage(value) = event { Some(*value) } else { None }
+            }));
+            sink.observe_result(result.is_ok(), usage);
+        }
         match &result {
             Ok(events) => trace_record(
                 &self.trace_sink,

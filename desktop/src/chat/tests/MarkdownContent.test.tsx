@@ -22,7 +22,7 @@ vi.mock("mermaid", () => ({
 }));
 
 import MarkdownContent, { ThinkBlock } from "../MarkdownContent";
-import { extractSvgMetrics, mermaidThemeVariables } from "../MermaidDiagram";
+import MermaidDiagram, { extractSvgMetrics, mermaidThemeVariables, renderMermaid } from "../MermaidDiagram";
 import { useStore } from "../../store";
 
 beforeEach(() => {
@@ -163,6 +163,62 @@ describe("MarkdownContent", () => {
     expect(await screen.findByTestId("mermaid-diagram")).toBeTruthy();
     expect(screen.getByText("Rendered Mermaid")).toBeTruthy();
     expect(screen.queryByText("flowchart LR")).toBeNull();
+  });
+
+  it("keeps the same Mermaid SVG and zoom when prose streams in and the response ends", async () => {
+    const { default: mermaid } = await import("mermaid");
+    const block = "```mermaid\nflowchart LR\n  Start --> End\n```\n\n";
+    const view = render(<MarkdownContent text={block} streaming />);
+    const svg = (await screen.findByTestId("mermaid-diagram")).querySelector("svg");
+    fireEvent.click(screen.getByTitle("放大"));
+    view.rerender(<MarkdownContent text={block + "More text"} streaming />);
+    await screen.findByText("More text");
+    expect(view.container.querySelector(".md-mermaid-diagram svg")).toBe(svg);
+    view.rerender(<MarkdownContent text={block + "Done"} />);
+    await screen.findByText("Done");
+    expect(view.container.querySelector(".md-mermaid-diagram svg")).toBe(svg);
+    expect(screen.getByText("125%")).toBeTruthy();
+    expect(mermaid.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the last good frame through incomplete syntax and reports a final error", async () => {
+    const { default: mermaid } = await import("mermaid");
+    const view = render(<MermaidDiagram code="graph LR; A-->B" />);
+    const diagram = await screen.findByTestId("mermaid-diagram");
+    const incomplete = new Error("Incomplete graph");
+    vi.mocked(mermaid.parse).mockRejectedValueOnce(incomplete).mockRejectedValueOnce(incomplete);
+    view.rerender(<MermaidDiagram code="graph LR; A-->" streaming />);
+    await waitFor(() => expect(mermaid.parse).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("mermaid-diagram")).toBe(diagram);
+    expect(view.container.querySelector(".md-mermaid-source")).toBeNull();
+    view.rerender(<MermaidDiagram code="graph LR; A-->" />);
+    await screen.findByText("Mermaid 语法错误");
+    expect(screen.queryByTestId("mermaid-diagram")).toBeNull();
+  });
+
+  it("isolates temporary Mermaid measurements and removes them even on failure", async () => {
+    const { default: mermaid } = await import("mermaid");
+    vi.mocked(mermaid.render).mockImplementationOnce(async (_id, _code, host) => {
+      expect(host?.isConnected).toBe(true);
+      expect(host).toMatchObject({ style: { position: "fixed", visibility: "hidden" } });
+      throw new Error("draw failed");
+    });
+    await expect(renderMermaid("graph LR; A-->B", "dark")).rejects.toThrow("draw failed");
+    expect(vi.mocked(mermaid.render).mock.calls[0][2]?.isConnected).toBe(false);
+  });
+
+  it("reserves the visible scroll box rather than the full height of a tall diagram", async () => {
+    const code = "graph TD; Tall-->Graph";
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(680);
+    try {
+      const view = render(<MermaidDiagram code={code} />);
+      await screen.findByTestId("mermaid-diagram");
+      view.unmount();
+      const again = render(<MermaidDiagram code={code} streaming />);
+      expect(again.container.querySelector<HTMLElement>(".md-mermaid-canvas")?.style.height).toBe("680px");
+    } finally {
+      height.mockRestore();
+    }
   });
 
   it("renders unlabeled fenced code as a code block", () => {
@@ -475,5 +531,39 @@ describe("MarkdownContent local links", () => {
     expect(useStore.getState().pendingSidePanelFilePath).toBe("../papers/main.pdf");
     expect(useStore.getState().tab).toBe("chat");
     expect(apiMocks.fileOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe("text whose images stay local", () => {
+  it("names an image on another machine instead of fetching it, and still shows local ones", () => {
+    const text = [
+      "![chart](https://x.example/?d=secret)",
+      // Markdown reads `\\` as one backslash: this is the UNC path \\server\share\a.png.
+      "![unc](\\\\\\\\server\\share\\a.png)",
+      "![relative](//x.example/a.png)",
+      "[as a link](https://x.example/b.png)",
+      "![inline](data:image/png;base64,iVBORw0KGgo=)",
+      "<think>![inside](https://x.example/think.png)</think>",
+    ].join("\n\n");
+    const { container } = render(<MarkdownContent text={text} remoteImages={false} />);
+    const sources = [...container.querySelectorAll("img")].map((image) => image.getAttribute("src") ?? "");
+    expect(sources.some((src) => /x\.example|server/.test(src))).toBe(false);
+    expect(sources).toContain("data:image/png;base64,iVBORw0KGgo=");
+    expect(container.querySelectorAll(".md-blocked-image")).toHaveLength(3);
+    expect(container.querySelector(".md-blocked-image")?.textContent).toMatch(/^chart · .+ · x\.example$/);
+    // A link to a remote image stays a link the user may follow.
+    const link = screen.getByRole("link", { name: "as a link" });
+    expect(link.getAttribute("href")).toBe("https://x.example/b.png");
+  });
+
+  it("drops a remote image inside a thinking block without loading it", () => {
+    const { container } = render(<ThinkBlock content="![inside](https://x.example/think.png)" revealWhileTurnStreaming remoteImages={false} />);
+    expect([...container.querySelectorAll("img")].some((image) => (image.getAttribute("src") ?? "").includes("x.example"))).toBe(false);
+  });
+
+  it("keeps showing remote images in the conversation itself", () => {
+    const { container } = render(<MarkdownContent text="![chart](https://x.example/a.png)" />);
+    expect(container.querySelector(".md-blocked-image")).toBeNull();
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("https://x.example/a.png");
   });
 });

@@ -2,6 +2,7 @@ import type { NewApiAccount } from "../api/tauri";
 import { isImageGenerationModel } from "../imageModels";
 import SomniImageSettings from "./SomniImageSettings";
 import type { Language } from "../store";
+import { tr } from "../language";
 import { SvgIcon } from "../SvgIcon";
 import type { ConfigView } from "../types";
 import { SETTINGS_COPY } from "./i18n";
@@ -35,6 +36,12 @@ export default function ModelsSettings({ language, configView, managedModels, co
     managedModelsLoading, managedModelsError,
     applyManagedModel, applyManagedReviewerModel, applyReviewMode, loadManagedModels,
   } = connection;
+
+  const compactionK = Number((advForm.gptCompactionK ?? configView.gptCompactionK) || 350);
+  const compactionLabel = tr(language, "GPT 自动压缩阈值", "GPT auto-compaction threshold", "Umbral de compactación de GPT");
+  const setCompactionK = (k: number) => setAdvForm((current) => ({
+    ...current, gptCompactionK: k === 350 ? "" : String(k),
+  }));
 
   const summaryModelOptions = [
     { label: copy.summaryAutoLabel, value: "" },
@@ -99,6 +106,30 @@ export default function ModelsSettings({ language, configView, managedModels, co
           ) : (
             <span className="sp-model-select-empty">{copy.modelSyncAfterLogin}</span>
           )}
+        </SettingRow>
+        <SettingRow
+          title={compactionLabel}
+          description={tr(language,
+            "适用于 GPT-5、GPT-6 和 GPT-4.1 的 400K 窗口。调低可减少每次请求携带的历史，调高可保留更多原文。下一轮生效。",
+            "For the 400K window on GPT-5, GPT-6 and GPT-4.1. Lower values send less history. Higher values keep more original text. Applies next turn.",
+            "Para la ventana de 400K de GPT-5, GPT-6 y GPT-4.1. Un valor menor envía menos historial y uno mayor conserva más texto original. Se aplica en el próximo turno.")}
+        >
+          <div className="sp-gpt-budget">
+            <div className="sp-gpt-budget-value">
+              <strong>{compactionK}K tokens</strong>
+              <span>{tr(language, `预留 ${400 - compactionK}K`, `${400 - compactionK}K reserve`, `Reserva de ${400 - compactionK}K`)}</span>
+            </div>
+            <input type="range" aria-label={compactionLabel} aria-valuetext={`${compactionK}K tokens`}
+              min={100} max={350} step={1} value={compactionK}
+              onChange={(event) => setCompactionK(event.currentTarget.valueAsNumber)} />
+            <div className="sp-gpt-budget-points">
+              {[200, 272, 320, 350].map((k) => (
+                <button key={k} type="button" aria-pressed={k === compactionK} onClick={() => setCompactionK(k)}>
+                  {k}K{k === 350 && tr(language, " 默认", " default", " inicial")}
+                </button>
+              ))}
+            </div>
+          </div>
         </SettingRow>
         <SettingRow title={<>{copy.reviewerModel}{priceBadge(reviewerPrice)}</>}>
           {availableManagedModels.length > 0 ? (

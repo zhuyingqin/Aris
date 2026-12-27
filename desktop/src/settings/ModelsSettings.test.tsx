@@ -22,6 +22,20 @@ function renderModels() {
 }
 
 describe("model settings prices", () => {
+  it("offers GPT reference points, a custom threshold and a reset to the model default", () => {
+    vi.mocked(useModelPricing).mockReturnValue(pricingState());
+    const connection = renderModels();
+    const slider = screen.getByRole("slider", { name: "GPT 自动压缩阈值" }) as HTMLInputElement;
+    expect(slider.value).toBe("350");
+    expect(screen.getByText("预留 50K")).toBeTruthy();
+    for (const k of [200, 272, 320]) fireEvent.click(screen.getByRole("button", { name: `${k}K` }));
+    fireEvent.change(slider, { target: { value: "301" } });
+    fireEvent.click(screen.getByRole("button", { name: "350K 默认" }));
+    const edits = vi.mocked(connection.setAdvForm).mock.calls.map(([update]) =>
+      typeof update === "function" ? update({}).gptCompactionK : update.gptCompactionK);
+    expect(edits).toEqual(["200", "272", "320", "301", ""]);
+  });
+
   it("prices both roles and keeps their model selections independent", () => {
     vi.mocked(useModelPricing).mockReturnValue(pricingState());
     const connection = renderModels();

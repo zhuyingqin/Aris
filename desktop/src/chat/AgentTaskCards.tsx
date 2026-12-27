@@ -8,9 +8,9 @@ import "./AgentTaskCards.css";
 export { agentTaskName } from "./agentTaskPresentation";
 
 export const agentTaskLabels = {
-  cn: { pending_init: "排队", running: "运行中", waiting: "等待中", completed: "已完成", errored: "失败", interrupted: "已停止", shutdown: "已停止" },
-  en: { pending_init: "Queued", running: "Running", waiting: "Waiting", completed: "Completed", errored: "Failed", interrupted: "Stopped", shutdown: "Stopped" },
-  es: { pending_init: "En cola", running: "En ejecución", waiting: "En espera", completed: "Completado", errored: "Falló", interrupted: "Detenido", shutdown: "Detenido" },
+  cn: { pending_init: "排队", running: "运行中", waiting: "等待中", paused: "已暂停", completed: "已完成", errored: "失败", interrupted: "已停止", shutdown: "已停止" },
+  en: { pending_init: "Queued", running: "Running", waiting: "Waiting", paused: "Paused", completed: "Completed", errored: "Failed", interrupted: "Stopped", shutdown: "Stopped" },
+  es: { pending_init: "En cola", running: "En ejecución", waiting: "En espera", paused: "En pausa", completed: "Completado", errored: "Falló", interrupted: "Detenido", shutdown: "Detenido" },
 };
 
 export function isAgentTaskActive(agent: AgentTaskCard): boolean {

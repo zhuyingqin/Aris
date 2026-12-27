@@ -22,6 +22,37 @@ pub struct SomniImageSettings {
     pub model: Option<String>,
     pub models: Vec<String>,
     pub available: bool,
+    /// Resolution used when a request does not name one (Chat tool default,
+    /// new figure default). Always a size the selected model accepts.
+    pub size: String,
+    /// Default quality tier; `auto` sends no `quality`, as before this setting.
+    pub quality: String,
+}
+
+/// A saved size the current model cannot take falls back to the default, so
+/// switching to an older model never turns every request into an error.
+fn size_for_model(model: Option<&str>, requested: Option<&str>) -> String {
+    requested
+        .map(str::trim)
+        .filter(|size| model.is_some_and(|model| api::validate_image_size(model, size).is_ok()))
+        .unwrap_or(api::DEFAULT_IMAGE_SIZE)
+        .to_string()
+}
+
+/// Same fallback for quality: `xhigh`/`max` saved under a 2.5/2.6 model
+/// becomes `auto` after switching to `gpt-image-2`, never an HTTP 400.
+fn quality_for_model(model: Option<&str>, requested: Option<&str>) -> String {
+    requested
+        .map(str::trim)
+        .filter(|quality| model.is_some_and(|model| api::validate_image_quality(model, quality).is_ok()))
+        .unwrap_or("auto")
+        .to_string()
+}
+
+/// `auto` is the service default; omitting it keeps the request body identical
+/// to the one sent before quality was configurable.
+fn request_quality(quality: &str) -> Option<String> {
+    (quality != "auto").then(|| quality.to_string())
 }
 
 fn settings_from_object(obj: &Map<String, Value>) -> SomniImageSettings {
@@ -56,11 +87,21 @@ fn settings_from_object(obj: &Map<String, Value>) -> SomniImageSettings {
     let available = enabled
         && model.as_ref().is_some_and(|model| models.contains(model))
         && managed_credentials(obj).is_ok();
+    let size = size_for_model(
+        model.as_deref(),
+        obj.get("somni_image_size").and_then(Value::as_str),
+    );
+    let quality = quality_for_model(
+        model.as_deref(),
+        obj.get("somni_image_quality").and_then(Value::as_str),
+    );
     SomniImageSettings {
         enabled,
         model,
         models,
         available,
+        size,
+        quality,
     }
 }
 
@@ -89,6 +130,8 @@ pub fn somni_image_settings() -> SomniImageSettings {
 pub fn somni_image_settings_set(
     enabled: bool,
     model: Option<String>,
+    size: Option<String>,
+    quality: Option<String>,
 ) -> Result<SomniImageSettings, String> {
     let settings = somni_image_settings();
     if let Some(model) = model.as_deref().filter(|model| !model.trim().is_empty()) {
@@ -100,7 +143,18 @@ pub fn somni_image_settings_set(
             return Err(runtime::ui_lang::tr_static("所选绘图模型不在当前账号的可用模型列表中，请先同步模型。", "The selected drawing model is not available to this account. Sync your models first.", "El modelo de dibujo elegido no está disponible para esta cuenta. Sincroniza primero los modelos.").into());
         }
     }
-    config::set_somni_image_preferences(enabled, model)?;
+    // Absent keeps the saved size; validate against the model being saved.
+    let size = size.map(|size| size.trim().to_string()).filter(|size| !size.is_empty());
+    let quality = quality.map(|quality| quality.trim().to_string()).filter(|quality| !quality.is_empty());
+    let target = model.as_deref().map(str::trim).filter(|m| !m.is_empty())
+        .or(settings.model.as_deref()).unwrap_or("gpt-image-2");
+    if let Some(size) = &size {
+        api::validate_image_size(target, size)?;
+    }
+    if let Some(quality) = &quality {
+        api::validate_image_quality(target, quality)?;
+    }
+    config::set_somni_image_preferences(enabled, model, size, quality)?;
     Ok(somni_image_settings())
 }
 
@@ -116,7 +170,9 @@ pub(crate) struct PreparedFigureImage {
     request: ImageGenerationRequest,
 }
 
-pub(crate) fn prepare_figure_image(prompt: String, model: Option<String>) -> Result<PreparedFigureImage, String> {
+/// `size`/`quality` are the task's frozen choices; `None` keeps the historical
+/// 1024×1024 with no `quality` for tasks created before they were selectable.
+pub(crate) fn prepare_figure_image(prompt: String, model: Option<String>, size: Option<String>, quality: Option<String>) -> Result<PreparedFigureImage, String> {
     let object = config::load_object();
     let settings = settings_from_object(&object);
     if !settings.available { return Err("SomniImage is not available; configure it in Settings or import an image".into()); }
@@ -127,7 +183,9 @@ pub(crate) fn prepare_figure_image(prompt: String, model: Option<String>) -> Res
         model: model.clone(), provider: "somni-image".into(), endpoint: base.clone(), transport: "images_generations".into(),
         signature: runtime::figures::hash(format!("image|{model}|{base}|figure-image-v1").as_bytes()),
     };
-    let request = ImageGenerationRequest { model, prompt, size: "1024x1024".into(), quality: None, n: 1 };
+    let size = size.unwrap_or_else(|| api::DEFAULT_IMAGE_SIZE.into());
+    let quality = quality.as_deref().and_then(request_quality);
+    let request = ImageGenerationRequest { model, prompt, size, quality, n: 1 };
     request.validate()?;
     Ok(PreparedFigureImage { identity, client: ImageApiClient::new(&base, key)?, request })
 }
@@ -156,12 +214,12 @@ impl PreparedFigureImage {
         let result = runtime.block_on(generate_with_cancel(&self.client, &self.request, Vec::new(), &cancelled))?;
         let run_id: String = rand::thread_rng().sample_iter(&Alphanumeric).take(24).map(char::from).collect();
         let directory = runtime::figures::directory(&workspace, figure_id)?;
-        save_result_in_directory(&workspace, &directory, &run_id, &self.request, &[], result)
+        save_result_in_directory(&workspace, &directory, &run_id, &self.request, &[], &[], result)
     }
 }
 
-pub(crate) fn prepare_figure_edit(prompt: String, model: Option<String>) -> Result<PreparedFigureImage, String> {
-    let mut prepared = prepare_figure_image(prompt, model)?;
+pub(crate) fn prepare_figure_edit(prompt: String, model: Option<String>, quality: Option<String>) -> Result<PreparedFigureImage, String> {
+    let mut prepared = prepare_figure_image(prompt, model, None, quality)?;
     prepared.request.size = "auto".into();
     prepared.identity.transport = "images_edits".into();
     Ok(prepared)
@@ -210,15 +268,28 @@ pub(crate) fn execute_tool(
     if !workspace.is_dir() {
         return Err(runtime::ui_lang::tr_static("绘图需要有效的当前项目目录。", "Drawing needs a valid current project folder.", "Para dibujar hace falta una carpeta de proyecto actual válida.").into());
     }
+    // The model names a size only when the user asked; otherwise the user's
+    // Settings choice applies (checked again below against this model).
+    let size = input
+        .size
+        .map(|size| size.trim().to_string())
+        .filter(|size| !size.is_empty())
+        .unwrap_or_else(|| size_for_model(Some(&model), Some(&settings.size)));
+    // Same rule for quality: the Settings default unless the user asked.
+    let quality = input
+        .quality
+        .map(|quality| quality.trim().to_string())
+        .filter(|quality| !quality.is_empty())
+        .or_else(|| request_quality(&quality_for_model(Some(&model), Some(&settings.quality))));
     let request = ImageGenerationRequest {
         model,
         prompt: input.prompt.trim().into(),
-        size: input.size.unwrap_or_else(|| "1024x1024".into()),
-        quality: input.quality,
+        size,
+        quality,
         n: input.n,
     };
     request.validate()?;
-    let references = reference_images(&workspace, &input.files)?;
+    let (references, uploads) = reference_images(&workspace, &input.files)?;
     let client = ImageApiClient::new(&base, key)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -227,16 +298,42 @@ pub(crate) fn execute_tool(
     let result = runtime.block_on(generate_with_cancel(
         &client, &request, references, &cancelled,
     ))?;
-    if cancelled.load(Ordering::SeqCst) {
-        return Err(runtime::ui_lang::tr_static("绘图任务已取消。", "The drawing task was canceled.", "Se canceló la tarea de dibujo.").into());
-    }
     let run_id: String = rand::thread_rng()
         .sample_iter(&Alphanumeric)
         .take(24)
         .map(char::from)
         .collect();
-    save_result(&workspace, &run_id, &request, &input.files, result)
-        .and_then(|result| serde_json::to_string_pretty(&result).map_err(|error| error.to_string()))
+    finish_generation(&workspace, &run_id, &request, &input.files, &uploads, result, &cancelled)
+}
+
+/// The service has returned (and billed) these images. A cancel that lands
+/// after that point must not discard them: save first, then report the cancel
+/// with the saved paths so the user can still find what they paid for.
+fn finish_generation(
+    workspace: &Path,
+    run_id: &str,
+    request: &ImageGenerationRequest,
+    files: &[String],
+    uploads: &[Value],
+    result: api::ImageGenerationResult,
+    cancelled: &AtomicBool,
+) -> Result<String, String> {
+    let output = save_result(workspace, run_id, request, files, uploads, result)?;
+    if cancelled.load(Ordering::SeqCst) {
+        let paths = output["images"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|image| image["path"].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(runtime::tr!(
+            "绘图任务已取消，但服务器已返回图片，已保存到：{paths}",
+            "The drawing task was canceled after the service returned images; they were saved to: {paths}",
+            "La tarea de dibujo se canceló después de que el servicio devolviera las imágenes; se guardaron en: {paths}"
+        ));
+    }
+    serde_json::to_string_pretty(&output).map_err(|error| error.to_string())
 }
 
 async fn generate_with_cancel(
@@ -258,14 +355,19 @@ async fn wait_for_cancel(cancelled: &AtomicBool) {
     }
 }
 
-fn reference_images(workspace: &Path, files: &[String]) -> Result<Vec<ImageReference>, String> {
+/// Project references, downscaled to `api::REFERENCE_MAX_EDGE` before upload.
+/// The second value records each upload for `generation.json`, so the audit
+/// shows when the service saw a smaller copy than the project file.
+fn reference_images(workspace: &Path, files: &[String]) -> Result<(Vec<ImageReference>, Vec<Value>), String> {
     if files.len() > 16 {
         return Err(runtime::ui_lang::tr_static("每次最多使用 16 张项目内参考图片。", "Use at most 16 reference images from the project at a time.", "Usa como máximo 16 imágenes de referencia del proyecto cada vez.").into());
     }
     let mut total = 0_u64;
-    files
+    let mut uploads = Vec::with_capacity(files.len());
+    let references = files
         .iter()
-        .map(|file| {
+        .enumerate()
+        .map(|(index, file)| {
             let path = workspace
                 .join(file)
                 .canonicalize()
@@ -280,14 +382,19 @@ fn reference_images(workspace: &Path, files: &[String]) -> Result<Vec<ImageRefer
             if size > api::MAX_IMAGE_BYTES as u64 || total > 64 * 1024 * 1024 {
                 return Err(runtime::ui_lang::tr_static("参考图片过大；单张最多 32 MB，总计最多 64 MB。", "Reference images are too large: at most 32 MB each and 64 MB in total.", "Las imágenes de referencia son demasiado grandes: como máximo 32 MB cada una y 64 MB en total.").into());
             }
-            let image =
+            let original =
                 api::validate_image_bytes(fs::read(&path).map_err(|error| error.to_string())?)?;
+            let (width, height) = (original.width, original.height);
+            let (image, resized) = api::downscale_reference(original, api::REFERENCE_MAX_EDGE)?;
+            uploads.push(json!({ "path": file, "width": width, "height": height,
+                "uploadWidth": image.width, "uploadHeight": image.height, "resized": resized }));
             Ok(ImageReference {
-                name: format!("reference-{}.{}", total, image.extension),
+                name: format!("reference-{}.{}", index + 1, image.extension),
                 image,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((references, uploads))
 }
 
 fn artifact_directory(workspace: &Path, run_id: &str) -> Result<PathBuf, String> {
@@ -313,10 +420,11 @@ fn save_result(
     run_id: &str,
     request: &ImageGenerationRequest,
     files: &[String],
+    uploads: &[Value],
     result: api::ImageGenerationResult,
 ) -> Result<Value, String> {
     let directory = artifact_directory(workspace, run_id)?;
-    save_result_in_directory(workspace, &directory, run_id, request, files, result)
+    save_result_in_directory(workspace, &directory, run_id, request, files, uploads, result)
 }
 
 fn save_result_in_directory(
@@ -325,20 +433,34 @@ fn save_result_in_directory(
     run_id: &str,
     request: &ImageGenerationRequest,
     files: &[String],
+    uploads: &[Value],
     result: api::ImageGenerationResult,
 ) -> Result<Value, String> {
     let mut images = Vec::new();
+    let mut shortfall = None;
     for (index, image) in result.images.into_iter().enumerate() {
         let path = directory.join(format!("image-{}.{}", index + 1, image.extension));
         fs::write(&path, &image.bytes).map_err(|error| runtime::tr!("保存生成图片失败：{error}", "Saving the generated image failed: {error}", "No se pudo guardar la imagen generada: {error}"))?;
+        if shortfall.is_none() && api::resolution_shortfall(&request.size, (image.width, image.height)) {
+            shortfall = Some((image.width, image.height));
+        }
         images.push(json!({ "path": path.strip_prefix(workspace).map_err(|error| error.to_string())?.to_string_lossy().replace('\\', "/"),
             "width": image.width, "height": image.height, "sizeBytes": image.bytes.len(),
             "mimeType": image.mime_type, "sha256": format!("{:x}", Sha256::digest(&image.bytes)),
             "revisedPrompt": image.revised_prompt }));
     }
+    // The gateway may silently cap resolution (the Plus channel returned
+    // ~1.57 MP for every size). Say so instead of letting a 4K request pass
+    // as a 4K result; the chat model reads this field from the tool output.
+    let size_note = shortfall.map(|(width, height)| runtime::tr!(
+        "请求尺寸为 {}，绘图服务实际返回 {width}×{height}；当前通道可能限制了输出分辨率，请如实告知用户实际尺寸。",
+        "Requested {} but the drawing service returned {width}×{height}; the current channel may cap output resolution. Tell the user the actual size.",
+        "Se pidió {} pero el servicio de dibujo devolvió {width}×{height}; el canal actual puede limitar la resolución. Indica al usuario el tamaño real.",
+        request.size.replace('x', "×")
+    ));
     let output = json!({ "provider": "somni", "status": "completed", "requestId": run_id,
         "model": request.model, "prompt": request.prompt, "size": request.size, "quality": request.quality,
-        "referenceFiles": files, "images": images, "usage": result.usage,
+        "referenceFiles": files, "referenceUploads": uploads, "images": images, "sizeNote": size_note, "usage": result.usage,
         "createdAt": runtime::now_iso8601() });
     runtime::write_file_atomically(
         &directory.join("generation.json"),

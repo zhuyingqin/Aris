@@ -13,6 +13,143 @@ pub fn is_image_generation_model(model: &str) -> bool {
     model.trim().to_ascii_lowercase().starts_with("gpt-image-")
 }
 
+/// Sizes every GPT Image model accepts. `gpt-image-1*` accepts nothing else.
+pub const LEGACY_IMAGE_SIZES: [&str; 4] = ["auto", "1024x1024", "1536x1024", "1024x1536"];
+/// Same as the prior hard-coded default, so leaving it unset costs the same.
+pub const DEFAULT_IMAGE_SIZE: &str = "1024x1024";
+const MAX_IMAGE_EDGE: u32 = 3840;
+const MIN_IMAGE_PIXELS: u64 = 655_360;
+const MAX_IMAGE_PIXELS: u64 = 8_294_400;
+
+/// `gpt-image-2` and later accept custom `WxH`; earlier models only presets.
+#[must_use]
+pub fn supports_custom_image_size(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    is_image_generation_model(&model) && !model.starts_with("gpt-image-1")
+}
+
+/// `WxH` with plain decimal edges; `auto` and malformed text give `None`.
+#[must_use]
+pub fn parse_image_size(size: &str) -> Option<(u32, u32)> {
+    let (width, height) = size.trim().split_once('x')?;
+    let edge = |text: &str| {
+        (!text.is_empty() && text.len() <= 5 && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u32>().ok())
+            .flatten()
+    };
+    Some((edge(width)?, edge(height)?))
+}
+
+/// Applies the documented GPT Image size rules before a paid submission:
+/// multiples of 16, longest edge ≤ 3840, ratio ≤ 3:1, 655,360–8,294,400 pixels.
+pub fn validate_image_size(model: &str, size: &str) -> Result<(), String> {
+    if LEGACY_IMAGE_SIZES.contains(&size) {
+        return Ok(());
+    }
+    if !supports_custom_image_size(model) {
+        return Err(runtime::ui_lang::tr_static("该绘图模型只支持 1024×1024、1536×1024、1024×1536 或自动尺寸。", "This drawing model supports only 1024×1024, 1536×1024, 1024×1536 or automatic size.", "Este modelo de dibujo solo admite 1024×1024, 1536×1024, 1024×1536 o tamaño automático.").into());
+    }
+    let valid = parse_image_size(size).is_some_and(|(width, height)| {
+        let pixels = u64::from(width) * u64::from(height);
+        width % 16 == 0
+            && height % 16 == 0
+            && width.max(height) <= MAX_IMAGE_EDGE
+            && width.max(height) <= 3 * width.min(height)
+            && (MIN_IMAGE_PIXELS..=MAX_IMAGE_PIXELS).contains(&pixels)
+    });
+    if valid {
+        Ok(())
+    } else {
+        Err(runtime::ui_lang::tr_static("不支持的图片尺寸：宽高须为 16 的倍数，长边不超过 3840，长宽比不超过 3:1，总像素在 65.5 万到 829 万之间。", "Unsupported image size: both edges must be multiples of 16, the longest edge at most 3840, the aspect ratio at most 3:1, and the total between 655,360 and 8,294,400 pixels.", "Tamaño de imagen no compatible: ambos lados deben ser múltiplos de 16, el lado mayor de 3840 como máximo, la proporción de 3:1 como máximo y el total entre 655.360 y 8.294.400 píxeles.").into())
+    }
+}
+
+/// Quality tiers every GPT Image model accepts; `auto` lets the service pick.
+pub const IMAGE_QUALITIES: [&str; 4] = ["auto", "low", "medium", "high"];
+/// Extra tiers documented only for `gpt-image-2.5`, `2.6` and later.
+pub const EXTENDED_IMAGE_QUALITIES: [&str; 2] = ["xhigh", "max"];
+
+/// `gpt-image-2.5-*` and newer accept `xhigh`/`max`; `gpt-image-2` and
+/// `gpt-image-1*` reject them with HTTP 400.
+#[must_use]
+pub fn supports_extended_image_quality(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    let Some(version) = model.strip_prefix("gpt-image-") else {
+        return false;
+    };
+    let number = |text: &str| {
+        let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    };
+    let Some(major) = number(version) else {
+        return false;
+    };
+    let minor = version
+        .strip_prefix(&major.to_string())
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(number)
+        .unwrap_or(0);
+    (major, minor) >= (2, 5)
+}
+
+pub fn validate_image_quality(model: &str, quality: &str) -> Result<(), String> {
+    if IMAGE_QUALITIES.contains(&quality)
+        || (EXTENDED_IMAGE_QUALITIES.contains(&quality) && supports_extended_image_quality(model))
+    {
+        Ok(())
+    } else if EXTENDED_IMAGE_QUALITIES.contains(&quality) {
+        Err(runtime::ui_lang::tr_static("该绘图模型不支持“极高/最高”画质，请选择低、中、高或自动。", "This drawing model does not support xhigh/max quality. Choose low, medium, high or auto.", "Este modelo de dibujo no admite la calidad xhigh/max. Elige baja, media, alta o automática.").into())
+    } else {
+        Err(runtime::ui_lang::tr_static("不支持的图片质量。", "Unsupported image quality.", "Calidad de imagen no compatible.").into())
+    }
+}
+
+/// Longest edge uploaded for a reference image. The service compresses inputs
+/// to roughly 1.5 MP anyway; larger uploads only add transfer time and
+/// timeout risk on a paid request.
+pub const REFERENCE_MAX_EDGE: u32 = 2048;
+
+/// Downscale a reference whose longest edge exceeds `max_edge`, keeping its
+/// ratio. JPEG stays JPEG (q90); PNG/WebP become PNG so transparency survives.
+/// Returns the input unchanged (and `false`) when it is already small enough.
+pub fn downscale_reference(image: GeneratedImage, max_edge: u32) -> Result<(GeneratedImage, bool), String> {
+    if max_edge == 0 || image.width.max(image.height) <= max_edge {
+        return Ok((image, false));
+    }
+    let pixels = ::image::load_from_memory(&image.bytes)
+        .map_err(|e| e.to_string())?
+        .resize(max_edge, max_edge, ::image::imageops::FilterType::Lanczos3);
+    let mut output = Cursor::new(Vec::new());
+    if image.mime_type == "image/jpeg" {
+        ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 90)
+            .encode_image(&pixels.to_rgb8())
+            .map_err(|e| e.to_string())?;
+    } else {
+        pixels
+            .write_to(&mut output, ::image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+    }
+    let mut resized = validate_image_bytes(output.into_inner())?;
+    resized.revised_prompt = image.revised_prompt;
+    Ok((resized, true))
+}
+
+/// When the returned image is materially smaller than, or shaped differently
+/// from, the requested size. Larger results at the same ratio are fine: the
+/// gateway documented 1024×1024 returning 1254×1254.
+#[must_use]
+pub fn resolution_shortfall(requested: &str, returned: (u32, u32)) -> bool {
+    let Some((width, height)) = parse_image_size(requested) else {
+        return false;
+    };
+    let wanted = u64::from(width) * u64::from(height);
+    let got = u64::from(returned.0) * u64::from(returned.1);
+    // Ratio check without floats: |w1·h2 − w2·h1| ≤ 3% of w1·h2.
+    let left = u64::from(width) * u64::from(returned.1);
+    let right = u64::from(returned.0) * u64::from(height);
+    got * 10 < wanted * 9 || left.abs_diff(right) * 100 > left.max(right) * 3
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImageGenerationRequest {
     pub model: String,
@@ -31,18 +168,9 @@ impl ImageGenerationRequest {
         if self.prompt.trim().is_empty() || self.prompt.len() > 120_000 {
             return Err(runtime::ui_lang::tr_static("绘图提示词不能为空，且不能超过 120000 字节。", "The drawing prompt must not be empty or longer than 120000 bytes.", "La instrucción de dibujo no puede estar vacía ni superar los 120000 bytes.").into());
         }
-        if !matches!(
-            self.size.as_str(),
-            "auto" | "1024x1024" | "1536x1024" | "1024x1536"
-        ) {
-            return Err(runtime::ui_lang::tr_static("不支持的图片尺寸。", "Unsupported image size.", "Tamaño de imagen no compatible.").into());
-        }
-        if self
-            .quality
-            .as_deref()
-            .is_some_and(|quality| !matches!(quality, "auto" | "low" | "medium" | "high"))
-        {
-            return Err(runtime::ui_lang::tr_static("不支持的图片质量。", "Unsupported image quality.", "Calidad de imagen no compatible.").into());
+        validate_image_size(&self.model, &self.size)?;
+        if let Some(quality) = self.quality.as_deref() {
+            validate_image_quality(&self.model, quality)?;
         }
         if !(1..=4).contains(&self.n) {
             return Err(runtime::ui_lang::tr_static("每次可生成 1 到 4 张图片。", "You can generate 1 to 4 images at a time.", "Puedes generar de 1 a 4 imágenes cada vez.").into());

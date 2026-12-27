@@ -150,7 +150,7 @@ export function useIndependentReview(sessionId: string, projectId?: string) {
           ...entry.payload,
           attempt: logicalAttempt,
         });
-        if (entry.payload.phase === "complete") activeLogicalAttempt = undefined;
+        if (entry.payload.phase === "complete" || entry.payload.phase === "paused") activeLogicalAttempt = undefined;
       }
       if (!restored) return;
       setStates((current) => {

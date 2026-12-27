@@ -721,6 +721,11 @@ fn project_review_checkpoint_requires_a_completed_assistant_turn() {
         chat_ui_session_review_checkpoint(&completed),
         (Some("question-6".to_string()), true)
     );
+    for (field, value) in [("outcome", json!("blocked")), ("stopped", json!(true)), ("error", json!("failed"))] {
+        let mut paused = completed.clone();
+        paused["turns"][1][field] = value;
+        assert!(!chat_ui_session_review_checkpoint(&paused).1);
+    }
 }
 
 #[test]

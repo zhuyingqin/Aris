@@ -16,7 +16,9 @@ import type { PreferenceSave } from "./usePreferenceSave";
 import { GENERAL_PAGE_COPY } from "./generalPageCopy";
 import { UI_COLOR_PRESETS } from "../uiColors";
 import "./GeneralSettings.css";
+import OcrModelSettings from "./OcrModelSettings";
 import ScreenshotShortcutSettings from "./ScreenshotShortcutSettings";
+import TurnDoneNoticeSettings from "./TurnDoneNoticeSettings";
 import AppearanceSettings from "./AppearanceSettings";
 import { useAppearance } from "../appearance";
 import { selectAccentPreset } from "../appearanceTransfer";
@@ -152,6 +154,7 @@ export default function GeneralSettings({
             aria-checked={!hideWorkflows} onClick={() => void preferences.save("workflows", () => setHideWorkflows(!hideWorkflows, { requirePersistence: true }))}><span /></button>
         </SettingRow>
         <ScreenshotShortcutSettings language={language} />
+        <TurnDoneNoticeSettings language={language} />
         <SettingRow title={copy.localBehaviorTitle} description={pageCopy.memoryDescription}>
           <SettingsChoice label={copy.localBehaviorTitle} value={memoryApproval ? "confirm" : "auto"}
             disabled={memorySaveState === "saving"} options={[
@@ -162,6 +165,8 @@ export default function GeneralSettings({
           message={memorySaveState === "error" ? `${pageCopy.saveFailed} ${memorySaveError}` : memorySaveState === "saving" ? pageCopy.saving : pageCopy.saved}
           retryLabel={pageCopy.retry} onRetry={() => void retryMemoryWriteApproval()} />
       </SettingsSection>
+
+      {isTauri() && <OcrModelSettings language={language} />}
 
       <details className="settings-advanced">
         <summary><span>{pageCopy.advanced}</span><SvgIcon name="chevronDown" size={14} /></summary>

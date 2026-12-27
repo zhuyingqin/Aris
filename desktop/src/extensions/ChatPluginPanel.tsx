@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { PLUGIN_PANEL_CHANGED_EVENT, pluginsUiStateGet, pluginsUiStateUpdate, samePluginProject, type ActiveUiPanel, type PluginPanelChange, type UiAction, type UiPanelState, type UiTodo } from "../api/plugins";
+import { PLUGIN_PANEL_CHANGED_EVENT, pluginsUiCancelTool, pluginsUiRunTool, pluginsUiStateGet, pluginsUiStateUpdate, samePluginProject, type ActiveUiPanel, type PluginPanelChange, type UiAction, type UiPanelState, type UiTodo } from "../api/plugins";
+import { hasNativeBackend } from "../api/transport";
 import { SvgIcon } from "../SvgIcon";
 import type { Language } from "../store";
 import type { ChatTodoItem } from "../types";
-import { DataWidgetView, isDataWidget, type PanelActions } from "./ChatPluginDataWidgets";
+import { DataWidgetView, isDataWidget, type PanelActions, type PanelToolRun } from "./ChatPluginDataWidgets";
 import PluginEditButton from "./PluginEditButton";
 import PluginPageFrame from "./PluginPageFrame";
-import PluginWebFrame, { PluginWebControls, useWebPanelReload } from "./PluginWebFrame";
+import PluginWebFrame, { PluginWebControls, useWebPanel } from "./PluginWebFrame";
 import { WidgetSection } from "./ChatPluginSection";
 import { requestPluginPage, uiText } from "./useChatPluginPanels";
 import "./ChatPluginPanel.css";
@@ -198,7 +199,16 @@ export function PanelBody({ panel, projectPath, sessionId, language, agentTodos,
       if (stale.current) void reload(true);
     }
   };
-  const actions: PanelActions = { onPrompt, onOpenFile };
+  // A tool button runs the package's own MCP tools with no conversation; what
+  // it writes into a widget arrives through the panel-changed event above.
+  const onRunTool = (widgetId: string, values?: Record<string, string | boolean>): PanelToolRun => {
+    const runId = crypto.randomUUID();
+    return {
+      done: pluginsUiRunTool(projectPath, panel.pluginName, panel.id, sessionId, runId, { from: "widget", widgetId, values }),
+      stop: () => { void pluginsUiCancelTool(runId).catch(() => undefined); },
+    };
+  };
+  const actions: PanelActions = { onPrompt, onOpenFile, onRunTool: hasNativeBackend() ? onRunTool : undefined };
   const disabled = loading || saving || Boolean(error) || !state;
   return <div className={`chat-plugin-panel${compact ? " is-compact" : ""}`} aria-label={uiText(panel.title, language)} aria-busy={loading || saving}>
     <div className="chat-plugin-panel-content">
@@ -234,11 +244,11 @@ function OwnPage({ panel, projectPath, sessionId, language, onPrompt, onOpenFile
 }
 
 /** An embedded web page, in the sidebar. It keeps no data, so it needs no conversation. */
-function WebPage({ panel, language, onPrompt }: Props) {
-  const web = useWebPanelReload();
+function WebPage({ panel, projectPath, language, onPrompt }: Props) {
+  const web = useWebPanel(panel, projectPath);
   return <div className="chat-plugin-panel chat-plugin-own-page chat-plugin-web-page" aria-label={uiText(panel.title, language)}>
-    <PluginWebFrame panel={panel} language={language} reloadKey={web.reloadKey} />
-    <footer className="chat-plugin-panel-footer"><span className="chat-plugin-source" title={panel.pluginName}><SvgIcon name="grid" size={11} />{COPY[language].from} {panel.pluginName}</span>{panel.web && <PluginWebControls url={panel.web} language={language} onReload={web.reload} />}<PluginEditButton panel={panel} language={language} compact onPrompt={(text) => onPrompt?.(text, false)} /></footer>
+    <PluginWebFrame panel={panel} language={language} web={web} />
+    <footer className="chat-plugin-panel-footer"><span className="chat-plugin-source" title={panel.pluginName}><SvgIcon name="grid" size={11} />{COPY[language].from} {panel.pluginName}</span>{panel.web && <PluginWebControls url={panel.web} language={language} onReload={web.reload} web={web} />}<PluginEditButton panel={panel} language={language} compact onPrompt={(text) => onPrompt?.(text, false)} /></footer>
   </div>;
 }
 

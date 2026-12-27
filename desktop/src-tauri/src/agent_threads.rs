@@ -139,6 +139,11 @@ impl TurnAgent {
         }
     }
 
+    pub(crate) fn settle(&self, outcome: runtime::TurnOutcome, last_message: Option<String>) {
+        self.control.observe_event(&self.session_id, Some(&self.turn_id),
+            &runtime::EventType::TurnFinished { outcome, last_message });
+    }
+
     #[must_use]
     pub(crate) fn control(&self) -> &AgentControl {
         &self.control
@@ -152,6 +157,21 @@ impl TurnAgent {
     #[must_use]
     pub(crate) fn turn_id(&self) -> &str {
         &self.turn_id
+    }
+}
+
+/// A chat controller can still be reviewing or revising after the first
+/// executor turn. Publish one settlement only after durable handoff. Errors
+/// and interruptions still propagate immediately, including during a review.
+struct RootLifecycle(runtime::agent_control::AgentLifecycleSink);
+impl EventSink for RootLifecycle {
+    fn emit(&mut self, event: &runtime::RuntimeEvent) {
+        if let runtime::EventType::TurnFinished { outcome, .. } = &event.event_type {
+            if !matches!(outcome, runtime::TurnOutcome::Failed { .. } | runtime::TurnOutcome::Interrupted) {
+                return;
+            }
+        }
+        self.0.emit(event);
     }
 }
 
@@ -185,7 +205,7 @@ where
         .with_event_sink(Box::new(
             TeeEventSink::new()
                 .with(desktop_sink)
-                .with(Box::new(lifecycle)),
+                .with(Box::new(RootLifecycle(lifecycle))),
         ))
         .with_turn_input_source(Box::new(input))
 }

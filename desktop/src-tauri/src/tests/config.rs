@@ -1140,3 +1140,18 @@ fn manual_connections_are_rejected_and_account_choices_remain_available() {
         assert!(patch.validate_account_settings(&obj).is_ok());
     }
 }
+
+#[test]
+fn gpt_compaction_setting_round_trips_and_clears() {
+    let mut obj = Map::new();
+    for (draft, expected) in [("272", Some("272")), ("999", Some("272")), ("", None)] {
+        let patch: ConfigPatch = serde_json::from_value(serde_json::json!({
+            "gptCompactionK": draft,
+        })).unwrap();
+        apply_patch(&mut obj, patch);
+        assert_eq!(build_view(&obj).gpt_compaction_k.as_deref(), expected);
+    }
+    assert!(!obj.contains_key("gpt_compaction_k"));
+    obj.insert("gpt_compaction_k".into(), Value::from(400));
+    assert_eq!(build_view(&obj).gpt_compaction_k, None);
+}

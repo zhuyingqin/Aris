@@ -113,6 +113,9 @@ beforeEach(() => {
     acceptImageHelp: false,
     imageHelpDailyLimit: 10,
     preferImageHelp: false,
+    acceptBatchJobs: true,
+    ownerPolicy: "low_priority",
+    pauseOnBattery: true,
   });
   apiMocks.computeNodeConfigSet.mockImplementation(async (
     acceptRemoteJobs: boolean,
@@ -121,6 +124,9 @@ beforeEach(() => {
     acceptImageHelp: boolean,
     imageHelpDailyLimit: number,
     preferImageHelp: boolean,
+    acceptBatchJobs: boolean,
+    ownerPolicy: string,
+    pauseOnBattery: boolean,
   ) => ({
     acceptRemoteJobs,
     acceptRemoteAgentChats,
@@ -128,6 +134,9 @@ beforeEach(() => {
     acceptImageHelp,
     imageHelpDailyLimit,
     preferImageHelp,
+    acceptBatchJobs,
+    ownerPolicy,
+    pauseOnBattery,
   }));
   apiMocks.computeCapabilities.mockResolvedValue({
     nodeId: "compute-a",
@@ -467,6 +476,9 @@ describe("RemoteControlPanel", () => {
       false,
       10,
       false,
+      true,
+      "low_priority",
+      true,
     ));
   });
 

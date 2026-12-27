@@ -37,7 +37,7 @@ pub struct ExtractionReport {
     pub paths_tried: Vec<String>,
 
     /// Relative bundle keys that were extracted successfully
-    /// (e.g. `"tools/arxiv_fetch.py"`, `"skills/research-wiki/research_wiki.py"`).
+    /// (e.g. `"tools/arxiv_fetch.py"`, `"skills/render-html/scripts/render_html.py"`).
     pub extracted: Vec<String>,
 
     /// Per-file failure entries. Empty on full success.

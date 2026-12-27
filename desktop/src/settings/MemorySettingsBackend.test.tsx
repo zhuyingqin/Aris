@@ -42,8 +42,6 @@ vi.mock("../api/tauri", () => ({
   memoryExplorerSnapshot: vi.fn(),
   memoryGovernanceSearch: vi.fn(),
   memoryGovernanceReadScenario: vi.fn(),
-  memoryGovernanceUpdate: vi.fn(),
-  memoryGovernanceDelete: vi.fn(),
   memoryRecallPreview: vi.fn(),
 }));
 

@@ -69,6 +69,7 @@ export function useSettingsConnectionState({
       executorModel: view.executorModel ?? "",
       executorBaseUrl: view.executorBaseUrl ?? "",
       summarizerModel: view.summarizerModel ?? "",
+      gptCompactionK: view.gptCompactionK ?? "",
       retrievalCardModel: view.retrievalCardModel ?? "",
       reviewerProvider: normalizeReviewerProvider(view.reviewerProvider),
       reviewerModel: view.reviewerModel ?? "",
