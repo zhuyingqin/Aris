@@ -42,6 +42,32 @@ function useDismiss(open: boolean, ref: RefObject<HTMLElement | null>, close: ()
   }, [open, ref, close]);
 }
 
+export function ChatExportMenu({ busy, empty, exporting, onChat, onDebug }: {
+  busy: boolean; empty: boolean; exporting: boolean; onChat: () => void; onDebug: () => void;
+}) {
+  const language = useStore((state) => state.language);
+  const copy = CHAT_COPY[language];
+  const label = tr(language, "导出", "Export", "Exportar");
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(() => setOpen(false)).current;
+  useDismiss(open, ref, close);
+  return (
+    <div ref={ref} className="chat-pill-wrap chat-export-menu">
+      <button type="button" className="chat-export-btn" disabled={empty || exporting}
+        aria-label={label} title={label} aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        <SvgIcon name={exporting ? "spinner" : "download"} size={16} />
+      </button>
+      {open && <div className="chat-pill-menu chat-pill-menu-right" role="group" aria-label={label}>
+        <button type="button" className="chat-pill-menu-item" disabled={busy || empty || exporting}
+          onClick={() => { close(); onChat(); }}>{copy.exportChat}</button>
+        <button type="button" className="chat-pill-menu-item" disabled={empty || exporting}
+          onClick={() => { close(); onDebug(); }}>{copy.exportDebugZip}</button>
+      </div>}
+    </div>
+  );
+}
+
 export function ContextRing({ used, max, budget }: { used: number; max: number; budget?: number | null }) {
   const language = useStore((state) => state.language);
   const rawPct = max > 0 ? used / max : 0;

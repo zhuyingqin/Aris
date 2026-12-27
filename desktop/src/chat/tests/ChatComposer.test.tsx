@@ -698,6 +698,8 @@ describe("ChatComposer combined model and reasoning panel", () => {
     const onModelChange = vi.fn();
     const { rerender } = render(modelComposer({ ...reasoning, onModelChange, onReasoningEffortChange: onChange }));
     await user.click(screen.getByRole("button", { name: "gpt-6.1-sol · 高" }));
+    const levelLabels = () => Array.from(document.querySelectorAll(".chat-reasoning-limits span"), node => node.textContent);
+    expect(levelLabels()).toEqual(["无", "轻", "中", "高", "极高", "Max"]);
     await user.click(screen.getByRole("menuitem", { name: "DeepSeek" }));
     await user.click(screen.getByRole("menuitemradio", { name: "deepseek-v4.1-flash" }));
     expect(onModelChange).toHaveBeenCalledWith("deepseek-v4.1-flash");
@@ -706,6 +708,7 @@ describe("ChatComposer combined model and reasoning panel", () => {
     rerender(modelComposer({ ...reasoning, modelName: "deepseek-v4.1-flash", reasoningOptions: ["low", "medium", "high"],
       reasoningEffort: "medium", onReasoningEffortChange: onChange }));
     await user.click(screen.getByRole("button", { name: "deepseek-v4.1-flash · 中" }));
+    expect(levelLabels()).toEqual(["轻", "中", "高"]);
     expect(screen.getByRole("slider").getAttribute("max")).toBe("2");
     expect(screen.getByRole("slider").getAttribute("aria-valuetext")).toBe("中");
     expect(screen.getByRole("menuitem", { name: "DeepSeek" }).getAttribute("aria-expanded")).toBe("true");

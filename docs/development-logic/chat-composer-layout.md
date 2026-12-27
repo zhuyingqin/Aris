@@ -42,3 +42,16 @@ Validation includes 57 focused composer/reasoning Vitest tests, TypeScript
 checking and a production frontend build. The browser fixture makes no model
 requests. An installed Tauri/WebView2 build was not exercised and no installer
 was rebuilt.
+
+The last-turn token report lives in the project summary only. The composer
+has no usage button or reserved space for it. The session-scoped report
+shows reported tokens, estimated cost when available, and usage coverage,
+with per-request diagnostics collapsed by default. Missing provider usage is
+shown explicitly and never presented as a measured zero.
+
+Run `node scripts/test-token-report-layout.cjs` from `desktop/` to check the toolbar
+layout in wide, narrow, enlarged-text and short-window scenarios, plus the
+collapsed and expanded project summary. It accepts the browser dependency
+variables above and writes screenshots and `verification.json` under
+`.somniq/runtime/token-report-layout/` (overridable with
+`SOMNIQ_TOKEN_REPORT_OUTPUT`).

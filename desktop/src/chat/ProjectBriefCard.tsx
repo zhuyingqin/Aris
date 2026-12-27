@@ -11,12 +11,14 @@ import {
   type GitWorkspaceSnapshot,
   type ProjectBriefView,
   type ProjectIntentStatus,
+  type TokenReport,
 } from "../api/tauri";
 import type { Language } from "../store";
 import { tr } from "../language";
 import { SvgIcon } from "../SvgIcon";
 import { subscribeGitWorkspaceStatus } from "../git/workspaceStatusEvents";
 import ChatImagePreview from "./ChatImagePreview";
+import TokenReportDetails from "./TokenReportDetails";
 import type { ImageAssistActivity } from "../remote/imageAssistActivity";
 
 const PROJECT_BRIEF_UPDATED_EVENT = "somniq:project-brief-updated";
@@ -409,6 +411,7 @@ export default function ProjectBriefCard({
   contextUsed,
   contextMax,
   compactionBudget,
+  tokenReport,
   agentTasks,
   glances,
   backgroundProcesses = [],
@@ -431,6 +434,7 @@ export default function ProjectBriefCard({
   contextUsed?: number;
   contextMax?: number | null;
   compactionBudget?: number | null;
+  tokenReport?: TokenReport | null;
   agentTasks?: ReactNode;
   /** Plugin glances (the `chat.brief` slot). */
   glances?: ReactNode;
@@ -545,6 +549,7 @@ export default function ProjectBriefCard({
           <strong>{context.label}</strong>
         </div>
       )}
+      {tokenReport && <TokenReportDetails report={tokenReport} language={language} />}
       <div className="project-brief-body">
         {activity?.drift && (
           <div className="project-brief-row project-brief-tile project-brief-drift" role="status">

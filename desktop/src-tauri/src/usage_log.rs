@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use runtime::TokenUsage;
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,7 @@ pub struct UsageLogEntry {
     /// nothing about which call was slow.
     #[serde(default)]
     pub duration_ms: u64,
-    /// Full turn wall time, stored once on its final billable row. Separate
+    /// Elapsed turn time (take max per turn), or final duration on batch logs. Separate
     /// from request latency so tools/approvals survive event-log compaction
     /// without inflating per-request duration totals. Zero on legacy rows.
     #[serde(default)]
@@ -56,6 +56,8 @@ pub struct UsageLogEntry {
     /// fall back to the old timestamp grouping.
     #[serde(default)]
     pub turn_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub request_id: String,
 }
 
 /// When and how long one model request took, captured from the wire trace.
@@ -112,6 +114,7 @@ fn build_usage_rows(
                 turn_duration_ms: 0,
                 reasoning_effort: reasoning_effort.to_string(),
                 turn_id: turn_id.to_string(),
+                request_id: String::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -163,21 +166,50 @@ pub fn append_turn_usage(
         reasoning_effort,
         now_epoch_secs(),
     );
-    if entries.is_empty() {
-        return Ok(());
-    }
+    append_rows(&usage_log_path(), &entries)
+}
 
+/// A recorder belongs to one runtime, not a session-wide timing queue. The
+/// nonce separates revision/reviewer instances under the same audit turn.
+/// There is no second summary write: a cancelled turn keeps its partial rows.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn request_recorder(
+    path: PathBuf, session: &str, turn: &str, role: &'static str,
+    model: &str, provider: &str, server: &str, effort: &str, started: Instant,
+) -> impl FnMut(TokenUsage, Duration) + Send + 'static {
+    let (session, turn, model, provider, server, effort) = (
+        session.to_owned(), turn.to_owned(), model.to_owned(), provider.to_owned(),
+        server.to_owned(), effort.to_owned(),
+    );
+    let prefix = format!("{turn}:{role}:{:016x}", rand::random::<u64>());
+    let mut sequence = 0_u64;
+    move |usage, duration| {
+        sequence += 1;
+        let now = now_epoch_secs();
+        let timing = ModelRequestTiming { finished_at_secs: now, duration_ms: duration.as_millis() as u64 };
+        let mut rows = build_usage_rows(&session, &turn, role, &model, &provider, &server,
+            &[usage], &[timing], started.elapsed().as_millis() as u64, &effort, now);
+        if let Some(row) = rows.first_mut() {
+            row.request_id = format!("{prefix}:{sequence}");
+            if let Err(error) = append_rows(&path, &rows) {
+                eprintln!("SomniQ: failed to write request usage: {error}");
+            }
+        }
+    }
+}
+
+fn append_rows(path: &Path, entries: &[UsageLogEntry]) -> Result<(), String> {
+    if entries.is_empty() { return Ok(()); }
     let _guard = USAGE_LOG_LOCK
         .lock()
         .map_err(|_| "usage log lock poisoned".to_string())?;
-    let path = usage_log_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&path)
+        .open(path)
         .map_err(|error| error.to_string())?;
     for entry in entries {
         let line = serde_json::to_string(&entry).map_err(|error| error.to_string())?;

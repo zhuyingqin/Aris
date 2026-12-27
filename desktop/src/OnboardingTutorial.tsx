@@ -135,7 +135,7 @@ const COPY: Record<Language, Copy> = {
       settings: {
         kicker: "最后",
         title: "设置与账户",
-        body: "齿轮打开设置，可调整主题、语言、模型和要显示的模块。头像菜单里能看到套餐额度。",
+        body: "点击头像查看套餐额度，或选择「设置」调整主题、语言、模型和要显示的模块。",
         points: ["想再看一遍引导，在头像菜单里选「新手引导」"],
       },
     },
@@ -187,7 +187,7 @@ const COPY: Record<Language, Copy> = {
       settings: {
         kicker: "Last step",
         title: "Settings and account",
-        body: "The gear opens Settings for theme, language, models, and which modules to show. The avatar menu shows your plan allowance.",
+        body: "Click your avatar to check your plan allowance or open Settings to change your theme, language, models, and visible modules.",
         points: ["To see this tour again, choose Tour in the avatar menu"],
       },
     },
@@ -239,7 +239,7 @@ const COPY: Record<Language, Copy> = {
       settings: {
         kicker: "Último paso",
         title: "Configuración y cuenta",
-        body: "El engranaje abre la configuración: tema, idioma, modelos y qué módulos mostrar. El menú del avatar muestra la cuota de tu plan.",
+        body: "Haz clic en tu avatar para consultar la cuota de tu plan o abre Configuración en ese menú para cambiar el tema, el idioma, los modelos y los módulos visibles.",
         points: ["Para ver este recorrido otra vez, elige Recorrido en el menú del avatar"],
       },
     },

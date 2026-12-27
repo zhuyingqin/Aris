@@ -127,8 +127,11 @@ export default function ChatReasoningPanel({ language, effort, levels, modelName
         />
       </div>
       <div className="chat-reasoning-limits" aria-hidden="true">
-        <span>{reasoningLevelName(levels[0] ?? effort, language)}</span>
-        <span>{reasoningLevelName(levels[levels.length - 1] ?? effort, language)}</span>
+        {levels.map(level => (
+          <span key={level} className={level === draft ? "active" : undefined}>
+            {reasoningLevelName(level, language)}
+          </span>
+        ))}
       </div>
     </div>
   );

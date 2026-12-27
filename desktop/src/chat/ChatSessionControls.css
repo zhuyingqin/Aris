@@ -30,6 +30,21 @@
 }
 
 /* Menus drop down from the header instead of rising from the composer. */
+.app-head .chat-head-actions .chat-export-menu .chat-pill-menu-item {
+  width: 100%;
+  height: auto;
+  padding: 6px 10px !important;
+  justify-content: flex-start;
+  color: var(--text);
+  white-space: normal;
+}
+
+.chat-export-menu .chat-pill-menu {
+  width: max-content;
+  max-width: min(320px, 75vw);
+}
+
+.chat-export-menu .chat-pill-menu,
 .chat-head-session .chat-pill-menu {
   top: calc(100% + 6px);
   bottom: auto;

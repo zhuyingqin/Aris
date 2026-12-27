@@ -374,3 +374,13 @@ fn typeset_projects_stop_at_the_first_folder_level() {
     );
     let _ = std::fs::remove_dir_all(root_dir);
 }
+
+#[test]
+fn desktop_file_read_preserves_docx_paragraphs() {
+    let _env = EnvGuard::unset("ARIS_WORKSPACE_ROOT");
+    let path = temp_path("paragraphs").with_extension("docx");
+    std::fs::write(&path, include_bytes!("../../../../crates/runtime/src/tests/fixtures/docx-native-math.docx")).unwrap();
+    let text = file_read(path.display().to_string(), None).unwrap();
+    assert!(!text.trim().is_empty());
+    let _ = std::fs::remove_file(path);
+}

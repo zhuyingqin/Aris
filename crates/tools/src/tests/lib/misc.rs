@@ -791,6 +791,8 @@ fn every_tool_is_triaged_for_external_retrieval() {
         "read_file",
         "read_docx",
         "read_files",
+        // Read-only local OOXML worksheet windows never retrieve external content.
+        "read_xlsx",
         // Renders a local file with programs already on this computer.
         "read_pdf_pages",
         "session_search",

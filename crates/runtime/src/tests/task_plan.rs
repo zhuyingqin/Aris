@@ -1,4 +1,4 @@
-use super::{is_plan_continuation_request, TaskPlanCompletion, MAX_PLAN_CONTINUATIONS};
+use super::{is_plan_continuation_request, TaskPlanCompletion};
 use crate::{
     ApiClient, ApiRequest, AssistantEvent, ContentBlock, ConversationMessage, ConversationRuntime,
     EvidenceGuardMode, PermissionMode, PermissionPolicy, RuntimeError, Session, StaticToolExecutor,
@@ -114,6 +114,7 @@ fn task_plan_premature_answer_continues_through_verification_and_plan_update() {
         .run_turn("Revise and verify the file", None)
         .unwrap();
     assert_eq!(summary.iterations, 5);
+    assert_eq!(crate::assistant_text_from_turn_summary(&summary), "The revision has been verified.");
     let requests = requests.lock().unwrap();
     let check = requests[2].messages.last().unwrap();
     assert!(is_plan_check(check));
@@ -160,7 +161,9 @@ fn task_plan_blocker_or_planning_only_answer_does_not_loop_without_progress() {
             answer("The steps are prepared."),
             answer(explanation),
         ]);
-        runtime.run_turn("Prepare the task", None).unwrap();
+        let summary = runtime.run_turn("Prepare the task", None).unwrap();
+        assert_eq!(summary.outcome, crate::TurnOutcome::NeedsContinuation);
+        assert_eq!(crate::assistant_text_from_turn_summary(&summary), explanation);
         assert_eq!(requests.lock().unwrap().len(), 3);
     }
 }
@@ -175,6 +178,7 @@ fn task_plan_failed_actions_do_not_rearm_the_check_or_get_replayed() {
     ]);
     let summary = runtime.run_turn("Verify the file", None).unwrap();
     assert_eq!(requests.lock().unwrap().len(), 4);
+    assert_eq!(summary.outcome, crate::TurnOutcome::NeedsContinuation);
     assert_eq!(summary.tool_results.len(), 2);
 }
 
@@ -341,13 +345,14 @@ fn task_plan_only_successful_valid_canonical_results_change_completion_state() {
 }
 
 #[test]
-fn task_plan_continuations_are_bounded_even_when_tools_keep_succeeding() {
+fn task_plan_continues_while_there_is_new_evidence() {
     let mut completion = TaskPlanCompletion::default();
     completion.observe(&plan_result("in_progress"), true);
-    for _ in 0..MAX_PLAN_CONTINUATIONS {
+    for _ in 0..100 {
         assert!(completion.next_check().is_some());
         completion.observe(&result("read_file", json!({"content": "same file"}), false), true);
     }
+    assert!(completion.next_check().is_some());
     assert!(completion.next_check().is_none());
 }
 
@@ -499,4 +504,21 @@ fn task_plan_results_without_new_evidence_do_not_rearm_an_answered_check() {
     }
     completion.observe(&result("read_file", json!({"content": "new file"}), false), true);
     assert!(completion.next_check().is_some());
+}
+
+#[test]
+fn resume_uses_archived_plan_but_never_revives_a_cleared_snapshot() {
+    let snapshot = |value| ConversationMessage::tool_result(
+        "todo", "TodoWrite", json!({"newTodos": value}).to_string(), false,
+    );
+    let mut session = Session::new();
+    session.compactions.push(crate::SessionCompactionRecord {
+        summary: "earlier work".into(), messages: vec![snapshot(plan("in_progress"))],
+        removed_message_count: 1, preserved_message_count: 0,
+        tokens_before: 100, tokens_after: 20, summary_source: "test".into(),
+    });
+    session.messages.push(snapshot(json!([{"content":"malformed"}])));
+    assert!(TaskPlanCompletion::resume(&session).next_check().is_some());
+    session.messages.push(snapshot(json!([])));
+    assert!(!TaskPlanCompletion::resume(&session).has_pending());
 }

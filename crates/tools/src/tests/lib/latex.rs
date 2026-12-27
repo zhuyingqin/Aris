@@ -107,10 +107,14 @@ fn diagnostics_come_from_the_final_pass_log_not_every_pass() {
     // latexmk's stdout carries pass 1's notices; the final .log has none.
     let stdout = "LaTeX Warning: Citation `smoke' on page 1 undefined on input line 4.\nLaTeX Warning: There were undefined references.";
     let final_log = "This is pdfTeX\n(./main.tex\nOutput written on main.pdf (1 page).\n)";
-    let diagnostics = crate::extract_latex_diagnostics_from(stdout, "", Some(final_log), None, true, None);
+    let diagnostics =
+        crate::extract_latex_diagnostics_from(stdout, "", Some(final_log), None, true, None);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     // Without a log (the engine never ran far enough) stdout is still read.
-    assert_eq!(crate::extract_latex_diagnostics_from(stdout, "", None, None, true, None).len(), 2);
+    assert_eq!(
+        crate::extract_latex_diagnostics_from(stdout, "", None, None, true, None).len(),
+        2
+    );
 }
 
 #[test]
@@ -136,16 +140,31 @@ fn warnings_and_bad_boxes_are_attributed_to_the_file_tex_was_reading() {
             .find(|diagnostic| diagnostic.message.contains(needle))
             .unwrap_or_else(|| panic!("{needle} missing from {diagnostics:?}"))
     };
-    assert_eq!(found("fig:missing").file_path.as_deref(), Some("./chapters/intro.tex"));
+    assert_eq!(
+        found("fig:missing").file_path.as_deref(),
+        Some("./chapters/intro.tex")
+    );
     assert_eq!(found("fig:missing").line, Some(7));
     // The "on input line" of a package warning sits on its continuation line.
     assert_eq!(found("Token not allowed").line, Some(9));
-    assert_eq!(found("Token not allowed").file_path.as_deref(), Some("./chapters/intro.tex"));
+    assert_eq!(
+        found("Token not allowed").file_path.as_deref(),
+        Some("./chapters/intro.tex")
+    );
     let overfull = found("Overfull");
-    assert_eq!((overfull.severity.as_str(), overfull.code.as_str()), ("info", "bad_box"));
-    assert_eq!((overfull.file_path.as_deref(), overfull.line), (Some("./chapters/intro.tex"), Some(12)));
+    assert_eq!(
+        (overfull.severity.as_str(), overfull.code.as_str()),
+        ("info", "bad_box")
+    );
+    assert_eq!(
+        (overfull.file_path.as_deref(), overfull.line),
+        (Some("./chapters/intro.tex"), Some(12))
+    );
     // After the chapter closes, TeX is back in the root file.
-    assert_eq!(found("multiply defined").file_path.as_deref(), Some("./main.tex"));
+    assert_eq!(
+        found("multiply defined").file_path.as_deref(),
+        Some("./main.tex")
+    );
 }
 
 #[test]
@@ -161,13 +180,29 @@ fn absolute_project_paths_from_an_output_directory_build_become_relative() {
         "))",
     ]
     .join("\n");
-    let diagnostics = crate::extract_latex_diagnostics_from("", "", Some(&log), Some(project), false, Some("exit_code:1"));
-    let error = diagnostics.iter().find(|diagnostic| diagnostic.severity == "error").expect("error");
+    let diagnostics = crate::extract_latex_diagnostics_from(
+        "",
+        "",
+        Some(&log),
+        Some(project),
+        false,
+        Some("exit_code:1"),
+    );
+    let error = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.severity == "error")
+        .expect("error");
     assert_eq!(error.file_path.as_deref(), Some("./chapters/intro.tex"));
-    let warning = diagnostics.iter().find(|diagnostic| diagnostic.severity == "warning").expect("warning");
+    let warning = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.severity == "warning")
+        .expect("warning");
     assert_eq!(warning.file_path.as_deref(), Some("./chapters/intro.tex"));
     assert_eq!(
-        crate::latex_project_relative_path("e:/texlive/2025/texmf-dist/tex/latex/base/article.cls", Some(project)),
+        crate::latex_project_relative_path(
+            "e:/texlive/2025/texmf-dist/tex/latex/base/article.cls",
+            Some(project)
+        ),
         None
     );
 }
@@ -175,11 +210,14 @@ fn absolute_project_paths_from_an_output_directory_build_become_relative() {
 #[test]
 fn errors_inside_bibliographies_and_packages_are_kept() {
     let log = "./main.bbl:23: Undefined control sequence.\n./thesis.cls:120: LaTeX Error: Missing \\begin{document}.";
-    let diagnostics = crate::extract_latex_diagnostics_from("", "", Some(log), None, false, Some("exit_code:1"));
+    let diagnostics =
+        crate::extract_latex_diagnostics_from("", "", Some(log), None, false, Some("exit_code:1"));
     assert_eq!(diagnostics[0].file_path.as_deref(), Some("./main.bbl"));
     assert_eq!(diagnostics[0].code, "undefined_control_sequence");
     assert_eq!(diagnostics[1].file_path.as_deref(), Some("./thesis.cls"));
-    assert!(diagnostics.iter().all(|diagnostic| diagnostic.code != "compile_failed"));
+    assert!(diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic.code != "compile_failed"));
 }
 
 #[test]
@@ -193,26 +231,70 @@ fn bibtex_and_biber_problems_become_diagnostics() {
         "WARN - Duplicate entry key 'smoke' in file 'refs.bib', skipping ...",
     ]
     .join("\n");
-    let diagnostics = crate::extract_latex_diagnostics_from(&stdout, "", Some(""), None, false, Some("exit_code:12"));
-    let syntax = diagnostics.iter().find(|diagnostic| diagnostic.line == Some(5)).expect("syntax error");
+    let diagnostics = crate::extract_latex_diagnostics_from(
+        &stdout,
+        "",
+        Some(""),
+        None,
+        false,
+        Some("exit_code:12"),
+    );
+    let syntax = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.line == Some(5))
+        .expect("syntax error");
     assert_eq!(syntax.file_path.as_deref(), Some("refs.bib"));
     assert_eq!(syntax.severity, "error");
-    assert!(diagnostics.iter().any(|diagnostic| diagnostic.message.contains("missing2020") && diagnostic.severity == "warning"));
-    assert!(diagnostics.iter().any(|diagnostic| diagnostic.message.contains("nothere.bib")));
-    assert!(diagnostics.iter().any(|diagnostic| diagnostic.message.starts_with("biber: Cannot find")));
-    assert!(diagnostics.iter().any(|diagnostic| diagnostic.message.starts_with("biber: Duplicate")));
-    assert!(diagnostics.iter().all(|diagnostic| diagnostic.code != "compile_failed"));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.message.contains("missing2020")
+            && diagnostic.severity == "warning"));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.message.contains("nothere.bib")));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.message.starts_with("biber: Cannot find")));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.message.starts_with("biber: Duplicate")));
+    assert!(diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic.code != "compile_failed"));
 }
 
 #[test]
 fn many_warnings_do_not_crowd_out_an_error() {
     let mut log = (0..15)
-        .map(|index| format!("LaTeX Warning: Reference `r{index}' on page 1 undefined on input line {index}."))
+        .map(|index| {
+            format!(
+                "LaTeX Warning: Reference `r{index}' on page 1 undefined on input line {index}."
+            )
+        })
         .collect::<Vec<_>>();
     log.push("./main.tex:40: Undefined control sequence.".to_string());
-    let diagnostics = crate::extract_latex_diagnostics_from("", "", Some(&log.join("\n")), None, false, Some("exit_code:1"));
-    assert_eq!(diagnostics.iter().filter(|diagnostic| diagnostic.severity == "error").count(), 1);
-    assert_eq!(diagnostics.iter().filter(|diagnostic| diagnostic.severity == "warning").count(), 15);
+    let diagnostics = crate::extract_latex_diagnostics_from(
+        "",
+        "",
+        Some(&log.join("\n")),
+        None,
+        false,
+        Some("exit_code:1"),
+    );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == "error")
+            .count(),
+        1
+    );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == "warning")
+            .count(),
+        15
+    );
 }
 
 #[test]
@@ -223,18 +305,46 @@ fn engine_detection_reads_gbk_roots_and_the_preamble_s_local_files() {
     // magic comment and all.
     let (gbk, _, _) = encoding_rs::GBK.encode("% !TeX program = xelatex\n\\documentclass{article}\n\\begin{document}中文\\end{document}\n");
     fs::write(root.join("gbk.tex"), &gbk).expect("gbk root");
-    assert_eq!(crate::preferred_latex_engine(&root.join("gbk.tex")), LatexEnginePreference::XeLatex);
+    assert_eq!(
+        crate::preferred_latex_engine(&root.join("gbk.tex")),
+        LatexEnginePreference::XeLatex
+    );
 
     fs::write(root.join("preamble.tex"), "\\usepackage[UTF8]{ctex}\n").expect("preamble");
-    fs::write(root.join("thesis.tex"), "\\documentclass{book}\n\\input{preamble}\n\\begin{document}\\end{document}\n").expect("thesis");
-    assert_eq!(crate::preferred_latex_engine(&root.join("thesis.tex")), LatexEnginePreference::XeLatex);
+    fs::write(
+        root.join("thesis.tex"),
+        "\\documentclass{book}\n\\input{preamble}\n\\begin{document}\\end{document}\n",
+    )
+    .expect("thesis");
+    assert_eq!(
+        crate::preferred_latex_engine(&root.join("thesis.tex")),
+        LatexEnginePreference::XeLatex
+    );
 
-    fs::write(root.join("uniThesis.cls"), "\\LoadClass{book}\n\\RequirePackage{fontspec}\n").expect("class");
-    fs::write(root.join("main.tex"), "\\documentclass{uniThesis}\n\\begin{document}\\end{document}\n").expect("main");
-    assert_eq!(crate::preferred_latex_engine(&root.join("main.tex")), LatexEnginePreference::XeLatex);
+    fs::write(
+        root.join("uniThesis.cls"),
+        "\\LoadClass{book}\n\\RequirePackage{fontspec}\n",
+    )
+    .expect("class");
+    fs::write(
+        root.join("main.tex"),
+        "\\documentclass{uniThesis}\n\\begin{document}\\end{document}\n",
+    )
+    .expect("main");
+    assert_eq!(
+        crate::preferred_latex_engine(&root.join("main.tex")),
+        LatexEnginePreference::XeLatex
+    );
 
-    fs::write(root.join("plain.tex"), "\\documentclass{article}\n\\begin{document}Hi\\end{document}\n").expect("plain");
-    assert_eq!(crate::preferred_latex_engine(&root.join("plain.tex")), LatexEnginePreference::PdfLatex);
+    fs::write(
+        root.join("plain.tex"),
+        "\\documentclass{article}\n\\begin{document}Hi\\end{document}\n",
+    )
+    .expect("plain");
+    assert_eq!(
+        crate::preferred_latex_engine(&root.join("plain.tex")),
+        LatexEnginePreference::PdfLatex
+    );
     fs::remove_dir_all(root).expect("cleanup fixture");
 }
 
@@ -245,20 +355,36 @@ fn package_refusals_of_pdflatex_ask_for_a_unicode_engine() {
         "! Package unicode-math Error: Cannot be run with pdfLaTeX!",
         "! Fatal Package fontspec Error: The fontspec package requires either XeTeX or LuaTeX.",
     ] {
-        assert!(crate::latex_text_needs_unicode_engine(&message.to_ascii_lowercase()), "{message}");
+        assert!(
+            crate::latex_text_needs_unicode_engine(&message.to_ascii_lowercase()),
+            "{message}"
+        );
     }
-    assert!(!crate::latex_text_needs_unicode_engine("! undefined control sequence."));
+    assert!(!crate::latex_text_needs_unicode_engine(
+        "! undefined control sequence."
+    ));
 }
 
 #[test]
 fn a_chapter_compile_builds_the_main_document_typeset_was_told_about() {
     let root = temp_path("latex-project-settings").canonicalize_or_create();
     fs::create_dir_all(root.join("chapters")).expect("workspace");
-    fs::write(root.join("thesis.tex"), "\\documentclass{book}\n\\begin{document}\\input{chapters/ch1}\\end{document}\n").expect("root");
+    fs::write(
+        root.join("thesis.tex"),
+        "\\documentclass{book}\n\\begin{document}\\input{chapters/ch1}\\end{document}\n",
+    )
+    .expect("root");
     fs::write(root.join("chapters/ch1.tex"), "\\chapter{One}\n").expect("chapter");
-    fs::write(root.join("standalone.tex"), "\\documentclass{standalone}\n\\begin{document}x\\end{document}\n").expect("figure");
+    fs::write(
+        root.join("standalone.tex"),
+        "\\documentclass{standalone}\n\\begin{document}x\\end{document}\n",
+    )
+    .expect("figure");
 
-    assert_eq!(crate::read_latex_project_settings(&root), crate::LatexProjectSettings::default());
+    assert_eq!(
+        crate::read_latex_project_settings(&root),
+        crate::LatexProjectSettings::default()
+    );
     let settings = crate::LatexProjectSettings {
         main_document: Some("thesis.tex".to_string()),
         engine: Some("xelatex".to_string()),
@@ -266,15 +392,21 @@ fn a_chapter_compile_builds_the_main_document_typeset_was_told_about() {
     crate::write_latex_project_settings(&root, &settings).expect("write settings");
     assert_eq!(crate::read_latex_project_settings(&root), settings);
 
-    let (target, note) = crate::latex_compile_target(&root.join("chapters/ch1.tex"), &root, &settings);
+    let (target, note) =
+        crate::latex_compile_target(&root.join("chapters/ch1.tex"), &root, &settings);
     assert_eq!(target, root.join("thesis.tex"));
     assert!(note.expect("note").contains("thesis.tex"));
     // A document of its own is built as asked.
-    let (target, note) = crate::latex_compile_target(&root.join("standalone.tex"), &root, &settings);
+    let (target, note) =
+        crate::latex_compile_target(&root.join("standalone.tex"), &root, &settings);
     assert_eq!((target, note), (root.join("standalone.tex"), None));
 
     // Unknown engines in a hand-edited file are ignored, not passed to TeX.
-    fs::write(crate::latex_project_settings_path(&root), r#"{"engine":"tectonic"}"#).expect("edit");
+    fs::write(
+        crate::latex_project_settings_path(&root),
+        r#"{"engine":"tectonic"}"#,
+    )
+    .expect("edit");
     assert_eq!(crate::read_latex_project_settings(&root).engine, None);
     fs::remove_dir_all(root).expect("cleanup fixture");
 }
@@ -307,7 +439,8 @@ fn clearing_the_cache_reaches_included_chapters_and_minted() {
         fs::create_dir_all(path.parent().expect("parent")).expect("parent");
         fs::write(path, body).expect("fixture");
     }
-    let removed = crate::remove_known_latex_cache_files(&root.join("main.tex"), &root).expect("clean");
+    let removed =
+        crate::remove_known_latex_cache_files(&root.join("main.tex"), &root).expect("clean");
     assert_eq!(removed, 4);
     assert!(!root.join("chapters/intro.aux").exists());
     assert!(!root.join("main.auxlock").exists());
@@ -321,24 +454,50 @@ fn clearing_the_cache_reaches_included_chapters_and_minted() {
 fn waiting_for_a_busy_output_folder_answers_cancel_and_the_budget() {
     let lock = std::sync::Mutex::new(());
     let _held = lock.lock().expect("held by another build");
-    let budget = LatexCompileBudget { started: Instant::now(), timeout: Duration::from_secs(60) };
+    let budget = LatexCompileBudget {
+        started: Instant::now(),
+        timeout: Duration::from_secs(60),
+    };
     let started = Instant::now();
     let mut progress = Vec::new();
-    let cancelled = crate::wait_for_latex_output_directory(&lock, &budget, &|| true, &mut |update| progress.push(update));
+    let cancelled =
+        crate::wait_for_latex_output_directory(&lock, &budget, &|| true, &mut |update| {
+            progress.push(update)
+        });
     assert!(matches!(cancelled, Err(false)));
     assert!(started.elapsed() < Duration::from_secs(2));
 
-    let spent = LatexCompileBudget { started: Instant::now() - Duration::from_secs(5), timeout: Duration::from_secs(1) };
-    assert!(matches!(crate::wait_for_latex_output_directory(&lock, &spent, &|| false, &mut |_| {}), Err(true)));
+    let spent = LatexCompileBudget {
+        started: Instant::now() - Duration::from_secs(5),
+        timeout: Duration::from_secs(1),
+    };
+    assert!(matches!(
+        crate::wait_for_latex_output_directory(&lock, &spent, &|| false, &mut |_| {}),
+        Err(true)
+    ));
 }
 
 #[test]
 fn a_pdf_rewritten_by_a_build_that_later_failed_is_partial_not_stale() {
-    let before = LatexOutputFingerprint { length: 100, modified: None };
-    let after = LatexOutputFingerprint { length: 120, modified: None };
+    let before = LatexOutputFingerprint {
+        length: 100,
+        modified: None,
+    };
+    let after = LatexOutputFingerprint {
+        length: 120,
+        modified: None,
+    };
     // halt-on-error (continue_on_error = false): BibTeX failed after TeX wrote the PDF.
     assert_eq!(
-        latex_pdf_state(false, false, false, false, Some(&before), Some(&after), true),
+        latex_pdf_state(
+            false,
+            false,
+            false,
+            false,
+            Some(&before),
+            Some(&after),
+            true
+        ),
         LatexPdfState::Partial
     );
 }
@@ -387,8 +546,11 @@ fn real_logs_attribute_warnings_to_included_chapters() {
     );
     assert_eq!(reference.line, Some(1));
     assert!(
-        output.diagnostics.iter().any(|diagnostic| diagnostic.code == "bad_box"
-            && diagnostic.file_path.as_deref() == Some("./chapters/intro.tex")),
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "bad_box"
+                && diagnostic.file_path.as_deref() == Some("./chapters/intro.tex")),
         "{:?}",
         output.diagnostics
     );
@@ -789,28 +951,51 @@ fn direct_engine_path_picks_the_bibliography_tool_the_first_pass_asked_for() {
     fs::create_dir_all(&source).expect("source dir");
     fs::create_dir_all(&output).expect("output dir");
     let input = source.join("main.tex");
-    let programs = |tools: &[crate::LatexAuxiliaryTool]| tools.iter().map(|tool| tool.program).collect::<Vec<_>>();
+    let programs = |tools: &[crate::LatexAuxiliaryTool]| {
+        tools.iter().map(|tool| tool.program).collect::<Vec<_>>()
+    };
 
-    assert!(crate::latex_auxiliary_tools(&input, &source, &output).is_empty(), "no .aux yet");
+    assert!(
+        crate::latex_auxiliary_tools(&input, &source, &output).is_empty(),
+        "no .aux yet"
+    );
 
-    fs::write(output.join("main.aux"), "\\relax\n\\citation{smoke}\n\\bibstyle{plain}\n\\bibdata{refs}\n").expect("aux");
+    fs::write(
+        output.join("main.aux"),
+        "\\relax\n\\citation{smoke}\n\\bibstyle{plain}\n\\bibdata{refs}\n",
+    )
+    .expect("aux");
     let tools = crate::latex_auxiliary_tools(&input, &source, &output);
     assert_eq!(programs(&tools), vec!["bibtex"]);
     // BibTeX runs beside the .aux and finds the author's .bib via BIBINPUTS.
     assert_eq!(tools[0].current_dir, output);
-    let bibinputs = tools[0].env.iter().find(|(name, _)| *name == "BIBINPUTS").expect("BIBINPUTS");
-    assert!(bibinputs.1.to_string_lossy().starts_with(&*source.to_string_lossy()));
+    let bibinputs = tools[0]
+        .env
+        .iter()
+        .find(|(name, _)| *name == "BIBINPUTS")
+        .expect("BIBINPUTS");
+    assert!(bibinputs
+        .1
+        .to_string_lossy()
+        .starts_with(&*source.to_string_lossy()));
 
     // A .bcf left behind by an earlier biblatex build must not trigger biber.
     fs::write(output.join("main.bcf"), "<bcf/>").expect("bcf");
     fs::write(output.join("main.aux"), "\\relax\n").expect("aux");
     assert!(crate::latex_auxiliary_tools(&input, &source, &output).is_empty());
 
-    fs::write(output.join("main.aux"), "\\relax\n\\abx@aux@refcontext{nty/global//global/global}\n\\abx@aux@cite{0}{smoke}\n").expect("aux");
+    fs::write(
+        output.join("main.aux"),
+        "\\relax\n\\abx@aux@refcontext{nty/global//global/global}\n\\abx@aux@cite{0}{smoke}\n",
+    )
+    .expect("aux");
     fs::write(output.join("main.idx"), "\\indexentry{term}{1}\n").expect("idx");
     let tools = crate::latex_auxiliary_tools(&input, &source, &output);
     assert_eq!(programs(&tools), vec!["biber", "makeindex"]);
-    assert_eq!(tools[0].current_dir, source, "biber resolves \\addbibresource from the source folder");
+    assert_eq!(
+        tools[0].current_dir, source,
+        "biber resolves \\addbibresource from the source folder"
+    );
 
     let _ = fs::remove_dir_all(root);
 }
@@ -820,8 +1005,12 @@ fn rerun_notices_ask_for_another_engine_pass() {
     assert!(crate::latex_output_requests_rerun(
         b"LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right."
     ));
-    assert!(crate::latex_output_requests_rerun(b"Package biblatex Warning: Please rerun LaTeX."));
-    assert!(!crate::latex_output_requests_rerun(b"Output written on main.pdf (1 page)."));
+    assert!(crate::latex_output_requests_rerun(
+        b"Package biblatex Warning: Please rerun LaTeX."
+    ));
+    assert!(!crate::latex_output_requests_rerun(
+        b"Output written on main.pdf (1 page)."
+    ));
 }
 
 fn direct_engine_bibliography_smoke(label: &str, preamble: &str, bibliography: &str) {
@@ -855,7 +1044,11 @@ fn direct_engine_bibliography_smoke(label: &str, preamble: &str, bibliography: &
     )
     .expect("compile");
     assert!(output.success, "{}\n{}", output.stdout, output.stderr);
-    assert!(root.join("main.bbl").is_file(), "bibliography was not built\n{}", output.stdout);
+    assert!(
+        root.join("main.bbl").is_file(),
+        "bibliography was not built\n{}",
+        output.stdout
+    );
     assert!(
         !output.stdout.contains("undefined"),
         "the final pass still reports undefined citations\n{}",

@@ -4691,7 +4691,6 @@ pub fn library_storage_status_with(
     })
 }
 
-
 /// Read the complete local Zotero-shaped data plane, including child items,
 /// field rows, creator roles, generic relations, saved-search conditions and
 /// computed special collections.
@@ -5626,7 +5625,11 @@ pub fn import_standard_items_at(
     let mut imported_collections = BTreeMap::<String, Value>::new();
     if all_collections {
         for collection in zotero_collections.values() {
-            add_zotero_collection_and_parents(collection, &zotero_collections, &mut imported_collections);
+            add_zotero_collection_and_parents(
+                collection,
+                &zotero_collections,
+                &mut imported_collections,
+            );
         }
     }
     let mut child_items = Vec::new();
@@ -5766,10 +5769,8 @@ pub fn import_standard_items_at(
                     append_paper_array_item(paper, "attachments", attachment, "id");
                     if let Some(key) = zotero_item_key(&item) {
                         child_record_by_zotero_key.insert(key.clone(), record_id.clone());
-                        children_by_key.insert(
-                            key,
-                            ("attachment".to_string(), local_id, record_id.clone()),
-                        );
+                        children_by_key
+                            .insert(key, ("attachment".to_string(), local_id, record_id.clone()));
                     }
                     attachments += 1;
                 } else {
@@ -5805,10 +5806,8 @@ pub fn import_standard_items_at(
                     append_paper_array_item(paper, "pdfAnnotations", annotation, "id");
                     if let Some(key) = zotero_item_key(&item) {
                         child_record_by_zotero_key.insert(key.clone(), record_id.clone());
-                        children_by_key.insert(
-                            key,
-                            ("annotation".to_string(), local_id, record_id.clone()),
-                        );
+                        children_by_key
+                            .insert(key, ("annotation".to_string(), local_id, record_id.clone()));
                     }
                     annotations += 1;
                 } else {
@@ -8918,7 +8917,10 @@ struct AdapterAvailability {
 /// Whether the source called `source` can run here, through its registered
 /// [`LiteratureSource`]; an unregistered name is a recorded coverage gap.
 fn adapter_availability(source: &str) -> AdapterAvailability {
-    literature_source(source).map_or_else(|| builtin_availability(source), |found| found.availability())
+    literature_source(source).map_or_else(
+        || builtin_availability(source),
+        |found| found.availability(),
+    )
 }
 
 /// The built-in indexes' availability (the [`Engine`] side of the contract).
@@ -9586,11 +9588,15 @@ impl LiteratureSource for Engine {
                 cursor,
                 should_cancel,
             ),
-            Self::OpenAlex => search_openalex(client, query, limit, time_window, cursor, should_cancel),
+            Self::OpenAlex => {
+                search_openalex(client, query, limit, time_window, cursor, should_cancel)
+            }
             Self::SemanticScholar => {
                 search_semantic_scholar(client, query, limit, time_window, cursor, should_cancel)
             }
-            Self::Crossref => search_crossref(client, query, limit, time_window, cursor, should_cancel),
+            Self::Crossref => {
+                search_crossref(client, query, limit, time_window, cursor, should_cancel)
+            }
             Self::Arxiv => search_arxiv(client, query, limit, time_window, cursor, should_cancel),
         }
     }
@@ -9613,7 +9619,10 @@ fn literature_source(name: &str) -> Option<&'static dyn LiteratureSource> {
     let name = name.trim();
     literature_sources().iter().copied().find(|source| {
         source.id().eq_ignore_ascii_case(name)
-            || source.aliases().iter().any(|alias| alias.eq_ignore_ascii_case(name))
+            || source
+                .aliases()
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name))
     })
 }
 

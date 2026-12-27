@@ -1,3 +1,9 @@
+## v0.4.100 (2026-12-27)
+
+- **Research continuity and review flow** — improved long-running task progress, session continuity, independent review routing, and recovery handling across the shared runtime and desktop.
+- **Document and PDF workflows** — added more reliable PDF rendering/text extraction, visual document reading support, and evidence/document export improvements.
+- **Desktop chat and extensions** — refined composer, reasoning, token-usage details, project navigation, plugin panels, and model settings, including OCR model configuration and bundled OCR resources.
+- **Reliability and tests** — expanded runtime, tools, Tauri, and frontend coverage for the new workflow and document capabilities.
 # ARIS-Code Changelog
 
 ## v0.4.99 (2026-12-19)

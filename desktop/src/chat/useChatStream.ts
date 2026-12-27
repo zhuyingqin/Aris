@@ -19,7 +19,7 @@ import {
   onChatToolStart,
   onChatToolResult,
 } from "../api/tauri";
-import type { ChatSendRequest, IndependentReviewEvent } from "../api/tauri";
+import type { ChatOutcome, ChatSendRequest, IndependentReviewEvent } from "../api/tauri";
 import type { PluginApprovalCard } from "../api/plugins";
 import type { ClusterApprovalCard } from "../api/cluster";
 import type { ChatBlock, ChatTurn, JobApprovalCard, ScheduleApprovalCard } from "../types";
@@ -130,6 +130,22 @@ export function useChatStream({
     onContextCompacted,
     onContextTokens,
   };
+
+  const pendingStops = useRef(new Map<string, Promise<void>>());
+  const waitForStop = useCallback((sessionId: string) => pendingStops.current.get(sessionId), []);
+  const markOutcome = useCallback((sessionId: string, outcome?: ChatOutcome) => {
+    if (outcome && outcome !== "completed") {
+      const lang = handlersRef.current.language ?? "en";
+      const message = outcome === "budget_limited"
+        ? tr(lang, "已达到本次预算，任务已暂停，可继续。", "Budget reached. Work paused; resume to continue.", "Presupuesto agotado. Puedes reanudar la tarea.")
+        : outcome === "blocked"
+          ? tr(lang, "任务受阻，已保存当前进度。", "Work blocked. Progress saved.", "Tarea bloqueada. Progreso guardado.")
+          : tr(lang, "仍有未完成的步骤，请查看后继续。", "Open steps remain. Review before continuing.", "Quedan pasos pendientes. Revísalos para continuar.");
+      handlersRef.current.patchAssistant(sessionId, (turn) => turn.outcome === outcome ? turn : ({
+        ...turn, outcome, blocks: [...turn.blocks, { kind: "notice", message }],
+      }));
+    }
+  }, []);
 
   const reportCloseGuardActivity = useCallback(() => {
     setClientChatStreamActivity(closeGuardActivityOwner.current, runningSessions.current.size);
@@ -290,7 +306,7 @@ export function useChatStream({
           )),
         }));
       }),
-      onChatDone(({ sessionId, text, contextTokens, providerUsage, tokenReport }) => {
+      onChatDone(({ sessionId, text, contextTokens, providerUsage, tokenReport, outcome }) => {
         if (!isCurrentListener()) return;
         setTokenReports((prior) => {
           const next = new Map(prior);
@@ -300,6 +316,7 @@ export function useChatStream({
           return next;
         });
         flush(sessionId);
+        if (!runGenerations.current.has(sessionId)) markOutcome(sessionId, outcome);
         // `contextTokens` is the post-turn session-history estimate in the
         // same unit as the compaction budget. In particular, after automatic
         // compaction it reflects the newly condensed session. Provider prompt
@@ -398,7 +415,7 @@ export function useChatStream({
       queues.current.clear();
       revisionStreams.current.clear();
     };
-  }, [enqueue, flush]);
+  }, [enqueue, flush, markOutcome]);
 
   const run = useCallback(async (
     sessionId: string,
@@ -408,6 +425,8 @@ export function useChatStream({
       cancel: (sessionId: string) => Promise<void>;
     },
   ) => {
+    const stopping = waitForStop(sessionId);
+    if (stopping) await stopping;
     if (runningSessions.current.has(sessionId)) return false;
     if (runningSessions.current.size >= MAX_RUNNING_CHAT_SESSIONS) {
       handlersRef.current.onError(
@@ -437,15 +456,16 @@ export function useChatStream({
         : { ...message, previousTurnCancelled: true })
       : message;
     try {
-      const reply = await (transport?.send ?? chatSend)(sessionId, outboundMessage);
+      const delivery = await (transport?.send ?? chatSend)(sessionId, outboundMessage);
       if (!isCurrentRun()) return false;
       flush(sessionId);
       if (stopRequested.current.has(sessionId)) {
         handlersRef.current.onError(sessionId, "", true);
         return false;
       }
-      handlersRef.current.onComplete(sessionId, reply);
-      return true;
+      if (typeof delivery !== "string") markOutcome(sessionId, delivery.outcome);
+      handlersRef.current.onComplete(sessionId, typeof delivery === "string" ? delivery : delivery.text);
+      return typeof delivery === "string" || delivery.outcome === "completed";
     } catch (error) {
       if (!isCurrentRun()) return false;
       flush(sessionId);
@@ -467,7 +487,7 @@ export function useChatStream({
         reportCloseGuardActivity();
       }
     }
-  }, [flush]);
+  }, [flush, markOutcome, waitForStop]);
 
   const stop = useCallback(async (sessionId: string) => {
     if (stopRequested.current.has(sessionId)) return;
@@ -482,16 +502,22 @@ export function useChatStream({
     // Preserve the user message locally. The next send can then repair the
     // backend context while the cancelled worker finishes in the background.
     handlersRef.current.onError(sessionId, "", true, false);
+    const stopping = (runTransports.current.get(sessionId)?.cancel ?? chatCancel)(sessionId);
+    pendingStops.current.set(sessionId, stopping);
     try {
-      await (runTransports.current.get(sessionId)?.cancel ?? chatCancel)(sessionId);
+      await stopping;
     } catch (error) {
       stopRequested.current.delete(sessionId);
       previousTurnCancelled.current.delete(sessionId);
       throw error;
+    } finally {
+      pendingStops.current.delete(sessionId);
+      runTransports.current.delete(sessionId);
     }
   }, [flush, reportCloseGuardActivity]);
 
   return {
+    waitForStop,
     tokenReports,
     busy: runningSessionIds.size > 0,
     runningSessionIds,

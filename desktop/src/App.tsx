@@ -1187,7 +1187,6 @@ export default function App() {
         moreLabel={copy.moreModules}
         items={navigationItems}
         moreItems={moreNavigationItems}
-        footerItems={utilityNavigationItems}
         activeTab={renderedTab}
         pluginItems={pluginNavigationItems}
         pluginRailCount={RAIL_PLUGIN_PAGES}
@@ -1277,7 +1276,7 @@ export default function App() {
             <ErrorBoundary resetKey={pluginPage ? "plugin-page" : "extensions"} fallback={renderViewFallback}>
               {pluginPage && currentProject
                 ? <PluginPage panel={pluginPage} store={pluginPage.dataPanel ? pluginPages.all.find((other) => other.pluginName === pluginPage.pluginName && other.id === pluginPage.dataPanel) : undefined} projectPath={currentProject.path} language={language} onAction={runPluginPageAction} />
-                : <Extensions />}
+                : <Extensions panels={pluginPages.all} />}
             </ErrorBoundary>
           )}
           {renderedTab === "settings" && (

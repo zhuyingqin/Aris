@@ -143,19 +143,9 @@ describe("AppNavigationRail", () => {
     expect(screen.queryByRole("button", { name: "更多功能" })).toBeNull();
   });
 
-  it("pins footer utility items like Settings in the rail footer", async () => {
-    const user = userEvent.setup();
-    const onSelect = vi.fn();
-    render(rail({
-      moreItems: moreItems.filter((item) => item.id !== "settings"),
-      footerItems: [{ id: "settings", label: "设置", icon: <span /> }],
-      activeTab: "settings",
-      onSelect,
-    }));
-    const settingsBtn = screen.getByRole("button", { name: "设置" });
-    expect(settingsBtn.getAttribute("aria-current")).toBe("page");
-    expect(settingsBtn.closest(".app-rail-footer")).not.toBeNull();
-    await user.click(settingsBtn);
-    expect(onSelect).toHaveBeenCalledWith("settings");
+  it("keeps only update and account controls in the footer on the Settings page", () => {
+    render(rail({ activeTab: "settings", update: <button>更新</button> }));
+    const footer = screen.getByRole("button", { name: "用户菜单" }).closest<HTMLElement>(".app-rail-footer")!;
+    expect(within(footer).getAllByRole("button").map(button => button.textContent)).toEqual(["更新", "用户菜单"]);
   });
 });

@@ -97,8 +97,8 @@ fn nonactive_workspace_continuity_uses_the_requested_project() {
         None,
     )
     .unwrap();
-    let brief =
-        project_brief_get(fixture.first_id.clone()).expect("read an inactive workspace's goal");
+    let brief = tauri::async_runtime::block_on(project_brief_get(fixture.first_id.clone()))
+        .expect("read an inactive workspace's goal");
     assert_eq!(brief.goal.unwrap().objective, "Implement project First");
     assert_eq!(
         std::env::var("ARIS_DESKTOP_PROJECT_ID").unwrap(),
@@ -579,6 +579,8 @@ fn review_test_summary(tool_name: Option<&str>) -> runtime::TurnSummary {
         usage: TokenUsage::default(),
         auto_compaction: None,
         delivery_checkpoint: None,
+        outcome: runtime::TurnOutcome::Completed,
+        answer_start: None,
     }
 }
 
@@ -1125,6 +1127,8 @@ fn todo_snapshot_becomes_unverified_goal_progress_without_claiming_criteria() {
         usage: TokenUsage::default(),
         auto_compaction: None,
         delivery_checkpoint: None,
+        outcome: runtime::TurnOutcome::Completed,
+        answer_start: None,
     };
 
     let progress = task_progress_from_turn(&summary).expect("task progress");
@@ -1786,6 +1790,7 @@ fn work_task_runtime_streams_into_an_open_read_only_transcript() {
     let work_task = ChatTurnRuntime::WorkTask(WorkTaskRuntimeContext {
         worktree: PathBuf::from("worktree"),
         binding: crate::engine::WorkTaskTurnBinding {
+            budget: WorkTaskBudget::new(),
             task_id: "t1".to_string(),
             run_seq: 1,
             plugin_run: None,
@@ -4106,14 +4111,111 @@ fn computer_use_mode_cannot_change_while_the_session_runs() {
     assert!(!computer_use_mode_for(&state, session));
 }
 
-/// A work task asks whether its turn stopped at the delivery checkpoint; the
-/// answer is read once, and a later turn that finished replaces it.
 #[test]
-fn a_delivery_checkpoint_is_read_once_and_replaced_by_a_later_turn() {
-    record_delivery_checkpoint("checkpoint-session", true);
-    assert!(take_delivery_checkpoint("checkpoint-session"));
-    assert!(!take_delivery_checkpoint("checkpoint-session"));
-    record_delivery_checkpoint("checkpoint-session", true);
-    record_delivery_checkpoint("checkpoint-session", false);
-    assert!(!take_delivery_checkpoint("checkpoint-session"));
+fn review_turns_cannot_reset_a_board_run_budget() {
+    let budget = WorkTaskBudget {
+        started: Instant::now(), duration: None,
+        remaining: Arc::new(std::sync::atomic::AtomicUsize::new(3)),
+    };
+    let revision = budget.clone();
+    budget.charge(2);
+    assert!(!revision.exhausted());
+    revision.charge(1);
+    assert!(budget.exhausted());
+}
+
+
+#[test]
+fn replacement_keeps_its_storage_bindings_and_inherits_the_durable_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "chat-turn-handoff";
+    let bind = || (bind_session_storage_dir(id, dir.path().to_owned()).unwrap(),
+        crate::chat_events::bind_session_event_dir(id, dir.path().to_owned()).unwrap());
+    let old = bind();
+    let _new = bind();
+    drop(old);
+    assert_eq!(session_storage_dir(id), dir.path());
+    assert_eq!(crate::chat_events::chat_event_log_path(id).unwrap().parent().unwrap(), dir.path());
+    let state = ChatState::default();
+    let mut session = Session::new();
+    session.messages.push(ConversationMessage::user_text("initial"));
+    cache_chat_session(&state, id.into(), session.clone()).unwrap();
+    session.messages.push(ConversationMessage::user_text("latest checkpoint"));
+    session.save_to_path(dir.path().join(format!("{id}.json"))).unwrap();
+    assert_eq!(get_cached_or_disk_session(&state, id).unwrap(), session);
+}
+
+#[test]
+fn debug_export_prefers_canonical_generation_even_after_a_rewind() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "chat-export-rewind";
+    let _bound = crate::chat_events::bind_session_event_dir(id, dir.path().to_owned()).unwrap();
+    let mut stale = Session::new();
+    stale.messages.push(ConversationMessage::user_text("stale"));
+    stale.messages.push(ConversationMessage::user_text("stale too"));
+    let mut session = Session::new();
+    session.messages.push(ConversationMessage::user_text("current"));
+    let path = dir.path().join(format!("{id}.json"));
+    stale.save_to_path(&path).unwrap();
+    session.save_to_path(&path).unwrap();
+    let snapshot = crate::chat_events::export_snapshot(id, &stale).unwrap();
+    assert_eq!(snapshot.session, session);
+    assert_eq!(snapshot.source, "canonical_events");
+}
+
+#[test]
+fn recovering_a_stop_preserves_full_tool_results_and_does_not_duplicate_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "chat-stopped-recovery";
+    let _binding = bind_session_storage_dir(id, dir.path().to_owned()).unwrap();
+    let _events = crate::chat_events::bind_session_event_dir(id, dir.path().to_owned()).unwrap();
+    let state = ChatState::default();
+    let path = dir.path().join(format!("{id}.json"));
+    crate::chat_events::record_event(id, "preflight_stage", json!({"stage":"load"}));
+    assert_eq!(load_turn_checkpoint(&path).unwrap(), Session::new());
+    let mut session = Session::new();
+    session.messages.push(ConversationMessage::user_blocks(vec![
+        ContentBlock::Text { text: "do work".into() },
+        ContentBlock::Text { text: "attached editor data".into() },
+    ]));
+    session.messages.push(ConversationMessage::assistant(vec![ContentBlock::ToolUse {
+        id: "call".into(), name: "write_file".into(), input: "{}".into(),
+    }]));
+    session.messages.push(ConversationMessage::tool_result("call", "write_file", "complete receipt", false));
+    session.save_to_path(&path).unwrap();
+    let recover = |text| {
+        let messages = serde_json::from_value(json!([
+            {"role":"user", "text":text}, {"role":"assistant", "text":"UI preview"}
+        ])).unwrap();
+        set_chat_context(&state, id.into(), messages, Some("recover".into())).unwrap();
+    };
+    recover("do work");
+    assert_eq!(Session::load_from_path(&path).unwrap(), session);
+    recover("new turn failed during setup");
+    recover("new turn failed during setup");
+    let repaired = Session::load_from_path(&path).unwrap();
+    assert!(repaired.messages.starts_with(&session.messages));
+    assert_eq!(repaired.messages.len(), session.messages.len() + 2);
+}
+
+#[test]
+fn debug_export_includes_newer_checkpoints_and_compaction_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "chat-export-progress";
+    let _events = crate::chat_events::bind_session_event_dir(id, dir.path().to_owned()).unwrap();
+    let path = dir.path().join(format!("{id}.json"));
+    let mut session = Session::new();
+    session.compactions.push(runtime::SessionCompactionRecord {
+        summary: "archived".into(), messages: vec![ConversationMessage::user_text("original")],
+        removed_message_count: 1, preserved_message_count: 1,
+        tokens_before: 100, tokens_after: 30, summary_source: "test".into(),
+    });
+    session.messages = (0..323).map(|i| ConversationMessage::user_text(format!("message {i}"))).collect();
+    session.save_to_path(&path).unwrap();
+    let stale = session.clone();
+    session.messages.extend((323..410).map(|i| ConversationMessage::user_text(format!("message {i}"))));
+    session.save_to_path(&path).unwrap();
+    let snapshot = crate::chat_events::export_snapshot(id, &stale).unwrap();
+    assert_eq!(snapshot.session, session);
+    assert_eq!(snapshot.source, "canonical_events");
 }

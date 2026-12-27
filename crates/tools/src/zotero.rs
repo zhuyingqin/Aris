@@ -153,7 +153,12 @@ fn home_dir() -> Option<PathBuf> {
 fn profile_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(app_data) = std::env::var_os("APPDATA") {
-        roots.push(PathBuf::from(app_data).join("Zotero").join("Zotero").join("Profiles"));
+        roots.push(
+            PathBuf::from(app_data)
+                .join("Zotero")
+                .join("Zotero")
+                .join("Profiles"),
+        );
     }
     if let Some(home) = home_dir() {
         roots.push(home.join("Library/Application Support/Zotero/Profiles"));
@@ -254,7 +259,11 @@ pub fn local_api_state(port: u16) -> LocalApiState {
     }
 }
 
-fn local_api_list(client: &reqwest::blocking::Client, port: u16, path: &str) -> Result<Vec<Value>, String> {
+fn local_api_list(
+    client: &reqwest::blocking::Client,
+    port: u16,
+    path: &str,
+) -> Result<Vec<Value>, String> {
     // The local API returns whole lists unless asked to page; still follow
     // `start` in case a future version starts paging by default.
     let mut out = Vec::new();
@@ -271,7 +280,9 @@ fn local_api_list(client: &reqwest::blocking::Client, port: u16, path: &str) -> 
             return Err("Zotero's local API is switched off".to_string());
         }
         if !status.is_success() {
-            return Err(format!("Zotero local API returned HTTP {status} for {path}"));
+            return Err(format!(
+                "Zotero local API returned HTTP {status} for {path}"
+            ));
         }
         let total = response
             .headers()
@@ -292,7 +303,10 @@ fn local_api_list(client: &reqwest::blocking::Client, port: u16, path: &str) -> 
 }
 
 /// Read the personal library through the local API.
-pub fn read_local_api(port: u16, location: Option<&ZoteroLocation>) -> Result<ZoteroSnapshot, String> {
+pub fn read_local_api(
+    port: u16,
+    location: Option<&ZoteroLocation>,
+) -> Result<ZoteroSnapshot, String> {
     let client = local_api_client()?;
     let collections = local_api_list(&client, port, "users/0/collections")?
         .into_iter()
@@ -352,7 +366,9 @@ fn normalize_attachment_path(data: &mut Value, location: Option<&ZoteroLocation>
         }
         "linked_file" => {
             if let Some(relative) = path.strip_prefix("attachments:") {
-                if let Some(base) = location.and_then(|location| location.base_attachment_dir.as_ref()) {
+                if let Some(base) =
+                    location.and_then(|location| location.base_attachment_dir.as_ref())
+                {
                     data["path"] = Value::String(base.join(relative).to_string_lossy().to_string());
                 }
             }
@@ -382,7 +398,10 @@ fn copy_database(database: &Path) -> Result<DatabaseCopy, String> {
     let dir = std::env::temp_dir().join(format!("somniq-zotero-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let path = dir.join("zotero.sqlite");
-    let copy = DatabaseCopy { dir, path: path.clone() };
+    let copy = DatabaseCopy {
+        dir,
+        path: path.clone(),
+    };
     std::fs::copy(database, &path).map_err(|error| {
         format!(
             "could not copy the Zotero database ({error}). Zotero locks it while running: \
@@ -423,10 +442,13 @@ fn multipart_date(value: &str) -> String {
     let bytes = value.as_bytes();
     let sortable = bytes.len() > 11
         && bytes[10] == b' '
-        && bytes[..10]
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| if index == 4 || index == 7 { *byte == b'-' } else { byte.is_ascii_digit() });
+        && bytes[..10].iter().enumerate().all(|(index, byte)| {
+            if index == 4 || index == 7 {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        });
     if sortable {
         value[11..].to_string()
     } else {
@@ -477,7 +499,10 @@ pub fn read_database(location: &ZoteroLocation) -> Result<ZoteroSnapshot, String
     read_connection(&connection, location)
 }
 
-fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result<ZoteroSnapshot, String> {
+fn read_connection(
+    connection: &Connection,
+    location: &ZoteroLocation,
+) -> Result<ZoteroSnapshot, String> {
     let library_id: i64 = connection
         .query_row(
             "SELECT libraryID FROM libraries WHERE type = 'user' ORDER BY libraryID LIMIT 1",
@@ -485,8 +510,16 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
             |row| row.get(0),
         )
         .map_err(sql_error)?;
-    let fields_table = if table_exists(connection, "fieldsCombined") { "fieldsCombined" } else { "fields" };
-    let types_table = if table_exists(connection, "itemTypesCombined") { "itemTypesCombined" } else { "itemTypes" };
+    let fields_table = if table_exists(connection, "fieldsCombined") {
+        "fieldsCombined"
+    } else {
+        "fields"
+    };
+    let types_table = if table_exists(connection, "itemTypesCombined") {
+        "itemTypesCombined"
+    } else {
+        "itemTypes"
+    };
 
     // Items of the personal library that are not in the trash.
     let mut items = BTreeMap::<i64, Map<String, Value>>::new();
@@ -519,7 +552,10 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
             data.insert("version".into(), Value::from(version));
             data.insert("itemType".into(), Value::String(item_type));
             data.insert("dateAdded".into(), Value::String(sql_timestamp(&added)));
-            data.insert("dateModified".into(), Value::String(sql_timestamp(&modified)));
+            data.insert(
+                "dateModified".into(),
+                Value::String(sql_timestamp(&modified)),
+            );
             data.insert("tags".into(), Value::Array(Vec::new()));
             data.insert("collections".into(), Value::Array(Vec::new()));
             data.insert("relations".into(), Value::Object(Map::new()));
@@ -540,19 +576,29 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
             .map_err(sql_error)?;
         let rows = statement
             .query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, SqlValue>(2)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, SqlValue>(2)?,
+                ))
             })
             .map_err(sql_error)?;
         for row in rows {
             let (id, field, value) = row.map_err(sql_error)?;
-            let Some(data) = items.get_mut(&id) else { continue };
+            let Some(data) = items.get_mut(&id) else {
+                continue;
+            };
             let text = match value {
                 SqlValue::Text(text) => text,
                 SqlValue::Integer(number) => number.to_string(),
                 SqlValue::Real(number) => number.to_string(),
                 SqlValue::Null | SqlValue::Blob(_) => continue,
             };
-            let text = if field == "date" { multipart_date(&text) } else { text };
+            let text = if field == "date" {
+                multipart_date(&text)
+            } else {
+                text
+            };
             data.insert(field, Value::String(text));
         }
     }
@@ -581,7 +627,9 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
             .map_err(sql_error)?;
         for row in rows {
             let (id, creator_type, first, last, mode) = row.map_err(sql_error)?;
-            let Some(data) = items.get_mut(&id) else { continue };
+            let Some(data) = items.get_mut(&id) else {
+                continue;
+            };
             let creator = if mode == Some(1) {
                 json!({ "creatorType": creator_type, "name": last.unwrap_or_default() })
             } else {
@@ -605,12 +653,24 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
             .prepare("SELECT it.itemID, t.name, it.type FROM itemTags it JOIN tags t ON t.tagID = it.tagID")
             .map_err(sql_error)?;
         let rows = statement
-            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
             .map_err(sql_error)?;
         for row in rows {
             let (id, name, kind) = row.map_err(sql_error)?;
-            if let Some(Value::Array(tags)) = items.get_mut(&id).and_then(|data| data.get_mut("tags")) {
-                tags.push(if kind == 0 { json!({ "tag": name }) } else { json!({ "tag": name, "type": kind }) });
+            if let Some(Value::Array(tags)) =
+                items.get_mut(&id).and_then(|data| data.get_mut("tags"))
+            {
+                tags.push(if kind == 0 {
+                    json!({ "tag": name })
+                } else {
+                    json!({ "tag": name, "type": kind })
+                });
             }
         }
     }
@@ -665,8 +725,13 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
             .map_err(sql_error)?;
         for row in rows {
             let (collection, item) = row.map_err(sql_error)?;
-            let Some(key) = collection_keys.get(&collection) else { continue };
-            if let Some(Value::Array(list)) = items.get_mut(&item).and_then(|data| data.get_mut("collections")) {
+            let Some(key) = collection_keys.get(&collection) else {
+                continue;
+            };
+            if let Some(Value::Array(list)) = items
+                .get_mut(&item)
+                .and_then(|data| data.get_mut("collections"))
+            {
                 list.push(Value::String(key.clone()));
             }
         }
@@ -681,12 +746,23 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
             )
             .map_err(sql_error)?;
         let rows = statement
-            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
             .map_err(sql_error)?;
         for row in rows {
             let (id, predicate, object) = row.map_err(sql_error)?;
-            if let Some(Value::Object(relations)) = items.get_mut(&id).and_then(|data| data.get_mut("relations")) {
-                let entry = relations.entry(predicate).or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(Value::Object(relations)) = items
+                .get_mut(&id)
+                .and_then(|data| data.get_mut("relations"))
+            {
+                let entry = relations
+                    .entry(predicate)
+                    .or_insert_with(|| Value::Array(Vec::new()));
                 if let Value::Array(list) = entry {
                     list.push(Value::String(object));
                 }
@@ -723,7 +799,8 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
             })
             .map_err(sql_error)?;
         for row in rows {
-            let (id, parent, mode, content_type, path, hash, mtime, charset) = row.map_err(sql_error)?;
+            let (id, parent, mode, content_type, path, hash, mtime, charset) =
+                row.map_err(sql_error)?;
             let parent_key = parent.and_then(|parent| keys.get(&parent).cloned());
             if parent.is_some() && parent_key.is_none() {
                 // The parent is in the trash, so this attachment is too.
@@ -731,7 +808,9 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
                 keys.remove(&id);
                 continue;
             }
-            let Some(data) = items.get_mut(&id) else { continue };
+            let Some(data) = items.get_mut(&id) else {
+                continue;
+            };
             let link_mode = link_mode_name(mode.unwrap_or(0));
             data.insert("linkMode".into(), Value::String(link_mode.into()));
             if let Some(parent_key) = parent_key {
@@ -786,7 +865,9 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
                 keys.remove(&id);
                 continue;
             }
-            let Some(data) = items.get_mut(&id) else { continue };
+            let Some(data) = items.get_mut(&id) else {
+                continue;
+            };
             if data.get("itemType").and_then(Value::as_str) != Some("note") {
                 continue;
             }
@@ -827,16 +908,32 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
             })
             .map_err(sql_error)?;
         for row in rows {
-            let (id, parent, kind, author, text, comment, color, page_label, sort_index, position, external) =
-                row.map_err(sql_error)?;
+            let (
+                id,
+                parent,
+                kind,
+                author,
+                text,
+                comment,
+                color,
+                page_label,
+                sort_index,
+                position,
+                external,
+            ) = row.map_err(sql_error)?;
             let Some(parent_key) = keys.get(&parent).cloned() else {
                 // Its attachment was trashed (attachments are read first).
                 items.remove(&id);
                 continue;
             };
             let parent_key = Some(parent_key);
-            let Some(data) = items.get_mut(&id) else { continue };
-            data.insert("annotationType".into(), Value::String(annotation_type_name(kind).into()));
+            let Some(data) = items.get_mut(&id) else {
+                continue;
+            };
+            data.insert(
+                "annotationType".into(),
+                Value::String(annotation_type_name(kind).into()),
+            );
             if let Some(parent_key) = parent_key {
                 data.insert("parentItem".into(), Value::String(parent_key));
             }
@@ -868,7 +965,11 @@ fn read_connection(connection: &Connection, location: &ZoteroLocation) -> Result
 /// Ink and image annotations with no comment: nothing the library can hold
 /// yet, since annotations here are text.
 fn is_drawing_annotation(item: &Value) -> bool {
-    let blank = |field: &str| item[field].as_str().map_or(true, |text| text.trim().is_empty());
+    let blank = |field: &str| {
+        item[field]
+            .as_str()
+            .map_or(true, |text| text.trim().is_empty())
+    };
     item["itemType"].as_str() == Some("annotation")
         && matches!(item["annotationType"].as_str(), Some("ink" | "image"))
         && blank("annotationText")
@@ -881,7 +982,9 @@ fn is_standalone(item: &Value, item_type: &str) -> bool {
 
 /// What the library can take now. The rest is counted, not silently dropped.
 fn is_importable(item: &Value) -> bool {
-    !is_standalone(item, "note") && !is_standalone(item, "attachment") && !is_drawing_annotation(item)
+    !is_standalone(item, "note")
+        && !is_standalone(item, "attachment")
+        && !is_drawing_annotation(item)
 }
 
 pub fn snapshot_counts(snapshot: &ZoteroSnapshot) -> ZoteroCounts {
@@ -954,11 +1057,17 @@ pub fn probe(port: u16, override_dir: Option<&Path>, with_counts: bool) -> Zoter
         None
     };
     ZoteroProbe {
-        data_dir: location.as_ref().map(|location| location.data_dir.to_string_lossy().to_string()),
+        data_dir: location
+            .as_ref()
+            .map(|location| location.data_dir.to_string_lossy().to_string()),
         database_found: location.is_some(),
         local_api,
         // Reading failed: the source is not usable after all.
-        source: if with_counts && counts.is_none() { None } else { source },
+        source: if with_counts && counts.is_none() {
+            None
+        } else {
+            source
+        },
         counts,
         blocked_reason,
     }
@@ -979,7 +1088,11 @@ pub fn import_snapshot_at(
     progress: &mut dyn FnMut(StandardImportProgress),
 ) -> Result<ZoteroImportReport, String> {
     let counts = snapshot_counts(&snapshot);
-    let drawing_annotations = snapshot.items.iter().filter(|item| is_drawing_annotation(item)).count();
+    let drawing_annotations = snapshot
+        .items
+        .iter()
+        .filter(|item| is_drawing_annotation(item))
+        .count();
     let pristine_by_key = snapshot
         .items
         .iter()
@@ -1058,7 +1171,11 @@ pub fn import_snapshot_at(
         standalone_notes: counts.standalone_notes,
         standalone_attachments: counts.standalone_attachments,
         drawing_annotations,
-        warnings: report.warnings.into_iter().take(MAX_REPORTED_WARNINGS).collect(),
+        warnings: report
+            .warnings
+            .into_iter()
+            .take(MAX_REPORTED_WARNINGS)
+            .collect(),
         warning_count,
         total: report.total,
         cancelled: outcome.cancelled,
@@ -1075,9 +1192,16 @@ pub fn import_zotero_at(
 ) -> Result<ZoteroImportReport, String> {
     let override_dir = options.data_dir.as_deref().map(Path::new);
     let location = locate_zotero(override_dir);
-    progress(StandardImportProgress { phase: "reading", done: 0, total: 0 });
+    progress(StandardImportProgress {
+        phase: "reading",
+        done: 0,
+        total: 0,
+    });
     let (snapshot, source) = match local_api_state(port) {
-        LocalApiState::Enabled => (read_local_api(port, location.as_ref())?, ZoteroSource::LocalApi),
+        LocalApiState::Enabled => (
+            read_local_api(port, location.as_ref())?,
+            ZoteroSource::LocalApi,
+        ),
         LocalApiState::Disabled => {
             return Err(probe(port, override_dir, false)
                 .blocked_reason
@@ -1095,7 +1219,15 @@ pub fn import_zotero_at(
         .map(|location| location.data_dir.clone())
         .or_else(|| home_dir().map(|home| home.join("Zotero")))
         .unwrap_or_default();
-    import_snapshot_at(base, snapshot, source, &data_dir, options.attachments, cancel, progress)
+    import_snapshot_at(
+        base,
+        snapshot,
+        source,
+        &data_dir,
+        options.attachments,
+        cancel,
+        progress,
+    )
 }
 
 #[cfg(test)]

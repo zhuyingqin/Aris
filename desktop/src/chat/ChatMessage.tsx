@@ -1846,8 +1846,9 @@ function ChatMessage({
     );
   }
   const canEditTurn = turn.role === "user" && !turn.readOnly && !turn.streaming;
-  const canRetryTurn = turn.role === "assistant" && (canRetry || Boolean(turn.error)) && !turn.streaming;
-  const canContinueTurn = turn.role === "assistant" && Boolean(turn.stopped);
+  const paused = Boolean(turn.outcome && turn.outcome !== "completed");
+  const canRetryTurn = turn.role === "assistant" && (canRetry || Boolean(turn.error)) && !turn.streaming && !paused;
+  const canContinueTurn = turn.role === "assistant" && !turn.streaming && (Boolean(turn.stopped) || paused);
 
   const handleMessageContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     if (event.defaultPrevented) return;
@@ -1951,7 +1952,7 @@ function ChatMessage({
       <div className="chat-message-actions">
         {text && <CopyButton text={text} />}
         {canEditTurn && <button onClick={() => onEdit(turn)}>{copy.editAndResend}</button>}
-        {turn.role === "assistant" && canRetry && !turn.streaming && !turn.error && <button onClick={() => onRetry(turn)}>{copy.retry}</button>}
+        {canRetryTurn && !turn.error && <button onClick={() => onRetry(turn)}>{copy.retry}</button>}
         {canContinueTurn && <button onClick={onContinue}>{copy.continue}</button>}
       </div>
       {messageMenu && menuItems.length > 0 && (

@@ -86,7 +86,7 @@ fn subagent_runtime_executes_tool_loop_with_isolated_session() {
 }
 
 #[test]
-fn final_assistant_text_keeps_all_nonempty_text_iterations() {
+fn final_assistant_text_only_returns_the_delivery() {
     let summary = TurnSummary {
         assistant_messages: vec![
             ConversationMessage::assistant(vec![
@@ -108,12 +108,11 @@ fn final_assistant_text_keeps_all_nonempty_text_iterations() {
         usage: TokenUsage::default(),
         auto_compaction: None,
         delivery_checkpoint: None,
+        outcome: runtime::TurnOutcome::Completed,
+        answer_start: None,
     };
 
-    assert_eq!(
-        final_assistant_text(&summary),
-        "Preparing review.\n\nReview complete."
-    );
+    assert_eq!(final_assistant_text(&summary), "Review complete.");
 }
 
 #[test]

@@ -1216,6 +1216,38 @@ describe("useChatStream concurrent sessions", () => {
     expect(result.current.isRunning("chat-retry-after-stop")).toBe(false);
   });
 
+  it("waits for a pending cancellation before starting the replacement", async () => {
+    let acknowledge!: () => void;
+    mocks.chatCancel.mockReturnValueOnce(new Promise<void>((resolve) => { acknowledge = resolve; }));
+    mocks.chatSend.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce("new reply");
+    const { result } = renderHook(() => useChatStream({
+      patchAssistant: vi.fn(), onComplete: vi.fn(), onError: vi.fn(),
+    }));
+    await act(async () => {
+      void result.current.run("handoff", "first");
+      const stopping = result.current.stop("handoff");
+      const replacement = result.current.run("handoff", "continue");
+      expect(mocks.chatSend).toHaveBeenCalledTimes(1);
+      acknowledge();
+      await stopping;
+      expect(await replacement).toBe(true);
+    });
+    expect(mocks.chatSend).toHaveBeenCalledTimes(2);
+  });
+
+  it("settles a paused invoke before any delayed done event", async () => {
+    mocks.chatSend.mockResolvedValueOnce({ text: "progress", outcome: "blocked" });
+    const patchAssistant = vi.fn();
+    const onComplete = vi.fn();
+    const { result } = renderHook(() => useChatStream({ patchAssistant, onComplete, onError: vi.fn() }));
+    await act(async () => {
+      expect(await result.current.run("pause", "go")).toBe(false);
+    });
+    expect(patchAssistant.mock.calls[0][1]({ blocks: [] })).toMatchObject({ outcome: "blocked" });
+    expect(patchAssistant.mock.invocationCallOrder[0]).toBeLessThan(onComplete.mock.invocationCallOrder[0]);
+    expect(onComplete).toHaveBeenCalledWith("pause", "progress");
+  });
+
   it("uses a per-session remote Agent transport for send and cancel", async () => {
     const send = vi.fn(() => new Promise<string>(() => undefined));
     const cancel = vi.fn().mockResolvedValue(undefined);

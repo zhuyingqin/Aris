@@ -197,23 +197,25 @@ describe("Code module navigation in the app shell", () => {
     expect(screen.getByText("Settings workspace").closest("[hidden]")).toBeNull();
   });
 
-  it("keeps the unified navigation rail and footer Settings across non-Code workspaces without dead nav arrows", async () => {
+  it("keeps the rail free of a duplicate Settings button across non-Code workspaces", async () => {
     const user = userEvent.setup();
     useStore.setState({ tab: "chat" });
     const view = render(<App />);
     const navigation = screen.getByRole("navigation", { name: "SomniQ 功能" });
-    const settingsBtn = within(navigation).getByRole("button", { name: "设置" });
-    expect(settingsBtn.closest(".app-rail-footer")).not.toBeNull();
+    expect(within(navigation).queryByRole("button", { name: "设置" })).toBeNull();
     expect(screen.queryByRole("button", { name: "后退" })).toBeNull();
     expect(screen.queryByRole("button", { name: "前进" })).toBeNull();
 
     await user.click(within(navigation).getByRole("button", { name: "文献" }));
     await waitFor(() => expect(useStore.getState().tab).toBe("literature"));
     expect(view.container.querySelector(".app-navigation-shell")).not.toBeNull();
-    expect(within(navigation).getByRole("button", { name: "设置" })).toBeTruthy();
+    expect(within(navigation).queryByRole("button", { name: "设置" })).toBeNull();
 
     await user.click(within(navigation).getByRole("button", { name: "LaTeX" }));
     await waitFor(() => expect(useStore.getState().tab).toBe("typeset"));
     expect(view.container.querySelector(".app-navigation-shell")).not.toBeNull();
+    await user.click(within(navigation).getByRole("button", { name: "用户菜单" }));
+    await user.click(screen.getByRole("menuitem", { name: /设置/ }));
+    await waitFor(() => expect(useStore.getState().tab).toBe("settings"));
   });
 });

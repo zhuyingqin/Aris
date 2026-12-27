@@ -16,6 +16,7 @@ import type { PreferenceSave } from "./usePreferenceSave";
 import { GENERAL_PAGE_COPY } from "./generalPageCopy";
 import { UI_COLOR_PRESETS } from "../uiColors";
 import "./GeneralSettings.css";
+import OcrModelSettings from "./OcrModelSettings";
 import ScreenshotShortcutSettings from "./ScreenshotShortcutSettings";
 import TurnDoneNoticeSettings from "./TurnDoneNoticeSettings";
 import AppearanceSettings from "./AppearanceSettings";
@@ -164,6 +165,8 @@ export default function GeneralSettings({
           message={memorySaveState === "error" ? `${pageCopy.saveFailed} ${memorySaveError}` : memorySaveState === "saving" ? pageCopy.saving : pageCopy.saved}
           retryLabel={pageCopy.retry} onRetry={() => void retryMemoryWriteApproval()} />
       </SettingsSection>
+
+      {isTauri() && <OcrModelSettings language={language} />}
 
       <details className="settings-advanced">
         <summary><span>{pageCopy.advanced}</span><SvgIcon name="chevronDown" size={14} /></summary>

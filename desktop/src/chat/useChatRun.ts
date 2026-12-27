@@ -395,14 +395,17 @@ export function useChatRun({
         if (hasAskedTurn(sessionId)) {
           settledAsk = true;
           const last = nextTurns[nextTurns.length - 1];
-          settleAskedTurn(sessionId, last?.error
+          settleAskedTurn(sessionId, last?.outcome && last.outcome !== "completed"
+            ? { status: "stopped", reply: "" }
+            : last?.error
             ? { status: "failed", reply: "", error: last.error }
             : { status: "done", reply: last ? finalReplyFromTurn(last) || textFromTurn(last) : reply });
         }
         markBackendContextSynced(sessionId, nextTurns);
         suggestTitle(sessionId, nextTurns);
         syncProjectContinuity(sessionId, nextTurns);
-        if (needsPluginContinuation(nextTurns)) pluginContinuation.current(sessionId);
+        const outcome = nextTurns.at(-1)?.outcome;
+        if ((!outcome || outcome === "completed") && needsPluginContinuation(nextTurns)) pluginContinuation.current(sessionId);
       },
     );
     if (!settledAsk && hasAskedTurn(sessionId)) {
@@ -475,7 +478,7 @@ export function useChatRun({
     applyContextTokens(sessionId, tokensAfter);
   }, [applyContextTokens]);
 
-  const { run, stop, runningSessionIds, tokenReports } = useChatStream({
+  const { run, stop, waitForStop, runningSessionIds, tokenReports } = useChatStream({
     language,
     patchAssistant,
     patchToolTurn,
@@ -934,6 +937,9 @@ export function useChatRun({
         ...(selectedModel ? { model: selectedModel } : {}),
         editorContext: await prepareEditorContext?.(session.projectId),
       };
+      const stopping = waitForStop(session.id);
+      if (stopping) await stopping;
+      if (expectedLock !== undefined && sendLockGenerations.current.get(session.id) !== expectedLock) return;
       if (shouldResetContext) {
         // Retry/edit normally truncate history before an earlier user turn. Ask
         // the backend to rewind its authoritative session first; this retains
@@ -941,7 +947,7 @@ export function useChatRun({
         // sessions safely fall back to the existing UI reconstruction.
         const recoveryTurns = unsavedBackendTurns.current.get(session.id);
         let tokens = recoveryTurns
-          ? await chatSetContext(session.id, await contextForRetry(recoveryTurns), "append", session.projectId).catch(() => null)
+          ? await chatSetContext(session.id, await contextForRetry(recoveryTurns), "recover", session.projectId)
           : null;
         const rewindMessage = rewindFromUser
           ? await outgoingMessage(textFromTurn(rewindFromUser), rewindFromUser.attachments ?? [])
@@ -996,7 +1002,7 @@ export function useChatRun({
         false,
       );
     }
-  }, [applyContextTokens, configuredModel, copy.previewResponse, language, markBackendContextSynced, onError, patchAssistant, patchTurns, prepareEditorContext, preparePluginEvents, run, status?.model, updateSession, setEditingTurnId]);
+  }, [applyContextTokens, configuredModel, copy.previewResponse, language, markBackendContextSynced, onError, patchAssistant, patchTurns, prepareEditorContext, preparePluginEvents, run, waitForStop, status?.model, updateSession, setEditingTurnId]);
 
   // Resume a stopped OR failed turn without discarding its work: append a
   // continuation on top of the current transcript and let the backend reuse its
@@ -1029,7 +1035,7 @@ export function useChatRun({
     // of that work instead of rewinding to the user message and re-running,
     // which would overwrite everything the turn already did. The destructive
     // rewind stays only for a deliberate regenerate of a turn that did NOT fail.
-    if (assistant.error) {
+    if (assistant.error || assistant.stopped || (assistant.outcome && assistant.outcome !== "completed")) {
       await resumeSession(session);
       return;
     }

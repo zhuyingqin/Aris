@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     marker::PhantomData,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -30,16 +30,19 @@ struct EventSeqState {
 
 static EVENT_SEQS: OnceLock<Mutex<HashMap<String, EventSeqState>>> = OnceLock::new();
 static WIRE_SEQS: OnceLock<Mutex<HashMap<String, EventSeqState>>> = OnceLock::new();
-static SESSION_EVENT_DIRS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+static SESSION_EVENT_DIRS: OnceLock<Mutex<HashMap<String, Arc<PathBuf>>>> = OnceLock::new();
 
 pub struct SessionEventDirGuard {
+    owner: Arc<PathBuf>,
     session_id: String,
 }
 
 impl Drop for SessionEventDirGuard {
     fn drop(&mut self) {
         if let Ok(mut dirs) = session_event_dirs().lock() {
-            dirs.remove(&self.session_id);
+            if dirs.get(&self.session_id).is_some_and(|current| Arc::ptr_eq(current, &self.owner)) {
+                dirs.remove(&self.session_id);
+            }
         }
     }
 }
@@ -175,7 +178,7 @@ fn wire_seqs() -> &'static Mutex<HashMap<String, EventSeqState>> {
     WIRE_SEQS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn session_event_dirs() -> &'static Mutex<HashMap<String, PathBuf>> {
+fn session_event_dirs() -> &'static Mutex<HashMap<String, Arc<PathBuf>>> {
     SESSION_EVENT_DIRS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -184,11 +187,13 @@ pub fn bind_session_event_dir(
     sessions_dir: PathBuf,
 ) -> Result<SessionEventDirGuard, String> {
     validate_session_id(session_id)?;
+    let owner = Arc::new(sessions_dir);
     session_event_dirs()
         .lock()
         .map_err(|_| "chat event state poisoned".to_string())?
-        .insert(session_id.to_string(), sessions_dir);
+        .insert(session_id.to_string(), owner.clone());
     Ok(SessionEventDirGuard {
+        owner,
         session_id: session_id.to_string(),
     })
 }
@@ -197,7 +202,7 @@ fn session_events_dir(session_id: &str) -> PathBuf {
     session_event_dirs()
         .lock()
         .ok()
-        .and_then(|dirs| dirs.get(session_id).cloned())
+        .and_then(|dirs| dirs.get(session_id).map(|dir| dir.as_ref().clone()))
         .unwrap_or_else(crate::state::sessions_dir)
 }
 
@@ -937,12 +942,11 @@ struct ReplaySource {
 }
 
 struct ReplayBoundaries {
-    /// Newest line `replay_events` treats as the canonical cut-off — the last
-    /// checkpoint, else the last canonical event. `None` when the log has no
+    /// Newest canonical line, including a step saved after the last completed
+    /// turn's checkpoint. `None` when the log has no
     /// canonical events, which replays the whole UI stream exactly as before.
     boundary: Option<usize>,
-    /// Only tracked when there is no checkpoint, which is the one case where
-    /// the cut-off can land on an archived compaction.
+    /// Preserve a boundary landing on a compaction without reading the archive.
     last_compaction: Option<usize>,
 }
 
@@ -956,8 +960,6 @@ fn scan_replay_boundaries(session_id: &str, lines: &[&str]) -> ReplayBoundaries 
     let mut canonical_kinds = REPLAY_CANONICAL_KINDS.to_vec();
     canonical_kinds.push(SESSION_COMPACTION_KIND);
     let canonical_needles = kind_needles(&canonical_kinds);
-    let mut last_canonical = None;
-    let mut last_compaction = None;
     for (index, line) in lines.iter().enumerate().rev() {
         if !line_may_match(line, &canonical_needles) {
             continue;
@@ -968,28 +970,14 @@ fn scan_replay_boundaries(session_id: &str, lines: &[&str]) -> ReplayBoundaries 
         if header.session_id != session_id {
             continue;
         }
-        match header.kind.as_str() {
-            // The newest checkpoint wins outright, so the scan can stop here.
-            "session_checkpoint" => {
-                return ReplayBoundaries {
-                    boundary: Some(index),
-                    last_compaction: None,
-                }
-            }
-            SESSION_COMPACTION_KIND => {
-                last_canonical = last_canonical.or(Some(index));
-                last_compaction = last_compaction.or(Some(index));
-            }
-            kind if REPLAY_CANONICAL_KINDS.contains(&kind) => {
-                last_canonical = last_canonical.or(Some(index))
-            }
-            _ => {}
+        if canonical_kinds.contains(&header.kind.as_str()) {
+            return ReplayBoundaries {
+                boundary: Some(index),
+                last_compaction: (header.kind == SESSION_COMPACTION_KIND).then_some(index),
+            };
         }
     }
-    ReplayBoundaries {
-        boundary: last_canonical,
-        last_compaction,
-    }
+    ReplayBoundaries { boundary: None, last_compaction: None }
 }
 
 /// An archived compaction reduced to its header. Keeping the row lets the
@@ -1164,13 +1152,7 @@ pub fn replay_events(session_id: &str, events: &[ChatEventLogEntry]) -> ChatEven
                 let checkpoint = events
                     .iter()
                     .rev()
-                    .find(|event| event.kind == "session_checkpoint")
-                    .or_else(|| {
-                        events
-                            .iter()
-                            .rev()
-                            .find(|event| is_canonical_session_event(event))
-                    })
+                    .find(|event| is_canonical_session_event(event))
                     .map(|event| event.seq)
                     .unwrap_or_default();
                 (turns_from_session(&session), checkpoint)
@@ -1258,6 +1240,18 @@ pub fn replay_events(session_id: &str, events: &[ChatEventLogEntry]) -> ChatEven
                     .filter(|turn| turn.get("role").and_then(Value::as_str) == Some("assistant"))
                 {
                     if let Some(object) = turn.as_object_mut() {
+                        // Only new deliveries have an outcome and a clean final
+                        // answer. Old done.text could contain every draft.
+                        if let Some(outcome) = event.payload.get("outcome").and_then(Value::as_str) {
+                            object.insert("outcome".into(), json!(outcome));
+                            if let (Some(text), Some(blocks)) = (
+                                event.payload.get("text").and_then(Value::as_str).filter(|s| !s.trim().is_empty()),
+                                object.get_mut("blocks").and_then(Value::as_array_mut),
+                            ) {
+                                blocks.retain(|b| b["kind"] != "text");
+                                blocks.push(json!({"kind":"text", "text":text}));
+                            }
+                        }
                         object.insert("streaming".to_string(), Value::Bool(false));
                     }
                 }
@@ -1270,6 +1264,80 @@ pub fn replay_events(session_id: &str, events: &[ChatEventLogEntry]) -> ChatEven
         event_count: events.len(),
         last_seq: events.last().map(|event| event.seq).unwrap_or_default(),
         turns,
+    }
+}
+
+/// Freeze the manifest and the exact event bytes together. Do not re-open
+/// the live log while writing the zip: a turn can finish or compact meanwhile.
+pub(crate) fn export_snapshot(session_id: &str, fallback: &Session) -> Result<ExportSnapshot, String> {
+    let log = chat_event_log_path(session_id)?;
+    let manifest = log.with_file_name(format!("{session_id}.json"));
+    let read = |path: &Path| match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    };
+    let (raw, persisted) = runtime::with_path_lock(&log, || (read(&log), read(&manifest)));
+    let raw = raw?;
+    let events: Vec<_> = raw.as_deref().unwrap_or_default().lines()
+        .filter_map(|line| serde_json::from_str::<ChatEventLogEntry>(line).ok())
+        .filter(|e| e.session_id == session_id).collect();
+    let (session, source) = export_projection(session_id, &events, fallback)?;
+    Ok(ExportSnapshot { raw, persisted: persisted?, events, session, source })
+}
+
+pub(crate) struct ExportSnapshot {
+    pub raw: Option<String>,
+    pub persisted: Option<String>,
+    pub events: Vec<ChatEventLogEntry>,
+    pub session: Session,
+    pub source: &'static str,
+}
+
+fn export_projection(session_id: &str, events: &[ChatEventLogEntry], fallback: &Session)
+    -> Result<(Session, &'static str), String> {
+    if events.iter().any(|e| is_canonical_session_event(e) && e.kind != "session_checkpoint") {
+        // A reset/rewind can legitimately produce FEWER messages. Preserve
+        // archives, tool IDs, usage and signatures from the latest generation.
+        let start = events.iter().rposition(|e| e.kind == "session_reset").unwrap_or(0);
+        let mut session = canonical_session_from_events(&events[start..])?;
+        let end = events.iter().rposition(is_canonical_session_event).unwrap();
+        // Result cards may be announced just after their canonical batch.
+        // Start the partial projection at actual new content, not a duplicate
+        // tool receipt. The raw trace still contains the full tail.
+        let tail = &events[end + 1..];
+        let first = tail.iter().position(|e| matches!(e.kind.as_str(),
+            "user_message" | "assistant_delta" | "assistant_thinking_delta" | "tool_call"))
+            .unwrap_or(tail.len());
+        let (receipts, partial_turn) = tail.split_at(first);
+        if receipts.iter().any(|e| e.kind == "tool_result") {
+            // A group can finish while another tool in the batch is still
+            // running. Attach its receipt to the saved intent, never invent
+            // another call or replace an already persisted full result.
+            let blocks = session.unresolved_tool_calls().into_iter().filter_map(|(id, name)| {
+                let e = receipts.iter().rev().find(|e| e.kind == "tool_result"
+                    && payload_str(&e.payload, "id") == id)?;
+                Some(ContentBlock::ToolResult {
+                    tool_use_id: id, tool_name: name,
+                    output: e.payload.get("output")?.as_str()?.to_string(),
+                    is_error: e.payload.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                })
+            }).collect::<Vec<_>>();
+            if !blocks.is_empty() {
+                session.messages.push(ConversationMessage { role: MessageRole::Tool, blocks, usage: None });
+            }
+        }
+        if !partial_turn.is_empty() {
+            let mut partial = recover_session_for_export(session_id, partial_turn);
+            session.messages.append(&mut partial.messages);
+        }
+        return Ok((session, "canonical_events"));
+    }
+    let recovered = recover_session_for_export(session_id, events);
+    if recovered.logical_message_count() > fallback.logical_message_count() {
+        Ok((recovered, "event_replay"))
+    } else {
+        Ok((fallback.clone(), if fallback.logical_message_count() > 0 { "persisted" } else { "empty" }))
     }
 }
 

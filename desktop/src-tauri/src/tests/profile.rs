@@ -19,6 +19,7 @@ fn entry(session: &str, created_at: u64, input: u32, output: u32) -> UsageLogEnt
         // Legacy shape on purpose: these fixtures cover the timestamp-grouping
         // fallback for rows written before `turnId` existed.
         turn_id: String::new(),
+        request_id: String::new(),
     }
 }
 

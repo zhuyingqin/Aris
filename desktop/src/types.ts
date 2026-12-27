@@ -1676,7 +1676,7 @@ export type ChatBlock =
   | { kind: "notice"; message: string; retry?: NoticeRetryState }
   | {
       kind: "review";
-      phase: "reviewing" | "result" | "revising" | "complete";
+      phase: "reviewing" | "result" | "revising" | "complete" | "paused";
       attempt: number;
       revision?: number;
       maxRevisions: number;
@@ -1757,6 +1757,7 @@ export interface ChatAttachment {
 }
 
 export interface ChatTurn {
+  outcome?: import("./api/tauri").ChatOutcome;
   id: string;
   role: "user" | "assistant";
   blocks: ChatBlock[];

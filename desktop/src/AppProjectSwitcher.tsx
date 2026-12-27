@@ -154,13 +154,13 @@ export default function AppProjectSwitcher({ copy, projects, currentProject, bus
             </div>
           ) : <p className="project-menu-empty">{copy.projectEmptyHint}</p>}
           <div className="project-menu-actions">
-            <button type="button" className="project-menu-action" disabled={busy} onClick={() => activate(onAdd)}>
-              <SvgIcon name="plus" /><span>{copy.addProject}</span>
-            </button>
             <button type="button" className="project-menu-action" disabled={busy || !currentProject?.path}
               title={currentProject?.path ? `${copy.openWorkspace} (${currentProject.path})` : copy.openWorkspace}
               onClick={() => activate(onReveal)}>
               <SvgIcon name="externalLink" /><span>{copy.openProjectFolder}</span>
+            </button>
+            <button type="button" className="project-menu-action" disabled={busy} onClick={() => activate(onAdd)}>
+              <SvgIcon name="plus" /><span>{copy.addProject}</span>
             </button>
           </div>
         </div>

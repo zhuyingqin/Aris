@@ -37,6 +37,13 @@ pub enum EventType {
         unique_evidence: usize,
         total_observations: usize,
     },
+    /// Passive audit of a continuing turn. Not a compaction or delivery stop.
+    TurnProgress {
+        completed_steps: usize,
+        elapsed_seconds: u64,
+        tool_calls: usize,
+        steps_without_progress: usize,
+    },
     ContextCheckpoint {
         reason: String,
         iteration: usize,
@@ -136,6 +143,9 @@ impl CompactionPhase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOutcome {
     Completed,
+    NeedsContinuation,
+    BudgetLimited,
+    Blocked,
     /// The caller cancelled the turn. Not a fault: the session and any partial
     /// work are preserved and the agent stays available.
     Interrupted,
@@ -149,6 +159,9 @@ impl TurnOutcome {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Completed => "completed",
+            Self::NeedsContinuation => "needs_continuation",
+            Self::BudgetLimited => "budget_limited",
+            Self::Blocked => "blocked",
             Self::Interrupted => "interrupted",
             Self::Failed { .. } => "failed",
         }
@@ -163,6 +176,7 @@ impl fmt::Display for EventType {
             Self::EvidenceObservation {
                 tool_name, novelty, ..
             } => write!(f, "tool_evidence:{tool_name}:{novelty}"),
+            Self::TurnProgress { completed_steps, .. } => write!(f, "turn_progress:{completed_steps}"),
             Self::ContextCheckpoint { reason, .. } => write!(f, "context_checkpoint:{reason}"),
             Self::SkillInvoke { skill_name, .. } => write!(f, "skill_invoke:{skill_name}"),
             Self::UserPrompt { .. } => write!(f, "user_prompt"),

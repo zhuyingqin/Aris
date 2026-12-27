@@ -1,5 +1,5 @@
-import { isValidElement, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import { createContext, isValidElement, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkParse from "remark-parse";
@@ -728,6 +728,23 @@ export const ThinkBlock = memo(function ThinkBlock({
   );
 });
 
+// ReactMarkdown uses these functions as component types. Recreating either
+// on each streamed chunk unmounts the diagram, losing its SVG and zoom.
+const MarkdownStreaming = createContext(false);
+const markdownCodeComponents: Components = {
+  pre: ({ children }) => <>{children}</>,
+  code: function MarkdownCode({ className, children, node, ...props }) {
+    const streaming = useContext(MarkdownStreaming);
+    if (languageFromCode(className, node).toLowerCase() === "mermaid") {
+      const code = textFromReactNode(children).replace(/\n$/, "");
+      return <MermaidDiagram code={code} streaming={streaming} />;
+    }
+    return isBlockCode(className, node, children)
+      ? <CodeBlock className={className}>{children}</CodeBlock>
+      : <code className="md-inline-code" {...props}>{children}</code>;
+  },
+};
+
 function MarkdownContent({
   text,
   streaming = false,
@@ -756,7 +773,7 @@ function MarkdownContent({
     );
   }
   const segments = parseThinkBlocks(rendered);
-  return (
+  const content = (
     <div className="md-content">
       {segments.map((segment, index) => {
         if (segment.kind === "think") {
@@ -785,19 +802,7 @@ function MarkdownContent({
             rehypePlugins={rehypePlugins}
             urlTransform={markdownUrlTransform}
             components={{
-              pre({ children }) {
-                return <>{children}</>;
-              },
-              code({ className, children, node, ...props }) {
-                const language = languageFromCode(className, node);
-                const code = textFromReactNode(children).replace(/\n$/, "");
-                if (language.toLowerCase() === "mermaid") {
-                  return <MermaidDiagram code={code} streaming={streaming} />;
-                }
-                return isBlockCode(className, node, children)
-                  ? <CodeBlock className={className}>{children}</CodeBlock>
-                  : <code className="md-inline-code" {...props}>{children}</code>;
-              },
+              ...markdownCodeComponents,
               a({ href, children, node }) {
                 return (
                   <MarkdownLink href={href} evidenceSources={evidenceSources} imageReference={Boolean(node?.properties?.["data-chat-image-reference"])} remoteImages={remoteImages}>
@@ -827,6 +832,7 @@ function MarkdownContent({
       })}
     </div>
   );
+  return <MarkdownStreaming.Provider value={streaming}>{content}</MarkdownStreaming.Provider>;
 }
 
 export default memo(MarkdownContent);

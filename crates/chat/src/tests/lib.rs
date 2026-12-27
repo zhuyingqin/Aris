@@ -1675,7 +1675,7 @@ fn external_review_requests_stay_on_the_configured_reviewer() {
 }
 
 #[test]
-fn final_assistant_text_keeps_text_from_all_model_iterations() {
+fn final_assistant_text_returns_only_the_final_delivery() {
     let summary = TurnSummary {
         assistant_messages: vec![
             ConversationMessage::assistant(vec![
@@ -1703,11 +1703,13 @@ fn final_assistant_text_keeps_text_from_all_model_iterations() {
         usage: TokenUsage::default(),
         auto_compaction: None,
         delivery_checkpoint: None,
+        outcome: runtime::TurnOutcome::Completed,
+        answer_start: None,
     };
 
     assert_eq!(
         final_assistant_text(&summary),
-        "Checking files.\n\nFix complete."
+        "Fix complete."
     );
 }
 

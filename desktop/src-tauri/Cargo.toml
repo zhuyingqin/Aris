@@ -5,7 +5,7 @@
 
 [package]
 name = "aris-desktop"
-version = "0.4.99"
+version = "0.4.100"
 edition = "2021"
 license = "MIT"
 description = "ARIS Studio — desktop research workspace for chat, lab, literature, mail, typeset, and scheduled tasks"
@@ -53,6 +53,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "blo
 # Mail integration (Gmail API + Microsoft Graph): OAuth2 PKCE + RFC822 encoding.
 base64 = "0.22"
 sha2 = "0.10"
+tempfile = "3.27"
 rand = "0.8"
 urlencoding = "2"
 native-tls = "0.2"
@@ -136,6 +137,3 @@ required-features = ["memory-eval"]
 [[example]]
 name = "office_agent_acceptance"
 required-features = ["memory-eval"]
-
-[dev-dependencies]
-tempfile = "3.27"

@@ -259,6 +259,13 @@ pub struct MultiEditOutput {
     pub file_path: String,
     #[serde(rename = "editsApplied")]
     pub edits_applied: usize,
+    /// One-based indices, consistent with validation errors.
+    #[serde(
+        default,
+        rename = "skippedUnchanged",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub skipped_unchanged: Vec<usize>,
     pub replacements: usize,
     pub changes: BTreeMap<String, FileChange>,
     pub context: Vec<EditContextWindow>,
@@ -564,7 +571,20 @@ pub fn read_file(
     let mut output = read_text_payload(absolute_path, &content, offset, limit, revision);
     // Metadata is outside the paginated content, so even a later read window
     // carries the quality ceiling. Keep the original text's line numbers stable.
-    output.pdf_extraction = pdf.map(|extraction| extraction.metadata);
+    output.pdf_extraction = pdf.map(|mut extraction| {
+        if !output.file.truncated {
+            let first = output.file.start_line;
+            let end = first + output.file.num_lines;
+            extraction.metadata.returned_pages = extraction
+                .page_lines
+                .into_iter()
+                .filter_map(|(number, start, last)| {
+                    (start >= first && last < end).then_some(number)
+                })
+                .collect();
+        }
+        extraction.metadata
+    });
     Ok(output)
 }
 
@@ -1810,6 +1830,7 @@ pub fn multi_edit_file_with_context_expected(
     }
 
     let absolute_path = normalize_path(path)?;
+    let mut skipped_unchanged = Vec::new();
     let (original_file, updated, replacements) = crate::atomic_file::with_path_lock(
         &absolute_path,
         || {
@@ -1877,6 +1898,11 @@ pub fn multi_edit_file_with_context_expected(
                     ));
                 }
 
+                // Validate the anchor against the ordered intermediate text even for identity edits.
+                if normalize_newlines(&edit.old_string) == normalize_newlines(&edit.new_string) {
+                    skipped_unchanged.push(edit_index);
+                    continue;
+                }
                 let selected = if edit.replace_all {
                     &matches[..]
                 } else {
@@ -1886,6 +1912,9 @@ pub fn multi_edit_file_with_context_expected(
                 updated = splice_ranges(&updated, selected, &edit.new_string);
             }
 
+            if replacements == 0 {
+                return Ok((original_file, updated, replacements));
+            }
             if updated == original_file {
                 return Err(multi_edit_validation_io_error(
                     edits.len(),
@@ -1915,6 +1944,19 @@ pub fn multi_edit_file_with_context_expected(
     )?;
 
     let file_path = display_path(&absolute_path);
+    if replacements == 0 {
+        return Ok(MultiEditOutput {
+            file_path,
+            edits_applied: 0,
+            skipped_unchanged,
+            replacements: 0,
+            changes: BTreeMap::new(),
+            context: Vec::new(),
+            structured_patch: Vec::new(),
+            change_id: None,
+            revision: content_revision(original_file.as_bytes()),
+        });
+    }
     let structured_patch = make_patch(&original_file, &updated);
     let unified_diff = make_unified_diff(&file_path, &original_file, &updated);
     let changes = make_compact_update_changes(&file_path, &unified_diff);
@@ -1934,7 +1976,8 @@ pub fn multi_edit_file_with_context_expected(
 
     Ok(MultiEditOutput {
         file_path,
-        edits_applied: edits.len(),
+        edits_applied: edits.len() - skipped_unchanged.len(),
+        skipped_unchanged,
         replacements,
         changes,
         context: context_windows,
@@ -2009,16 +2052,6 @@ fn multi_edit_parameter_issues(edits: &[MultiEditOperation]) -> Vec<MultiEditVal
                 preview: None,
                 recovery: "Provide a short stable unique span copied from the current file."
                     .to_string(),
-            });
-        }
-        if normalize_newlines(&edit.old_string) == normalize_newlines(&edit.new_string) {
-            issues.push(MultiEditValidationIssue {
-                edit_index,
-                field: "old_string,new_string".to_string(),
-                code: "no_op".to_string(),
-                message: "old_string and new_string must differ".to_string(),
-                preview: Some(preview_error_line(&edit.new_string)),
-                recovery: "Remove this edit or provide text that changes the file.".to_string(),
             });
         }
         if replacement_character_count(&edit.new_string)
@@ -2725,7 +2758,7 @@ fn edit_not_found_message(original: &str, old_string: &str) -> String {
     let needle_owned = normalize_newlines(old_string);
     let needle_lines = needle_owned.lines().map(str::trim).collect::<Vec<_>>();
     let file_lines = original.lines().map(str::trim).collect::<Vec<_>>();
-    if !needle_lines.is_empty() {
+    if needle_lines.len() > 1 {
         if let Some(start) = file_lines
             .windows(needle_lines.len())
             .position(|window| window == needle_lines)
@@ -2737,12 +2770,37 @@ fn edit_not_found_message(original: &str, old_string: &str) -> String {
             );
         }
     }
+    // Diagnostic only: never feed an approximate match to the writer. Limit
+    // the preview to one unambiguous line, including its original spacing.
+    if needle_lines.len() == 1 && !needle_lines[0].is_empty() {
+        let needle = needle_lines[0];
+        let mut candidates = original.lines().enumerate().filter(|(_, line)| {
+            line.split_whitespace().eq(needle.split_whitespace())
+                || normalized_quotes(line.trim()).eq(normalized_quotes(needle))
+        });
+        if let Some((index, line)) = candidates.next() {
+            if candidates.next().is_none() {
+                return format!(
+                    "old_string not found in file; possible spacing or quote difference at line {}: {:?}. Verify before retrying.",
+                    index + 1, preview_error_line(line)
+                );
+            }
+        }
+    }
     if let Some(message) = drifting_block_message(&file_lines, &needle_lines) {
         return message;
     }
     String::from(
         "old_string not found in file; if the file may have changed since it was last read, call read_file again and take old_string from the current contents",
     )
+}
+
+fn normalized_quotes(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().map(|ch| match ch {
+        '“' | '”' => '"',
+        '‘' | '’' => '\'',
+        other => other,
+    })
 }
 
 fn drifting_block_message(file_lines: &[&str], needle_lines: &[&str]) -> Option<String> {
@@ -2868,7 +2926,7 @@ pub fn glob_search_with_cancel(
     let mut matches = Vec::new();
     let mut stopped = None;
     for walk_root in walk_roots {
-        let (files, stop) = collect_search_files(&walk_root, &budget)?;
+        let (files, stop) = collect_search_files(&walk_root, &budget, None)?;
         for file in files {
             let relative = file.strip_prefix(&walk_base).unwrap_or(file.as_path());
             let matched = if remainder.is_empty() {
@@ -2971,10 +3029,15 @@ pub fn grep_search_with_cancel(
         .build()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
 
+    // Only reinterpret previously invalid !**/ filters, not literal leading bangs.
     let glob_filter = input
         .glob
         .as_deref()
-        .map(Pattern::new)
+        .map(|glob| {
+            let exclude = glob.starts_with("!**/");
+            let pattern = if exclude { &glob[1..] } else { glob };
+            Pattern::new(pattern).map(|pattern| (pattern, exclude))
+        })
         .transpose()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
     let file_type = input.file_type.as_deref();
@@ -2998,7 +3061,8 @@ pub fn grep_search_with_cancel(
     let mut skipped_large = 0usize;
     let mut timed_out_after = None;
 
-    let (files, listing_stop) = collect_search_files(&base_path, &budget)?;
+    let prune = input.glob.as_deref().and_then(excluded_directory);
+    let (files, listing_stop) = collect_search_files(&base_path, &budget, prune)?;
     if listing_stop == Some(SearchStop::Cancelled) {
         return Err(search_interrupted());
     }
@@ -3178,24 +3242,34 @@ fn search_interrupted() -> io::Error {
 
 /// Every file a search under `base_path` should look at, and why listing
 /// stopped early, if it did.
+// A single literal directory component is safe to prune. Leave wildcards,
+// individual files and compound paths to the normal final matcher.
+fn excluded_directory(glob: &str) -> Option<&str> {
+    let name = glob.strip_prefix("!**/")?.strip_suffix("/**")?;
+    (!matches!(name, "" | "." | "..") && !name.contains(['*', '?', '[', ']', '/', '\\']))
+        .then_some(name)
+}
+
 fn collect_search_files(
     base_path: &Path,
     budget: &SearchBudget<'_>,
+    prune: Option<&str>,
 ) -> io::Result<(Vec<PathBuf>, Option<SearchStop>)> {
     if base_path.is_file() {
         return Ok((vec![base_path.to_path_buf()], None));
     }
 
-    if let Some(listed) = collect_search_files_fast(base_path, budget)? {
+    if let Some(listed) = collect_search_files_fast(base_path, budget, prune)? {
         return Ok(listed);
     }
 
-    Ok(collect_search_files_walk(base_path, budget))
+    Ok(collect_search_files_walk(base_path, budget, prune))
 }
 
 fn collect_search_files_walk(
     base_path: &Path,
     budget: &SearchBudget<'_>,
+    prune: Option<&str>,
 ) -> (Vec<PathBuf>, Option<SearchStop>) {
     let walker = WalkDir::new(base_path).into_iter().filter_entry(|entry| {
         entry.depth() == 0
@@ -3203,7 +3277,7 @@ fn collect_search_files_walk(
             || !entry
                 .file_name()
                 .to_str()
-                .is_some_and(|name| SEARCH_WALK_SKIPPED_DIRS.contains(&name))
+                .is_some_and(|name| SEARCH_WALK_SKIPPED_DIRS.contains(&name) || prune == Some(name))
     });
     let mut files = Vec::new();
     // An unreadable folder (permissions, a vanished temp dir) loses only its
@@ -3229,6 +3303,7 @@ fn collect_search_files_walk(
 fn collect_search_files_fast(
     base_path: &Path,
     budget: &SearchBudget<'_>,
+    prune: Option<&str>,
 ) -> io::Result<Option<(Vec<PathBuf>, Option<SearchStop>)>> {
     let listed = match git_ls_files(base_path)? {
         Some(listed) => Some(listed),
@@ -3240,9 +3315,28 @@ fn collect_search_files_fast(
     // git lists an untracked nested repository or a submodule as one folder
     // entry; its files are part of the project for a search.
     let mut files = Vec::with_capacity(listed.len());
-    for path in listed {
+    for (index, path) in listed.into_iter().enumerate() {
+        if index % 256 == 0 {
+            if let Some(stop) = budget.check() {
+                return Ok(Some((files, Some(stop))));
+            }
+        }
+        // Git/rg have already listed these paths. Skip metadata probes and
+        // descending into excluded nested repositories, not a same-named file.
+        if let Some(name) = prune {
+            if path
+                .parent()
+                .and_then(|p| p.strip_prefix(base_path).ok())
+                .is_some_and(|p| p.iter().any(|part| part == name))
+            {
+                continue;
+            }
+        }
         if path.is_dir() {
-            let (nested, stop) = collect_search_files_walk(&path, budget);
+            if prune.is_some_and(|name| path.file_name().is_some_and(|part| part == name)) {
+                continue;
+            }
+            let (nested, stop) = collect_search_files_walk(&path, budget, prune);
             files.extend(nested);
             if stop.is_some() {
                 return Ok(Some((files, stop)));
@@ -3321,12 +3415,12 @@ fn display_path(path: &Path) -> String {
 
 fn matches_optional_filters(
     path: &Path,
-    glob_filter: Option<&Pattern>,
+    glob_filter: Option<&(Pattern, bool)>,
     file_type: Option<&str>,
 ) -> bool {
-    if let Some(glob_filter) = glob_filter {
-        let path_string = path.to_string_lossy();
-        if !glob_filter.matches(&path_string) && !glob_filter.matches_path(path) {
+    if let Some((pattern, exclude)) = glob_filter {
+        let matched = pattern.matches(&path.to_string_lossy()) || pattern.matches_path(path);
+        if matched == *exclude {
             return false;
         }
     }
@@ -4645,7 +4739,8 @@ fn path_candidate(path: &str, workspace_root: Option<&Path>) -> io::Result<PathB
 /// Both normalizers above serve only the model's mutating file tools, so the
 /// project's plugin store is refused here once for all of them.
 fn ensure_outside_plugin_store(path: &Path, root: &Path) -> io::Result<()> {
-    if crate::plugins::is_plugin_store_path(path, root) || crate::plugins::is_trust_store_path(path) {
+    if crate::plugins::is_plugin_store_path(path, root) || crate::plugins::is_trust_store_path(path)
+    {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             crate::plugins::PLUGIN_STORE_REFUSAL,

@@ -29,6 +29,7 @@ mod image_api;
 mod figures;
 mod knowledge;
 mod literature;
+mod ocr_models;
 mod paper_reading;
 mod mail;
 mod managed_key;
@@ -407,7 +408,9 @@ fn resource_dir(app: &tauri::App) -> Option<PathBuf> {
 /// runtime (Playwright, Node, internal config) resolves a path.
 fn normalized_bundled_resource_dir(resource_dir: &std::path::Path) -> PathBuf {
     let nested = resource_dir.join("resources");
-    if !resource_dir.join("bin").is_dir() && nested.join("bin").is_dir() {
+    if !resource_dir.join("bin").is_dir()
+        && (nested.join("bin").is_dir() || nested.join("ocr").is_dir())
+    {
         nested
     } else {
         resource_dir.to_path_buf()
@@ -758,6 +761,10 @@ pub fn run() {
             if let Some(resource_dir) = resource_dir(app) {
                 let resource_dir = normalized_bundled_resource_dir(&resource_dir);
                 augment_resource_path_for_mcp(&resource_dir);
+                runtime::pdf_render::configure_bundled_ocr(
+                    resource_dir.join("ocr"),
+                    ocr_models::store(),
+                );
                 if let Err(error) = config::apply_bundled_internal_config(&resource_dir) {
                     eprintln!("SomniQ internal config import skipped: {error}");
                 }
@@ -1161,6 +1168,8 @@ pub fn run() {
             literature::literature_pdf_bytes,
             literature::literature_import_pdf,
             literature::literature_image_ocr,
+            ocr_models::ocr_models_status,
+            ocr_models::ocr_model_set,
             literature::literature_pdf_open,
             literature::literature_attachment_open,
             literature::literature_attachment_open_external,

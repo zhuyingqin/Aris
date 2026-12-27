@@ -108,35 +108,51 @@ type RetrievalCheckpointRegistry = Arc<Mutex<HashMap<String, RetrievalCheckpoint
 const MAX_RUNNING_CHAT_TURNS: usize = 5;
 const MAX_CACHED_CHAT_SESSIONS: usize = MAX_RUNNING_CHAT_TURNS;
 
-static SESSION_STORAGE_DIRS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+static SESSION_STORAGE_DIRS: OnceLock<Mutex<HashMap<String, Arc<PathBuf>>>> = OnceLock::new();
 static PROJECT_ACTIVITY_REVIEWS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-/// Chat sessions whose latest turn stopped at its delivery checkpoint (it ran
-/// out of iterations or time). A work task reads this after its turn: a run
-/// that ran out of budget is paused for resuming, not sent to review as if it
-/// had finished.
-static DELIVERY_CHECKPOINT_SESSIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+/// Returned directly to the owning run. A session-global read-and-clear flag
+/// races with cancellation, replacement, and work-task review revisions.
+pub(crate) struct TurnDelivery {
+    pub(crate) text: String,
+    pub(crate) outcome: runtime::TurnOutcome,
+}
 
-fn record_delivery_checkpoint(session_id: &str, reached: bool) {
-    let mut sessions = DELIVERY_CHECKPOINT_SESSIONS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if reached {
-        sessions.insert(session_id.to_string());
-    } else {
-        sessions.remove(session_id);
+impl TurnDelivery {
+    pub(crate) fn require_complete(self) -> Result<String, String> {
+        if self.outcome == runtime::TurnOutcome::Completed { Ok(self.text) }
+        else { Err(format!("{}: {}", self.outcome.as_str(), self.text)) }
     }
 }
 
-/// Whether the latest turn of `session_id` stopped at its delivery checkpoint.
-/// Reading it clears it, so a later turn starts from a clean answer.
-pub(crate) fn take_delivery_checkpoint(session_id: &str) -> bool {
-    DELIVERY_CHECKPOINT_SESSIONS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(session_id)
+/// A board run and all of its revision turns spend the same allowance.
+#[derive(Clone)]
+pub(crate) struct WorkTaskBudget {
+    started: Instant,
+    remaining: Arc<std::sync::atomic::AtomicUsize>,
+    duration: Option<Duration>,
 }
+
+impl WorkTaskBudget {
+    pub(crate) fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            remaining: Arc::new(std::sync::atomic::AtomicUsize::new(runtime::autonomous_max_turn_iterations_from_env())),
+            duration: runtime::autonomous_max_turn_duration_from_env(),
+        }
+    }
+    fn charge(&self, used: usize) {
+        let _ = self.remaining.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            (left != usize::MAX).then(|| left.saturating_sub(used))
+        });
+    }
+    fn time_left(&self) -> Option<Duration> {
+        self.duration.map(|limit| limit.saturating_sub(self.started.elapsed()))
+    }
+    pub(crate) fn exhausted(&self) -> bool {
+        self.remaining.load(Ordering::SeqCst) == 0 || self.time_left().is_some_and(|left| left.is_zero())
+    }
+}
+
 /// Per-session tool names the next turn should start with visible.
 ///
 /// Tool schemas head the prompt, so re-cutting the array between turns
@@ -209,80 +225,11 @@ fn forget_session_summarizer_circuit(session_id: &str) {
     }
 }
 
-/// Per-request model latency, accumulated from the wire trace for the turn in
-/// flight. The executor reports token usage per request but not how long the
-/// request took, and the usage log is the only place that number is ever
-/// written down.
-static MODEL_REQUEST_TIMINGS: OnceLock<Mutex<HashMap<String, ModelRequestTimings>>> =
-    OnceLock::new();
-
-#[derive(Default)]
-struct ModelRequestTimings {
-    started: Option<Instant>,
-    completed: Vec<crate::usage_log::ModelRequestTiming>,
-}
-
-/// Drop anything left over from an earlier turn of this session.
-///
-/// A turn that ends on the error path, or an ephemeral turn that never writes
-/// usage, leaves its timings behind. Clearing at turn start means the next turn
-/// can never line its usage rows up against a previous turn's latencies, and
-/// keeps the map from growing across a long-lived process.
-fn reset_model_request_timings(session_id: &str) {
-    let Ok(mut map) = MODEL_REQUEST_TIMINGS.get_or_init(Default::default).lock() else {
-        return;
-    };
-    map.remove(session_id);
-    if map.len() >= MAX_CACHED_CHAT_SESSIONS * 8 {
-        map.clear();
-    }
-}
-
-fn note_model_request_started(session_id: &str) {
-    if let Ok(mut map) = MODEL_REQUEST_TIMINGS.get_or_init(Default::default).lock() {
-        map.entry(session_id.to_string()).or_default().started = Some(Instant::now());
-    }
-}
-
-fn note_model_request_finished(session_id: &str) {
-    let Ok(mut map) = MODEL_REQUEST_TIMINGS.get_or_init(Default::default).lock() else {
-        return;
-    };
-    let Some(entry) = map.get_mut(session_id) else {
-        return;
-    };
-    // `llm.request` always precedes `llm.response` for the same call, so a
-    // missing start means this response belongs to a request from before the
-    // last drain. Record it with an unknown duration rather than guessing, so
-    // the length check downstream still lines rows up correctly.
-    let duration_ms = entry
-        .started
-        .take()
-        .map(|started| started.elapsed().as_millis() as u64)
-        .unwrap_or_default();
-    entry.completed.push(crate::usage_log::ModelRequestTiming {
-        finished_at_secs: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|since| since.as_secs())
-            .unwrap_or_default(),
-        duration_ms,
-    });
-}
-
-fn take_model_request_timings(session_id: &str) -> Vec<crate::usage_log::ModelRequestTiming> {
-    MODEL_REQUEST_TIMINGS
-        .get_or_init(Default::default)
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(session_id))
-        .map(|entry| entry.completed)
-        .unwrap_or_default()
-}
-
 const PROJECT_ACTIVITY_REVIEW_CHUNK_CHARS: usize = 48_000;
 const PROJECT_ACTIVITY_REVIEW_OUTPUT_CHARS: usize = 6_000;
 
 struct SessionStorageDirGuard {
+    owner: Arc<PathBuf>,
     session_id: String,
 }
 
@@ -305,12 +252,14 @@ impl Drop for EphemeralSessionStorageCleanup {
 impl Drop for SessionStorageDirGuard {
     fn drop(&mut self) {
         if let Ok(mut dirs) = session_storage_dirs().lock() {
-            dirs.remove(&self.session_id);
+            if dirs.get(&self.session_id).is_some_and(|current| Arc::ptr_eq(current, &self.owner)) {
+                dirs.remove(&self.session_id);
+            }
         }
     }
 }
 
-fn session_storage_dirs() -> &'static Mutex<HashMap<String, PathBuf>> {
+fn session_storage_dirs() -> &'static Mutex<HashMap<String, Arc<PathBuf>>> {
     SESSION_STORAGE_DIRS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -319,11 +268,13 @@ fn bind_session_storage_dir(
     sessions_dir: PathBuf,
 ) -> Result<SessionStorageDirGuard, String> {
     validate_session_id(session_id)?;
+    let owner = Arc::new(sessions_dir);
     session_storage_dirs()
         .lock()
         .map_err(|_| "chat state poisoned".to_string())?
-        .insert(session_id.to_string(), sessions_dir);
+        .insert(session_id.to_string(), owner.clone());
     Ok(SessionStorageDirGuard {
+        owner,
         session_id: session_id.to_string(),
     })
 }
@@ -332,7 +283,7 @@ fn session_storage_dir(session_id: &str) -> PathBuf {
     session_storage_dirs()
         .lock()
         .ok()
-        .and_then(|dirs| dirs.get(session_id).cloned())
+        .and_then(|dirs| dirs.get(session_id).map(|dir| dir.as_ref().clone()))
         .unwrap_or_else(crate::state::sessions_dir)
 }
 
@@ -1772,6 +1723,12 @@ fn run_llm_review_tool(
     } else {
         prepared.run(&input.prompt, cancelled)
     };
+    if mode == "oneshot" {
+        if let Ok(run) = &run {
+            record_one_shot_usage(session_id, agent.map_or(tool_use_id, |a| a.turn_id()),
+                &identity.model, &identity.provider, &run.usages, started);
+        }
+    }
     crate::chat_events::record_wire_event(
         session_id,
         "reviewer.response",
@@ -3169,6 +3126,22 @@ impl runtime::EventSink for DesktopRuntimeEventSink {
                     "totalObservations": total_observations,
                 }),
             ),
+            runtime::EventType::TurnProgress {
+                completed_steps,
+                elapsed_seconds,
+                tool_calls,
+                steps_without_progress,
+            } => crate::chat_events::record_wire_event(
+                &self.session_id,
+                "turn.progress",
+                json!({
+                    "sessionId": &self.session_id,
+                    "completedSteps": completed_steps,
+                    "elapsedSeconds": elapsed_seconds,
+                    "toolCalls": tool_calls,
+                    "stepsWithoutProgress": steps_without_progress,
+                }),
+            ),
             runtime::EventType::ContextCheckpoint {
                 reason,
                 iteration,
@@ -3258,13 +3231,6 @@ impl aris_executor::ExecutorTraceSink for DesktopWireTraceSink {
 
     fn record(&self, kind: &str, payload: Value) {
         crate::chat_events::record_wire_event(&self.session_id, kind, payload.clone());
-        // Exact matches: `llm.response_start` is the headers arriving, not the
-        // end of the call.
-        match kind {
-            "llm.request" => note_model_request_started(&self.session_id),
-            "llm.response" => note_model_request_finished(&self.session_id),
-            _ => {}
-        }
         self.record_retry_lifecycle(kind, payload);
     }
 
@@ -4251,6 +4217,10 @@ fn resolve_executor_for_model(
     aris_chat::resolve_settings_executor_config(&obj)
 }
 
+pub(crate) fn reviewer_server_label() -> String {
+    config_string("reviewer_base_url").unwrap_or_default()
+}
+
 fn executor_server_label(config: &aris_chat::ChatExecutorConfig) -> String {
     match config {
         aris_chat::ChatExecutorConfig::Anthropic { base_url, .. }
@@ -4704,11 +4674,18 @@ fn chat_session_path(session_id: &str) -> Result<PathBuf, String> {
 }
 
 fn load_chat_session(session_id: &str) -> Result<Session, String> {
-    let path = chat_session_path(session_id)?;
-    if path.exists() {
-        Session::load_from_path(path).map_err(|e| e.to_string())
-    } else {
-        Ok(Session::new())
+    load_turn_checkpoint(&chat_session_path(session_id)?)
+}
+
+fn load_turn_checkpoint(path: &Path) -> Result<Session, String> {
+    // On the first turn user_message and preflight telemetry precede the
+    // manifest. A missing manifest alone does not mean the log is empty.
+    match Session::load_from_path(path) {
+        Ok(session) => Ok(session),
+        Err(runtime::SessionError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Session::new())
+        }
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -4831,16 +4808,11 @@ fn user_message_from_request(request: ChatSendRequest) -> Result<ConversationMes
     Ok(ConversationMessage::user_blocks(blocks))
 }
 
-fn get_cached_or_disk_session(state: &ChatState, session_id: &str) -> Result<Session, String> {
-    let cached = state
-        .sessions
-        .lock()
-        .map_err(|_| "chat state poisoned".to_string())?
-        .get(session_id)
-        .cloned();
-    cached
-        .map(Ok)
-        .unwrap_or_else(|| load_chat_session(session_id))
+fn get_cached_or_disk_session(_state: &ChatState, session_id: &str) -> Result<Session, String> {
+    // Project-bound readers cannot use a session-ID-only cache: an older
+    // turn or another project may have populated it. Ephemeral chat has its
+    // own in-memory preflight path.
+    load_chat_session(session_id)
 }
 
 /// Load a paired-device conversation directly from the selected project's
@@ -6075,7 +6047,7 @@ pub(crate) async fn remote_chat_send_paired(
         false,
         Some(cancelled),
     )
-    .await
+    .await.and_then(TurnDelivery::require_complete)
 }
 
 #[tauri::command]
@@ -6084,13 +6056,14 @@ pub async fn chat_send_rich(
     state: State<'_, ChatState>,
     session_id: String,
     request: ChatSendRequest,
-) -> Result<String, String> {
+    include_outcome: Option<bool>,
+) -> Result<Value, String> {
     let model_override = request.model.clone();
     let project_id = request.project_id.clone();
     let ephemeral = request.ephemeral;
     let previous_turn_cancelled = request.previous_turn_cancelled;
     let user_message = user_message_from_request(request)?;
-    run_chat_turn(
+    let delivery = run_chat_turn(
         app,
         &state,
         session_id,
@@ -6101,7 +6074,14 @@ pub async fn chat_send_rich(
         true,
         previous_turn_cancelled,
     )
-    .await
+    .await?;
+    // A renderer must be able to settle plugins even if chat-done arrives
+    // after the invoke promise. Legacy callers still receive a plain string.
+    Ok(if include_outcome.unwrap_or(false) {
+        json!({ "text": delivery.text, "outcome": delivery.outcome.as_str() })
+    } else {
+        Value::String(delivery.text)
+    })
 }
 
 #[tauri::command]
@@ -6112,9 +6092,12 @@ pub async fn chat_suggest_title(request: ChatTitleRequest) -> Result<String, Str
 }
 
 #[tauri::command]
-pub fn project_brief_get(project_id: String) -> Result<runtime::ProjectBrief, String> {
-    let workspace = registered_project_workspace(&project_id)?;
-    runtime::project_brief(&workspace)
+pub async fn project_brief_get(project_id: String) -> Result<runtime::ProjectBrief, String> {
+    crate::blocking::off_main_thread(move || {
+        let workspace = registered_project_workspace(&project_id)?;
+        runtime::project_brief(&workspace)
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -7035,7 +7018,7 @@ async fn run_chat_turn(
     ephemeral: bool,
     capture_research_memory: bool,
     previous_turn_cancelled: bool,
-) -> Result<String, String> {
+) -> Result<TurnDelivery, String> {
     run_chat_turn_with_context(
         app,
         state,
@@ -7075,7 +7058,7 @@ pub async fn run_background_prompt(
         capture_research_memory,
         false,
     )
-    .await
+    .await.and_then(TurnDelivery::require_complete)
 }
 
 /// Run one unattended work-task turn inside the task's own git worktree.
@@ -7094,7 +7077,7 @@ pub(crate) async fn run_work_task_turn(
     prompt: String,
     model_override: Option<String>,
     cancellation: Arc<AtomicBool>,
-) -> Result<String, String> {
+) -> Result<TurnDelivery, String> {
     let state_app = app.clone();
     let state = state_app.state::<ChatState>();
     run_chat_turn_with_context(
@@ -7179,7 +7162,7 @@ pub(crate) async fn run_workflow_turn(
             "projectId": binding.project_id,
         }),
     );
-    result
+    result.and_then(TurnDelivery::require_complete)
 }
 
 /// Records an already-completed independent reviewer verdict into the Executor
@@ -7371,7 +7354,7 @@ pub(crate) async fn run_paper_reading_turn(
     run_chat_turn_with_context(
         app, state.inner(), session_id, message, Some(model), Some(project_id),
         false, false, ChatTurnRuntime::PaperReading(context), false, Some(cancellation),
-    ).await
+    ).await.and_then(TurnDelivery::require_complete)
 }
 
 /// Append request-specific text to the last block of a message so it never
@@ -7431,6 +7414,7 @@ pub(crate) struct WorkTaskRuntimeContext {
 /// generation must be refused rather than written.
 #[derive(Clone)]
 pub(crate) struct WorkTaskTurnBinding {
+    pub(crate) budget: WorkTaskBudget,
     pub(crate) task_id: String,
     pub(crate) run_seq: u32,
     /// The plugin set the task's run froze when it started. Every executor
@@ -8786,6 +8770,7 @@ pub(crate) fn run_work_task_review(
         .or_else(|| config_object_string(&object, "executor_model"))
         .unwrap_or_else(|| aris_chat::DEFAULT_MODEL.to_string());
 
+    let started = Instant::now();
     let run = run_independent_review(
         session_id,
         round,
@@ -8794,6 +8779,8 @@ pub(crate) fn run_work_task_review(
         &executor_provider,
         &executor_model,
     );
+    record_one_shot_usage(session_id, &format!("board-review-{round}-{:016x}", rand::random::<u64>()),
+        &run.result.reviewer_model, &run.result.reviewer_provider, &run.usages, started);
     let mut result = run.result;
     apply_review_rubric_record(&mut result, rubrics);
     let verdict = match result.verdict {
@@ -9074,6 +9061,19 @@ fn finish_independent_review(
     event["usages"] = crate::chat_events::token_usages_to_value(&usages);
     context.response_event(event);
     IndependentReviewRun { result, usages }
+}
+
+fn record_one_shot_usage(
+    session: &str, turn: &str, model: &str, provider: &str, usages: &[TokenUsage], started: Instant,
+) {
+    if cfg!(test) || usages.is_empty() { return; }
+    let mut record = crate::usage_log::request_recorder(
+        crate::usage_log::usage_log_path(), session, turn, "reviewer", model, provider,
+        &reviewer_server_label(), "", started,
+    );
+    for usage in usages {
+        record(*usage, if usages.len() == 1 { started.elapsed() } else { Duration::ZERO });
+    }
 }
 
 fn run_independent_review(
@@ -9641,11 +9641,10 @@ async fn run_chat_turn_with_context(
     turn_runtime: ChatTurnRuntime,
     previous_turn_cancelled: bool,
     cancellation: Option<Arc<AtomicBool>>,
-) -> Result<String, String> {
+) -> Result<TurnDelivery, String> {
     let turn_started = std::time::Instant::now();
     let emit_desktop_chat_events = turn_runtime.emits_desktop_chat_events();
     let work_task_runtime = turn_runtime.work_task().cloned();
-    let is_work_task_turn = work_task_runtime.is_some();
     let workflow_runtime = turn_runtime.workflow().cloned();
     let paper_reading_runtime = turn_runtime.paper_reading().cloned();
     let workflow_mode = workflow_runtime.is_some() || paper_reading_runtime.is_some();
@@ -9764,6 +9763,18 @@ async fn run_chat_turn_with_context(
             )
         })
         .flatten();
+    // Cover every early exit (including failure to persist or join). Normal
+    // executor failures already carry their detailed lifecycle event.
+    struct UnsettledRoot(Option<crate::agent_threads::TurnAgent>, Arc<AtomicBool>);
+    impl Drop for UnsettledRoot {
+        fn drop(&mut self) {
+            if let Some(agent) = self.0.take() {
+                agent.settle(if self.1.load(Ordering::SeqCst) { runtime::TurnOutcome::Interrupted }
+                    else { runtime::TurnOutcome::Failed { message: "Chat ended before durable delivery".into() } }, None);
+            }
+        }
+    }
+    let mut root = UnsettledRoot(turn_agent.clone(), cancelled.clone());
     let interrupted_checkpoint_available = previous_turn_cancelled
         && state
             .interrupted_turns
@@ -9905,10 +9916,9 @@ async fn run_chat_turn_with_context(
         );
         return Err(error);
     }
-    // A cached local session is cloned under a short lock. Any disk load,
-    // token estimation, compaction, serialization, and indexing then runs on
-    // the blocking pool rather than on the Tauri async command thread.
-    let cached_local_session = if remote_controlled {
+    // A replacement can own the turn before the cancelled worker unwinds.
+    // Its latest durable checkpoint, not the last *finished* turn cache, wins.
+    let cached_local_session = if !ephemeral {
         None
     } else {
         match state.sessions.lock() {
@@ -9929,6 +9939,7 @@ async fn run_chat_turn_with_context(
     };
     let preflight_app = app.clone();
     let preflight_session_id = session_id.clone();
+    let checkpoint_dir = sessions_dir.clone();
     let preflight_model = model.clone();
     let preflight_executor_config = executor_config.clone();
     let preflight_summarizer_model = summarizer_model.clone();
@@ -9945,7 +9956,8 @@ async fn run_chat_turn_with_context(
             } else if let Some(project_id) = preflight_project_id.as_deref() {
                 get_project_scoped_chat_session(project_id, &preflight_session_id)?
             } else {
-                load_chat_session(&preflight_session_id)?
+                let path = checkpoint_dir.join(format!("{preflight_session_id}.json"));
+                load_turn_checkpoint(&path)?
             };
             crate::chat_events::record_event(
                 &preflight_session_id,
@@ -10116,6 +10128,7 @@ async fn run_chat_turn_with_context(
     let worker_paper_reading = paper_reading_runtime.clone();
     let diagnostics = Arc::new(Mutex::new(token_window::Turn::default()));
     let worker_diagnostics = diagnostics.clone();
+    let worker_usage_server = usage_server.clone();
     let worker_executor_model = model.clone();
     let worker_executor_provider = provider.clone();
     let worker_user_text = render_user_prompt_message(&user_message).0;
@@ -10355,7 +10368,6 @@ async fn run_chat_turn_with_context(
                 policy.table_guidance(plan, &worker_user_text, allow_system)
             })
             .unwrap_or_default();
-        reset_model_request_timings(&worker_session_id);
         if let Some(routing) = &tool_routing {
             crate::chat_events::record_wire_event(
                 &worker_session_id,
@@ -10634,7 +10646,10 @@ async fn run_chat_turn_with_context(
             runtime.without_retrieval_guard()
                 .with_max_iterations(2)
                 .with_max_turn_duration(Some(Duration::from_secs(180)))
-        } else if worker_work_task.is_some() || autonomous_workflow {
+        } else if let Some(task) = worker_work_task.as_ref() {
+            runtime.with_max_iterations(task.binding.budget.remaining.load(Ordering::SeqCst))
+                .with_max_turn_duration(task.binding.budget.time_left())
+        } else if autonomous_workflow {
             runtime
                 .with_max_iterations(runtime::autonomous_max_turn_iterations_from_env())
                 .with_max_turn_duration(runtime::autonomous_max_turn_duration_from_env())
@@ -10765,6 +10780,16 @@ async fn run_chat_turn_with_context(
                     })
             };
         }
+        if !ephemeral {
+            let effort = aris_executor::reasoning_effort::closest_level(
+                &worker_executor_model, &crate::config::reasoning_effort(),
+            ).unwrap_or_default().to_string();
+            runtime = runtime.with_usage_listener(crate::usage_log::request_recorder(
+                crate::usage_log::usage_log_path(), &worker_session_id, &worker_audit_turn_id,
+                "executor", &worker_executor_model, &worker_executor_provider, &worker_usage_server,
+                &effort, turn_started,
+            ));
+        }
         let review_user_anchor = user_message.clone();
         // The skills of the packs this request switched on ride with it, like
         // the recall block: on this request only, never in the session, so
@@ -10773,6 +10798,7 @@ async fn run_chat_turn_with_context(
         let turn_context = [pack_skills, user_side_recall.take(), table_guidance.turn.map(str::to_owned)]
             .into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         runtime.set_turn_context((!turn_context.is_empty()).then_some(turn_context));
+        let mut phase_started = Instant::now();
         let summary_result = runtime.run_turn_message(user_message, permission_prompter!());
         let used_tools = runtime.dynamic_tool_routing_carry_forward();
         if stable {
@@ -10788,14 +10814,15 @@ async fn run_chat_turn_with_context(
         let summary = match summary_result {
             Ok(summary) => summary,
             Err(error) => {
-                record_delivery_checkpoint(&worker_session_id, false);
                 return Err(ChatTurnWorkerFailure {
                     message: error.to_string(),
                     session: Some(runtime.into_session()),
                 });
             }
         };
-        record_delivery_checkpoint(&worker_session_id, summary.delivery_checkpoint.is_some());
+        let mut settlement = summary.outcome.clone();
+        let mut phase_steps = summary.iterations;
+        if let Some(task) = &worker_work_task { task.binding.budget.charge(phase_steps); }
         let mut auto_compaction = summary.auto_compaction;
         let mut turn_usages = summary
             .assistant_messages
@@ -10807,10 +10834,8 @@ async fn run_chat_turn_with_context(
         let mut goal_progress_verified = false;
         let mut task_progress = task_progress_from_turn(&summary);
         let mut text = aris_chat::final_assistant_text(&summary);
-        let skip_review_for_work_task_budget =
-            is_work_task_turn && summary.delivery_checkpoint.is_some();
         if !workflow_mode
-            && !skip_review_for_work_task_budget
+            && settlement == runtime::TurnOutcome::Completed
             && should_run_independent_review(
                 ephemeral,
                 crate::config::review_enabled(),
@@ -10887,10 +10912,10 @@ async fn run_chat_turn_with_context(
                 };
                 // Chat only: a work task's own review of what it committed
                 // stays the one-shot review it has always been.
-                let review_run = match worker_turn_agent
-                    .as_ref()
-                    .filter(|_| threaded_review_applies(worker_work_task.is_none()))
-                {
+                let thread_agent = worker_turn_agent.as_ref()
+                    .filter(|_| threaded_review_applies(worker_work_task.is_none()));
+                let review_started = Instant::now();
+                let review_run = match thread_agent {
                     Some(agent) => run_independent_review_threaded(
                         agent,
                         review_attempt,
@@ -10935,6 +10960,13 @@ async fn run_chat_turn_with_context(
                         &worker_executor_model,
                     ),
                 };
+                // Threaded reviewers record each response at the runtime
+                // boundary. One-shot reviewers return usage with their result.
+                if thread_agent.is_none() {
+                    record_one_shot_usage(&worker_session_id, &worker_audit_turn_id,
+                        &review_run.result.reviewer_model, &review_run.result.reviewer_provider,
+                        &review_run.usages, review_started);
+                }
                 if worker_cancelled.load(Ordering::SeqCst) {
                     let mut cancelled_session = runtime.into_session();
                     if review_revision_count > 0 {
@@ -10953,8 +10985,19 @@ async fn run_chat_turn_with_context(
                 reviewer_usages.extend(review_run.usages);
                 let mut review = review_run.result;
                 apply_review_rubric_record(&mut review, &rubric_packet);
-                let should_revise = review.verdict == IndependentReviewVerdict::Revise
+                let wants_revision = review.verdict == IndependentReviewVerdict::Revise
                     && review_revision_count < MAX_INDEPENDENT_REVISIONS;
+                let should_revise = wants_revision
+                    && runtime.charge_revision_budget(phase_steps, phase_started.elapsed());
+                if wants_revision && !should_revise {
+                    settlement = runtime::TurnOutcome::BudgetLimited;
+                } else if review.verdict == IndependentReviewVerdict::Unavailable {
+                    // Required independent verification is not a pass.
+                    settlement = runtime::TurnOutcome::Blocked;
+                } else if !should_revise && matches!(review.verdict,
+                    IndependentReviewVerdict::Revise | IndependentReviewVerdict::NeedsUser) {
+                    settlement = runtime::TurnOutcome::NeedsContinuation;
+                }
                 if review.verdict == IndependentReviewVerdict::Revise && !should_revise {
                     review.exhausted = true;
                 }
@@ -10988,7 +11031,7 @@ async fn run_chat_turn_with_context(
                     emit_independent_review_event(
                         &worker_app,
                         &worker_session_id,
-                        "complete",
+                        if settlement == runtime::TurnOutcome::Completed { "complete" } else { "paused" },
                         review_attempt,
                         review_revision_count,
                         Some(&review),
@@ -11005,6 +11048,7 @@ async fn run_chat_turn_with_context(
                     review_revision_count,
                     Some(&review),
                 );
+                phase_started = Instant::now();
                 let revision_summary = match runtime.run_turn_message(
                     revision_prompt(&review, review_revision_count),
                     permission_prompter!(),
@@ -11024,12 +11068,9 @@ async fn run_chat_turn_with_context(
                         });
                     }
                 };
-                // The revision is now the turn's latest work: its checkpoint
-                // decides whether an unattended run has work left.
-                record_delivery_checkpoint(
-                    &worker_session_id,
-                    revision_summary.delivery_checkpoint.is_some(),
-                );
+                phase_steps = revision_summary.iterations;
+                settlement = revision_summary.outcome.clone();
+                if let Some(task) = &worker_work_task { task.binding.budget.charge(phase_steps); }
                 if let Some(event) = revision_summary.auto_compaction {
                     match auto_compaction.as_mut() {
                         Some(existing) => {
@@ -11049,6 +11090,11 @@ async fn run_chat_turn_with_context(
                         .filter_map(|message| message.usage),
                 );
                 text = aris_chat::final_assistant_text(&revision_summary);
+                if settlement != runtime::TurnOutcome::Completed {
+                    emit_independent_review_event(&worker_app, &worker_session_id,
+                        "paused", review_attempt, review_revision_count, Some(&review));
+                    break;
+                }
                 trace_sections.push(review_tool_trace(&revision_summary));
                 evidence_sections.push(review_materialized_evidence(
                     &revision_summary,
@@ -11068,11 +11114,11 @@ async fn run_chat_turn_with_context(
                 turn_usages.last().copied(),
             );
         }
-        if !workflow_mode && !goal_progress_verified {
+        if settlement == runtime::TurnOutcome::Completed && !workflow_mode && !goal_progress_verified {
             update_goal_from_task_progress(&worker_workspace, task_progress.as_deref());
         }
         Ok((
-            text,
+            TurnDelivery { text, outcome: settlement },
             final_session,
             auto_compaction,
             turn_usages,
@@ -11087,7 +11133,7 @@ async fn run_chat_turn_with_context(
     // atomically into the durable Chat UI session by the remote boundary.
     let outcome: Result<
         (
-            String,
+            TurnDelivery,
             Session,
             Option<runtime::AutoCompactionEvent>,
             Vec<TokenUsage>,
@@ -11107,8 +11153,8 @@ async fn run_chat_turn_with_context(
             "turnId": &audit_turn_id, "tokenReport": &token_report,
         }));
     }
-    let (text, updated, auto_compaction, turn_usages, reviewer_usages): (
-        String,
+    let (delivery, updated, auto_compaction, turn_usages, reviewer_usages): (
+        TurnDelivery,
         Session,
         Option<runtime::AutoCompactionEvent>,
         Vec<TokenUsage>,
@@ -11200,6 +11246,7 @@ async fn run_chat_turn_with_context(
 
     // ContextRing and auto-compaction both use the persisted session-history
     // estimate. Provider usage remains available separately for telemetry.
+    let completed = delivery.outcome == runtime::TurnOutcome::Completed;
     let provider_usage = latest_provider_usage(&turn_usages);
     let context_tokens = chat_done_context_tokens(&updated);
     let auto_compaction_tokens_after = auto_compaction.map(|event| event.tokens_after);
@@ -11263,7 +11310,7 @@ async fn run_chat_turn_with_context(
     crate::memory::settle_delivered_lessons(&session_id, &updated);
     // A computer-use turn read a window the user let one model service see
     // for this turn; none of it is kept as project memory.
-    if capture_research_memory && !ephemeral && !workflow_mode && !autonomous_workflow && !computer_use {
+    if completed && capture_research_memory && !ephemeral && !workflow_mode && !autonomous_workflow && !computer_use {
         // L1 lessons are independent of the v2 pipeline mode: a turn whose
         // tool failure was recovered is queued for the batched writer.
         app.state::<crate::memory::MemoryState>().enqueue_lesson_turn(
@@ -11296,53 +11343,6 @@ async fn run_chat_turn_with_context(
             }
         } else {
             eprintln!("SomniQ memory capture skipped: final assistant message was not found");
-        }
-    }
-    if !ephemeral {
-        // Turn wall-clock + reasoning effort feed the Profile page's
-        // "longest task" and "top reasoning effort" stats. Records the level
-        // the turn actually ran at, not the stored wish, so a model that
-        // narrowed it isn't reported at a tier it never used.
-        let turn_duration_ms = turn_started.elapsed().as_millis() as u64;
-        let request_timings = take_model_request_timings(&session_id);
-        let executor_effort = aris_executor::reasoning_effort::closest_level(
-            &usage_model,
-            &crate::config::reasoning_effort(),
-        )
-        .unwrap_or_default()
-        .to_string();
-        if let Err(error) = crate::usage_log::append_turn_usage(
-            &session_id,
-            &audit_turn_id,
-            "executor",
-            &usage_model,
-            &usage_provider,
-            &usage_server,
-            &turn_usages,
-            &request_timings,
-            turn_duration_ms,
-            &executor_effort,
-        ) {
-            eprintln!("SomniQ desktop: failed to write usage log: {error}");
-        }
-        if !reviewer_usages.is_empty() {
-            if let Some((reviewer_provider, reviewer_model)) = configured_reviewer_identity() {
-                let reviewer_server = config_string("reviewer_base_url").unwrap_or_default();
-                if let Err(error) = crate::usage_log::append_turn_usage(
-                    &session_id,
-                    &audit_turn_id,
-                    "reviewer",
-                    &reviewer_model,
-                    &reviewer_provider,
-                    &reviewer_server,
-                    &reviewer_usages,
-                    &[],
-                    0,
-                    "",
-                ) {
-                    eprintln!("SomniQ desktop: failed to write Reviewer usage log: {error}");
-                }
-            }
         }
     }
     crate::chat_events::record_event(
@@ -11386,7 +11386,8 @@ async fn run_chat_turn_with_context(
     });
     let payload = json!({
         "sessionId": &session_id,
-        "text": &text,
+        "text": &delivery.text,
+        "outcome": delivery.outcome.as_str(),
         "turnId": &audit_turn_id,
         "projectId": &capture_project_id,
         "contextTokens": context_tokens,
@@ -11394,6 +11395,9 @@ async fn run_chat_turn_with_context(
         "tokenReport": &token_report,
         "changeSet": change_set,
     });
+    if let Some(agent) = root.0.take() {
+        agent.settle(delivery.outcome.clone(), Some(delivery.text.clone()));
+    }
     if emit_desktop_chat_events {
         crate::chat_events::emit_chat_event(&app, "chat-done", &session_id, "done", payload);
     } else {
@@ -11412,7 +11416,7 @@ async fn run_chat_turn_with_context(
             };
             crate::chat_events::record_event(
                 &session_id,
-                "workflow_turn_completed",
+                if completed { "workflow_turn_completed" } else { "workflow_turn_paused" },
                 json!({
                     "runId": &metadata.run_id,
                     "sessionId": &session_id,
@@ -11421,19 +11425,20 @@ async fn run_chat_turn_with_context(
                     "actor": &metadata.actor,
                     "model": &usage_model,
                     "contextTokens": context_tokens,
+                    "outcome": delivery.outcome.as_str(),
                 }),
             );
             emit_workflow_turn_progress(
                 &app,
                 &session_id,
                 &metadata,
-                "completed",
+                if completed { "completed" } else { "paused" },
                 None,
                 Some(&usage_model),
             );
         }
     }
-    Ok(text)
+    Ok(delivery)
 }
 
 #[derive(serde::Deserialize)]
@@ -11634,30 +11639,18 @@ fn rewind_chat_context(
 /// was persisted alongside their visible transcript.
 #[tauri::command]
 pub async fn chat_context_tokens(
-    state: State<'_, ChatState>,
     session_id: String,
     project_id: Option<String>,
 ) -> Result<Option<u64>, String> {
     validate_session_id(&session_id)?;
-    let cached = state
-        .sessions
-        .lock()
-        .map_err(|_| "chat state poisoned".to_string())?
-        .get(&session_id)
-        .cloned();
-    if let Some(session) = cached {
-        return Ok(Some(runtime::estimate_session_tokens(&session) as u64));
-    }
-
     tauri::async_runtime::spawn_blocking(move || {
         with_chat_project(project_id.as_deref(), || {
             let path = chat_session_path(&session_id)?;
-            if !path.exists() {
+            if !path.exists() && !path.with_extension("events.jsonl").exists() {
                 return Ok(None);
             }
-            Session::load_from_path(path)
-                .map(|session| Some(runtime::estimate_session_tokens(&session) as u64))
-                .map_err(|error| error.to_string())
+            let session = load_turn_checkpoint(&path)?;
+            Ok(Some(runtime::estimate_session_tokens(&session) as u64))
         })
     })
     .await
@@ -11665,9 +11658,15 @@ pub async fn chat_context_tokens(
 }
 
 #[tauri::command]
-pub fn chat_tasks_get(session_id: String, project_id: Option<String>) -> Result<Vec<Value>, String> {
+pub async fn chat_tasks_get(
+    session_id: String,
+    project_id: Option<String>,
+) -> Result<Vec<Value>, String> {
     validate_session_id(&session_id)?;
-    with_chat_project(project_id.as_deref(), || read_session_tasks(&session_id))
+    crate::blocking::off_main_thread(move || {
+        with_chat_project(project_id.as_deref(), || read_session_tasks(&session_id))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -11692,8 +11691,19 @@ fn set_chat_context(
     validate_session_id(&session_id)?;
     release_cancelled_turn_for_replacement(&state, &session_id)?;
     let mut next = chat_context_messages_to_session(messages)?;
-    if mode.as_deref() == Some("append") {
-        let mut current = get_cached_or_disk_session(&state, &session_id)?;
+    if matches!(mode.as_deref(), Some("append" | "recover")) {
+        let mut current = get_cached_or_disk_session(state, &session_id)?;
+        if mode.as_deref() == Some("recover") {
+            // Stop may race a completed checkpoint. UI tool previews are lossy:
+            // never append them over the real tools, nor replay the same user.
+            let user = next.messages.first().filter(|m| m.role == MessageRole::User)
+                .ok_or_else(|| "missing user message for recovery".to_string())?;
+            let saved = current.logical_messages().into_iter().rev()
+                .find(|m| m.role == MessageRole::User);
+            if saved.is_some_and(|m| m.blocks.starts_with(&user.blocks)) {
+                return Ok(runtime::estimate_session_tokens(&current) as u64);
+            }
+        }
         current.messages.append(&mut next.messages);
         let tokens = runtime::estimate_session_tokens(&current) as u64;
         store_chat_session(&state, session_id.clone(), current.clone())?;
@@ -11702,7 +11712,7 @@ fn set_chat_context(
             "context_set",
             json!({
                 "sessionId": &session_id,
-                "mode": "append",
+                "mode": mode,
                 "messageCount": current.messages.len(),
                 "tokens": tokens,
             }),
@@ -12674,16 +12684,9 @@ fn export_debug_zip(
 ) -> Result<DebugExportResult, String> {
     // The debug bundle wants the whole stream, including the deltas a stopped
     // turn never checkpointed.
-    let events = crate::chat_events::read_events_for_session(session_id, None).unwrap_or_default();
-    let recovered = crate::chat_events::recover_session_for_export(session_id, &events);
-    let (export_session, session_source) =
-        if recovered.logical_message_count() > session.logical_message_count() {
-            (recovered, "event_replay")
-        } else if session.logical_message_count() > 0 {
-            (session.clone(), "persisted")
-        } else {
-            (session.clone(), "empty")
-        };
+    let crate::chat_events::ExportSnapshot {
+        raw: event_bytes, persisted: saved_manifest, events, session: export_session, source: session_source,
+    } = crate::chat_events::export_snapshot(session_id, session)?;
     let target = resolve_debug_zip_path(requested_path, &export_session)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -12716,7 +12719,6 @@ fn export_debug_zip(
     let wire_log_path = crate::chat_events::chat_wire_log_path(session_id).ok();
     let rotated_wire_log_paths =
         crate::chat_events::chat_wire_rotated_log_paths(session_id).unwrap_or_default();
-    let persisted_session_manifest_path = chat_session_path(session_id).ok();
     let runtime_session_json = export_session.to_json().render();
     let session_usage_log = crate::usage_log::session_usage_log(session_id)?;
     let tool_output_artifacts = collect_tool_output_artifacts(
@@ -12732,8 +12734,8 @@ fn export_debug_zip(
         wire_log_path.as_deref(),
         &rotated_wire_log_paths,
     )?;
-    if let Some(path) = event_log_path.as_deref() {
-        zip_write_file_if_exists(&mut zip, "events.jsonl", path)?;
+    if let Some(raw) = &event_bytes {
+        zip_write_text(&mut zip, "events.jsonl", raw)?;
     }
     if let Some(path) = wire_log_path.as_deref() {
         zip_write_file_if_exists(&mut zip, "wire.jsonl", path)?;
@@ -12742,8 +12744,8 @@ fn export_debug_zip(
         zip_write_file_if_exists(&mut zip, &format!("wire.{}.jsonl", index + 1), path)?;
     }
     zip_write_text(&mut zip, "runtime-session.json", &runtime_session_json)?;
-    if let Some(path) = persisted_session_manifest_path.as_deref() {
-        zip_write_file_if_exists(&mut zip, "runtime-session.persisted-manifest.json", path)?;
+    if let Some(raw) = &saved_manifest {
+        zip_write_text(&mut zip, "runtime-session.persisted-manifest.json", raw)?;
     }
     if !session_usage_log.is_empty() {
         zip_write_text(&mut zip, "usage-log.jsonl", &session_usage_log)?;
@@ -12811,28 +12813,28 @@ fn export_debug_zip(
         "inputSessionMessageCount": session.messages.len(),
         "sessionSource": session_source,
         "eventCount": events.len(),
-        "recoveredFromEvents": session_source == "event_replay",
+        "recoveredFromEvents": matches!(session_source, "event_replay" | "canonical_events"),
         "workspaceDir": crate::state::workspace_dir().display().to_string(),
         "runtimeDir": crate::state::runtime_dir().display().to_string(),
         "stateRoot": crate::state::state_root().display().to_string(),
         "sessionsDir": crate::state::sessions_dir().display().to_string(),
         "files": {
             "conversation.md": true,
-            "events.jsonl": event_log_path.as_ref().is_some_and(|path| path.exists()),
+            "events.jsonl": event_bytes.is_some(),
             "wire.jsonl": wire_log_path.as_ref().is_some_and(|path| path.exists()),
             "wireRotations": rotated_wire_manifest,
             "runtime-session.json": true,
-            "runtime-session.persisted-manifest.json": persisted_session_manifest_path.as_ref().is_some_and(|path| path.exists()),
+            "runtime-session.persisted-manifest.json": saved_manifest.is_some(),
             "usage-log.jsonl": !session_usage_log.is_empty(),
             "config.redacted.json": true,
             "diagnostics.json": true,
             "toolOutputArtifacts": tool_output_artifacts.len()
         },
         "fileBytes": {
-            "events.jsonl": event_log_path.as_deref().and_then(file_size),
+            "events.jsonl": event_bytes.as_ref().map(String::len),
             "wire.jsonl": wire_log_path.as_deref().and_then(file_size),
             "runtime-session.json": runtime_session_json.len(),
-            "runtime-session.persisted-manifest.json": persisted_session_manifest_path.as_deref().and_then(file_size),
+            "runtime-session.persisted-manifest.json": saved_manifest.as_ref().map(String::len),
             "usage-log.jsonl": (!session_usage_log.is_empty()).then_some(session_usage_log.len())
         },
         "toolOutputArtifacts": tool_output_artifacts.iter().map(|artifact| json!({

@@ -1,5 +1,6 @@
 pub mod collaboration;
 mod data_query;
+mod revision_refs;
 pub use data_query::{small_table_profile, SmallTableProfile};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub mod figures;
@@ -20,14 +21,15 @@ use aris_executor::{
 };
 use runtime::{
     abort_large_write, append_file_with_context_expected, append_write_chunk, begin_large_write,
-    commit_large_write, edit_file_with_context_expected, get_file_change, glob_search_with_cancel, grep_search_with_cancel,
-    list_file_changes, multi_edit_file_with_context_expected, read_file_with_images,
-    record_text_file_change, revert_file_change, write_file_with_context_expected,
-    write_files_with_context_expected, ApiRequest, BashCommandInput, BatchWriteRequest,
-    ConversationRuntime, FileChangeGetInput, FileChangeListInput, FileChangeOperation,
-    FileChangeRecord, FileChangeRevertInput, FileMutationContext, GrepSearchInput,
-    MultiEditOperation, PermissionMode, PermissionPolicy, Session, StructuredPatchHunk, TokenUsage,
-    ToolError, ToolExecution, ToolExecutor, ToolInvocation, MAX_FILE_TOOL_PAYLOAD_BYTES,
+    commit_large_write, edit_file_with_context_expected, get_file_change, glob_search_with_cancel,
+    grep_search_with_cancel, list_file_changes, multi_edit_file_with_context_expected,
+    read_file_with_images, record_text_file_change, revert_file_change,
+    write_file_with_context_expected, write_files_with_context_expected, ApiRequest,
+    BashCommandInput, BatchWriteRequest, ConversationRuntime, FileChangeGetInput,
+    FileChangeListInput, FileChangeOperation, FileChangeRecord, FileChangeRevertInput,
+    FileMutationContext, GrepSearchInput, MultiEditOperation, PermissionMode, PermissionPolicy,
+    Session, StructuredPatchHunk, TokenUsage, ToolError, ToolExecution, ToolExecutor,
+    ToolInvocation, MAX_FILE_TOOL_PAYLOAD_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -56,7 +58,7 @@ const MAX_BATCH_WRITE_FILES: usize = 16;
 /// single `concat!`-ed literal.
 macro_rules! expected_revision_source_doc {
     () => {
-        "Copy it verbatim from the most recent tool result for this exact path: read_file/read_files, the `revision` of your own previous mutation of this file, or `changes[path].revision` when bash/REPL/PowerShell/LaTeXRender reports having modified it. Never construct, guess, or adapt a revision string; if you are not holding a current one, read the file again first."
+        "Copy revisionRef (session shortcut) or revision verbatim from this path's latest read, mutation or shell changes[path]. Never guess; reread if missing or stale."
     };
 }
 // This threshold protects genuinely small edits from a three-call staged
@@ -262,12 +264,28 @@ fn docx_structure_schema() -> Value {
             json!({"alignment":{"type":"string","enum":["left","center","right"]}}),
             false,
         ),
-        variant("repeat_table_header", json!({"header_rows":{"type":"integer","minimum":1,"maximum":16}}), true),
-        variant("section_orientation", json!({"section_index":{"type":"integer","minimum":0},"orientation":{"type":"string","enum":["portrait","landscape"]}}), false),
+        variant(
+            "repeat_table_header",
+            json!({"header_rows":{"type":"integer","minimum":1,"maximum":16}}),
+            true,
+        ),
+        variant(
+            "section_orientation",
+            json!({"section_index":{"type":"integer","minimum":0},"orientation":{"type":"string","enum":["portrait","landscape"]}}),
+            false,
+        ),
         variant("remove_personal_metadata", json!({}), false),
         variant("accept_revisions", json!({}), false),
-        variant("fill_content_control", json!({"control_id":{"type":"string"},"expected_text":{"type":"string"},"text":{"type":"string","maxLength":16384}}), false),
-        variant("insert_table_of_contents", json!({"levels":{"type":"integer","minimum":1,"maximum":9}}), true),
+        variant(
+            "fill_content_control",
+            json!({"control_id":{"type":"string"},"expected_text":{"type":"string"},"text":{"type":"string","maxLength":16384}}),
+            false,
+        ),
+        variant(
+            "insert_table_of_contents",
+            json!({"levels":{"type":"integer","minimum":1,"maximum":9}}),
+            true,
+        ),
         variant(
             "bibliography_reference",
             json!({"marker":{"type":"string"},"after_paragraph_id":{"type":"string"},
@@ -320,7 +338,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_file",
-            description: "Read a text file, quality-labelled PDF text, or indexed DOCX paragraphs in the workspace. Reads the saved file snapshot without opening or closing Word/WPS; unsaved editor changes are not included. If locked, use a saved copy and keep the editor open. DOCX offset/limit count paragraphs and return the read_docx schema with protected equation boundaries; use edit_docx for changes. The result includes a sha256 revision; pass it as expected_revision to any mutation based on this read. Large text files without offset/limit return a safe outline preview; use offset and limit to read one section window at a time. Cached text reads are keyed by the current content hash, so same-size rewrites cannot return a stale revision.",
+            description: "Read saved workspace text, quality-labelled PDF, DOCX paragraphs or PPTX slides with notes (offset/limit count slides). No unsaved Word/WPS changes. If locked, use a saved copy and keep the editor open. DOCX offset/limit count paragraphs and return the read_docx schema with protected equation boundaries; use edit_docx for changes. The result includes a sha256 revision; pass it as expected_revision to any mutation based on this read. Large text files without offset/limit return a safe outline preview; use offset and limit to read one section window at a time. Cached text reads are keyed by the current content hash, so same-size rewrites cannot return a stale revision.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -453,6 +471,12 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
             required_permission: PermissionMode::WorkspaceWrite,
         },
         ToolSpec {
+            name: "read_xlsx",
+            description: "Read a bounded, read-only XLSX worksheet window. Returns sheet names, raw stored values, formulas, merged ranges, cell types and a revision. It never evaluates formulas, follows external links, or changes the workbook; use sheet/range/offset/limit to inspect more. Check formula values against Excel when exact recalculation matters.",
+            input_schema: json!({"type":"object","properties":{"path":{"type":"string"},"sheet":{"type":"string"},"range":{"type":"string","description":"A1 or A1:F100"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["path"],"additionalProperties":false}),
+            required_permission: PermissionMode::ReadOnly,
+        },
+        ToolSpec {
             name: "read_files",
             description: "Read up to 16 independent text/PDF/DOCX file windows in one call. Results preserve request order and report per-file errors without discarding successful reads. Prefer this over repeated read_file calls when the paths or windows are already known; each successful item has the same revision-bearing payload as read_file. DOCX windows count paragraphs.",
             input_schema: json!({
@@ -494,7 +518,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_pdf_pages",
-            description: "Render pages of a local PDF to images attached directly to the result, so you can read scanned pages, figures, tables, formulas, and text whose font encoding is broken. Use it when read_file reports pdfExtraction.quality unconfirmed/no_text, when its text is garbled, or when exact layout, numbers or formulas matter. Renders up to 4 pages per call with tools already on this computer (the built-in Windows PDF engine, else Poppler pdftoppm or MuPDF mutool); ocr=true adds machine OCR text per page (Windows OCR or Tesseract), which can misread characters, so check it against the images. Never install packages or write scripts as a substitute; if no renderer is available, tell the user.",
+            description: "View up to 4 local PDF, DOCX or PPTX pages for scans, broken text, figures or layout. For text use read_file first (PPTX offset/limit count slides). Office previews need a local converter and may reflow. embedded=true instead reads original embedded PNG/JPEG images by image index, not page, without conversion. ocr=true adds fallible local OCR; check numbers against images. Never install packages or write scripts as a substitute.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -507,6 +531,8 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                         "type": "integer", "minimum": 72, "maximum": 200, "default": 130,
                         "description": "Render resolution. Raise it for small print or dense formulas."
                     },
+                    "region": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "description": "Crop before OCR: [left,top,right,bottom] per 1000." },
+                    "embedded": { "type": "boolean", "default": false },
                     "ocr": { "type": "boolean", "default": false }
                 },
                 "required": ["path"],
@@ -672,11 +698,11 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "multi_edit",
             description: concat!(
-                "Apply 1-64 ordered old_string/new_string replacements to one existing workspace file in a single tool call. ",
-                "Use this when two or more edits to the same file are already known. Each edit sees the result of the previous edit, all edits are validated in memory before the file is written, and a validation failure leaves the file unchanged. ",
+                "Apply 1-64 ordered replacements to one existing file. edits is an array of {old_string,new_string}, not a string. ",
+                "Each edit sees prior edits. Validation is atomic; unchanged matches are skipped. ",
                 "old_string must be unique unless replace_all is true. The batch is written once and recorded as one auditable change. ",
                 "Use short stable unique spans; split independent rows or paragraphs into separate edits. Text containing the Unicode replacement character `�` (a sign of lossy decoding) is rejected. ",
-                "Pass the exact revision returned by read_file. The result includes a bounded diff with context, so there is no need to re-read to confirm the replacements."
+                "Use the latest observed revision for this path. Returns a bounded diff."
             ),
             input_schema: json!({
                 "type": "object",
@@ -761,7 +787,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "grep_search",
-            description: "Search file contents with a regex pattern.",
+            description: "Search text by regex. Optional glob includes files or excludes via !**/dir/**.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1761,10 +1787,18 @@ fn execute_tool_with_cancel_and_progress_in_context(
     mut on_progress: impl FnMut(ToolProgress),
     context: &ToolRunContext,
 ) -> Result<String, String> {
-    match name {
+    let output = match name {
         "bash" => from_value::<BashCommandInput>(input)
             .and_then(|input| run_bash(input, should_cancel, &mut on_progress, context)),
         "read_file" => from_value::<ReadFileInput>(input).and_then(run_read_file),
+        "read_xlsx" => {
+            let path = input.get("path").and_then(Value::as_str).ok_or_else(|| "path required".to_owned())?;
+            let sheet = input.get("sheet").and_then(Value::as_str);
+            let range = input.get("range").and_then(Value::as_str);
+            let offset = input.get("offset").and_then(Value::as_u64).map(|v| v as usize);
+            let limit = input.get("limit").and_then(Value::as_u64).map(|v| v as usize);
+            to_pretty_json(runtime::pdf_render::read_workbook(path, sheet, range, offset, limit).map_err(runtime::document_safety::document_read_error)? )
+        },
         "read_docx" => from_value::<ReadFileInput>(input).and_then(|input| {
             to_pretty_json(
                 runtime::docx::read_docx(&input.path, input.offset, input.limit)
@@ -1869,7 +1903,7 @@ fn execute_tool_with_cancel_and_progress_in_context(
             from_value::<EditFileInput>(input).and_then(|input| run_edit_file(input, context))
         }
         "multi_edit" => {
-            from_value::<MultiEditInput>(input).and_then(|input| run_multi_edit(input, context))
+            parse_multi_edit(input).and_then(|input| run_multi_edit(input, context))
         }
         "change_list" => from_value::<FileChangeListInput>(input).and_then(run_change_list),
         "change_get" => from_value::<FileChangeGetInput>(input).and_then(run_change_get),
@@ -1964,7 +1998,8 @@ fn execute_tool_with_cancel_and_progress_in_context(
         "PowerShell" => from_value::<PowerShellInput>(input)
             .and_then(|input| run_powershell(input, should_cancel, &mut on_progress, context)),
         _ => Err(format!("unsupported tool: {name}")),
-    }
+    }?;
+    Ok(revision_refs::annotate(context, name, output))
 }
 
 fn from_value<T: for<'de> Deserialize<'de>>(input: &Value) -> Result<T, String> {
@@ -2014,6 +2049,15 @@ fn managed_progress_to_tool_progress(progress: runtime::ManagedCommandProgress) 
 fn run_read_file(input: ReadFileInput) -> Result<String, String> {
     if Path::new(&input.path)
         .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pptx"))
+    {
+        return to_pretty_json(
+            runtime::pdf_render::read_slides(&input.path, input.offset, input.limit)
+                .map_err(runtime::document_safety::document_read_error)?,
+        );
+    }
+    if Path::new(&input.path)
+        .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
     {
         return to_pretty_json(
@@ -2027,10 +2071,63 @@ fn run_read_file(input: ReadFileInput) -> Result<String, String> {
             return Ok(output);
         }
     }
-    let output = to_pretty_json(
-        read_file_with_images(&input.path, input.offset, input.limit)
-            .map_err(runtime::document_safety::document_read_error)?,
-    )?;
+    let mut result = read_file_with_images(&input.path, input.offset, input.limit)
+        .map_err(runtime::document_safety::document_read_error)?;
+    if let runtime::ReadFileResult::Text(ref mut output) = result {
+        if let Some(meta) = output.pdf_extraction.as_ref() {
+            if matches!(
+                meta.quality,
+                runtime::PdfTextQuality::NoText | runtime::PdfTextQuality::Unconfirmed
+            ) && meta.page_count.is_some()
+                && runtime::pdf_render::bundled_ocr_available()
+                && input.offset.is_none()
+                && input.limit.is_none()
+            {
+                let mut candidate_pages = meta.pages_without_text.clone();
+                candidate_pages.extend(meta.suspicious_pages.iter().copied());
+                candidate_pages.sort_unstable();
+                candidate_pages.dedup();
+                let pages = candidate_pages
+                    .into_iter()
+                    .take(4)
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if !pages.is_empty() {
+                    if let Ok(ocr) = runtime::pdf_render::read_pdf_pages(
+                        &runtime::pdf_render::ReadPdfPagesInput {
+                            path: input.path.clone(),
+                            pages: Some(pages),
+                            dpi: None,
+                            ocr: true,
+                            embedded: false,
+                            region: None,
+                        },
+                        &|| false,
+                    ) {
+                        let mut text = String::new();
+                        for page in ocr.pages {
+                            if let Some(value) = page.ocr_text {
+                                if !text.is_empty() {
+                                    text.push_str("\n\n");
+                                }
+                                text.push_str(&format!("[OCR page {}]\n{}", page.page, value));
+                            }
+                        }
+                        if !text.is_empty() {
+                            output.file.content = format!("{}\n\n{}", output.file.content, text);
+                            output.pdf_extraction.as_mut().unwrap().method = format!(
+                                "{}+RapidOCRLite",
+                                output.pdf_extraction.as_ref().unwrap().method
+                            );
+                            output.pdf_extraction.as_mut().unwrap().verification_hint.push_str(" Machine OCR is fallible; verify figures, digits and formulas against rendered pages.");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let output = to_pretty_json(result)?;
     if let Some(cache_key) = cache_key {
         read_file_cache_put(cache_key, output.clone());
     }
@@ -2144,7 +2241,8 @@ fn patch_line_counts(patch: &[StructuredPatchHunk]) -> (usize, usize) {
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn run_write_file(input: WriteFileInput, context: &ToolRunContext) -> Result<String, String> {
+fn run_write_file(mut input: WriteFileInput, context: &ToolRunContext) -> Result<String, String> {
+    revision_refs::expand(context, &input.path, &mut input.expected_revision)?;
     validate_file_tool_payload_bytes("write_file", &input.content)?;
     compact_write_output(
         write_file_with_context_expected(
@@ -2159,7 +2257,7 @@ fn run_write_file(input: WriteFileInput, context: &ToolRunContext) -> Result<Str
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn run_write_files(input: WriteFilesInput, context: &ToolRunContext) -> Result<String, String> {
+fn run_write_files(mut input: WriteFilesInput, context: &ToolRunContext) -> Result<String, String> {
     if input.files.is_empty() || input.files.len() > MAX_BATCH_WRITE_FILES {
         return Err(format!(
             "write_files requires 1-{MAX_BATCH_WRITE_FILES} files; received {}. No files were changed.",
@@ -2167,6 +2265,9 @@ fn run_write_files(input: WriteFilesInput, context: &ToolRunContext) -> Result<S
         ));
     }
 
+    for file in &mut input.files {
+        revision_refs::expand(context, &file.path, &mut file.expected_revision)?;
+    }
     let mut paths = BTreeSet::new();
     for file in &input.files {
         validate_file_tool_payload_bytes("write_files", &file.content)?;
@@ -2247,7 +2348,8 @@ fn run_write_files(input: WriteFilesInput, context: &ToolRunContext) -> Result<S
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn run_append_file(input: AppendFileInput, context: &ToolRunContext) -> Result<String, String> {
+fn run_append_file(mut input: AppendFileInput, context: &ToolRunContext) -> Result<String, String> {
+    revision_refs::expand(context, &input.path, &mut input.expected_revision)?;
     validate_file_tool_payload_bytes("append_file", &input.content)?;
     let output = append_file_with_context_expected(
         &input.path,
@@ -2285,9 +2387,10 @@ fn run_append_file(input: AppendFileInput, context: &ToolRunContext) -> Result<S
 
 #[allow(clippy::needless_pass_by_value)]
 fn run_begin_large_write(
-    input: BeginLargeWriteInput,
+    mut input: BeginLargeWriteInput,
     context: &ToolRunContext,
 ) -> Result<String, String> {
+    revision_refs::expand(context, &input.path, &mut input.expected_revision)?;
     if input.estimated_bytes < MIN_STAGED_WRITE_ESTIMATED_BYTES {
         return Err(format!(
             "estimated final size is {} bytes, below the {MIN_STAGED_WRITE_ESTIMATED_BYTES}-byte staged-write threshold. Use write_file or write_files; no staging transaction was created.",
@@ -2351,7 +2454,8 @@ fn run_abort_large_write(
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn run_edit_file(input: EditFileInput, context: &ToolRunContext) -> Result<String, String> {
+fn run_edit_file(mut input: EditFileInput, context: &ToolRunContext) -> Result<String, String> {
+    revision_refs::expand(context, &input.path, &mut input.expected_revision)?;
     let output = edit_file_with_context_expected(
         &input.path,
         &input.old_string,
@@ -2392,8 +2496,33 @@ fn run_edit_file(input: EditFileInput, context: &ToolRunContext) -> Result<Strin
     to_pretty_json(result)
 }
 
+// Keep malformed edit payloads out of error messages: they can contain a
+// whole manuscript. Locate the failing operation without guessing its text.
+fn parse_multi_edit(input: &Value) -> Result<MultiEditInput, String> {
+    let Some(edits) = input.get("edits").and_then(Value::as_array) else {
+        return Err("edits must be an array of {old_string,new_string}, not encoded text".into());
+    };
+    from_value(input).map_err(|error| {
+        for (index, item) in edits.iter().enumerate() {
+            for field in ["old_string", "new_string"] {
+                if !item.get(field).is_some_and(Value::is_string) {
+                    return format!("edit {}: missing or invalid string `{field}`", index + 1);
+                }
+            }
+            if item
+                .get("replace_all")
+                .is_some_and(|v| !v.is_null() && !v.is_boolean())
+            {
+                return format!("edit {}: replace_all must be boolean", index + 1);
+            }
+        }
+        error
+    })
+}
+
 #[allow(clippy::needless_pass_by_value)]
-fn run_multi_edit(input: MultiEditInput, context: &ToolRunContext) -> Result<String, String> {
+fn run_multi_edit(mut input: MultiEditInput, context: &ToolRunContext) -> Result<String, String> {
+    revision_refs::expand(context, &input.path, &mut input.expected_revision)?;
     let edits = input
         .edits
         .into_iter()
@@ -2658,19 +2787,48 @@ fn run_json_with_workspace_audit(
 ) -> Result<String, String> {
     let before = capture_workspace_text_snapshot().ok();
     let mut output = run()?;
-    if let Some(before) = before {
-        if let Ok(after) = capture_workspace_text_snapshot() {
+    if let Some(mut before) = before {
+        if let Ok(after) = scan_workspace_text(Some(&mut before)) {
             let changes = record_workspace_snapshot_changes(tool_name, context, before, after);
-            inject_workspace_audit_changes(&mut output, &changes);
+            inject_workspace_audit_changes(&mut output, &changes, context);
         }
     }
     to_pretty_json(output)
 }
 
 fn capture_workspace_text_snapshot() -> std::io::Result<WorkspaceTextSnapshot> {
+    scan_workspace_text(None)
+}
+
+// Verify bytes even on same-size, same-mtime saves. The second pass drops
+// unchanged entries immediately instead of retaining two full content maps.
+fn scan_workspace_text(
+    mut before: Option<&mut WorkspaceTextSnapshot>,
+) -> std::io::Result<WorkspaceTextSnapshot> {
     let root = workspace_root_for_audit()?;
     let mut files = BTreeMap::new();
-    collect_workspace_text_files(&root, &mut files)?;
+    let mut scratch = String::new();
+    let mut seen = 0;
+    collect_workspace_text_files(&root, &mut seen, &mut |path, size| {
+        use std::io::Read;
+        scratch.clear();
+        scratch.reserve(size);
+        if fs::File::open(&path)
+            .and_then(|mut file| file.read_to_string(&mut scratch))
+            .is_err()
+        {
+            return false;
+        }
+        let canonical = runtime::canonicalize(&path).unwrap_or(path);
+        if let Some(previous) = before.as_deref_mut() {
+            if previous.files.get(&canonical) == Some(&scratch) {
+                previous.files.remove(&canonical);
+                return true;
+            }
+        }
+        files.insert(canonical, std::mem::take(&mut scratch));
+        true
+    })?;
     Ok(WorkspaceTextSnapshot { files })
 }
 
@@ -2680,9 +2838,10 @@ fn workspace_root_for_audit() -> std::io::Result<PathBuf> {
 
 fn collect_workspace_text_files(
     dir: &Path,
-    files: &mut BTreeMap<PathBuf, String>,
+    seen: &mut usize,
+    visit: &mut impl FnMut(PathBuf, usize) -> bool,
 ) -> std::io::Result<()> {
-    if files.len() >= WORKSPACE_AUDIT_MAX_FILES {
+    if *seen >= WORKSPACE_AUDIT_MAX_FILES {
         return Ok(());
     }
     let entries = match fs::read_dir(dir) {
@@ -2705,7 +2864,10 @@ fn collect_workspace_text_files(
             if should_skip_audit_dir(&path) {
                 continue;
             }
-            collect_workspace_text_files(&path, files)?;
+            collect_workspace_text_files(&path, seen, visit)?;
+            if *seen >= WORKSPACE_AUDIT_MAX_FILES {
+                break;
+            }
             continue;
         }
         if !file_type.is_file() || !is_auditable_text_path(&path) {
@@ -2717,12 +2879,10 @@ fn collect_workspace_text_files(
         if metadata.len() > WORKSPACE_AUDIT_MAX_FILE_BYTES {
             continue;
         }
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let canonical = runtime::canonicalize(&path).unwrap_or(path);
-        files.insert(canonical, content);
-        if files.len() >= WORKSPACE_AUDIT_MAX_FILES {
+        if visit(path, metadata.len() as usize) {
+            *seen += 1;
+        }
+        if *seen >= WORKSPACE_AUDIT_MAX_FILES {
             return Ok(());
         }
     }
@@ -2752,8 +2912,8 @@ fn is_auditable_text_path(path: &Path) -> bool {
 fn record_workspace_snapshot_changes(
     tool_name: &str,
     context: &ToolRunContext,
-    before: WorkspaceTextSnapshot,
-    after: WorkspaceTextSnapshot,
+    mut before: WorkspaceTextSnapshot,
+    mut after: WorkspaceTextSnapshot,
 ) -> Vec<AuditedWorkspaceChange> {
     let mut paths = before.files.keys().cloned().collect::<BTreeSet<_>>();
     paths.extend(after.files.keys().cloned());
@@ -2761,8 +2921,8 @@ fn record_workspace_snapshot_changes(
     let mutation_context = context.mutation_context(tool_name);
     let mut changes = Vec::new();
     for path in paths {
-        let before_content = before.files.get(&path).cloned();
-        let after_content = after.files.get(&path).cloned();
+        let before_content = before.files.remove(&path);
+        let after_content = after.files.remove(&path);
         if before_content == after_content {
             continue;
         }
@@ -2799,7 +2959,11 @@ fn record_workspace_snapshot_changes(
     changes
 }
 
-fn inject_workspace_audit_changes(output: &mut Value, changes: &[AuditedWorkspaceChange]) {
+fn inject_workspace_audit_changes(
+    output: &mut Value,
+    changes: &[AuditedWorkspaceChange],
+    context: &ToolRunContext,
+) {
     if changes.is_empty() {
         return;
     }
@@ -2819,7 +2983,9 @@ fn inject_workspace_audit_changes(output: &mut Value, changes: &[AuditedWorkspac
     for change in changes {
         let path = change.record.path.clone();
         change_ids.push(Value::String(change.record.change_id.clone()));
-        changes_object.insert(path, audited_change_json(change));
+        let mut result = audited_change_json(change);
+        revision_refs::attach(context, &path, &mut result);
+        changes_object.insert(path, result);
     }
     if changes.len() == 1 {
         object.insert(
@@ -5512,7 +5678,10 @@ pub fn read_latex_project_settings(workspace: &Path) -> LatexProjectSettings {
         .unwrap_or_default()
 }
 
-pub fn write_latex_project_settings(workspace: &Path, settings: &LatexProjectSettings) -> Result<(), String> {
+pub fn write_latex_project_settings(
+    workspace: &Path,
+    settings: &LatexProjectSettings,
+) -> Result<(), String> {
     let path = latex_project_settings_path(workspace);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -5592,7 +5761,11 @@ fn execute_latex_compile(
             output_path: output_path.clone(),
             // The engine chosen in Typeset applies unless the call names a
             // compiler itself.
-            engine: input.compiler.is_none().then(|| settings.engine.clone()).flatten(),
+            engine: input
+                .compiler
+                .is_none()
+                .then(|| settings.engine.clone())
+                .flatten(),
             compiler: input.compiler,
             timeout_ms: input.timeout_ms,
             clean_cache: false,
@@ -5669,7 +5842,8 @@ fn latex_compile_never_started(
         )
     } else {
         (
-            "LaTeXCompile interrupted by user while waiting for another build of this folder".to_string(),
+            "LaTeXCompile interrupted by user while waiting for another build of this folder"
+                .to_string(),
             "interrupted",
         )
     };
@@ -6311,7 +6485,9 @@ fn run_latex_compile_process(
                         Ok(retried) => return Ok(("xelatex".to_string(), retried)),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                         Err(error) => {
-                            return Err(format!("LaTeX command `xelatex` failed to start: {error}"));
+                            return Err(format!(
+                                "LaTeX command `xelatex` failed to start: {error}"
+                            ));
                         }
                     }
                 }
@@ -6477,7 +6653,14 @@ fn run_latex_engine(
     let mut output_truncated = first.output_truncated;
     let mut auxiliary_ran = false;
     for tool in latex_auxiliary_tools(input_path, source_dir, output_dir) {
-        match run_latex_auxiliary_tool(&tool, input_path, workspace, budget, should_cancel, on_progress) {
+        match run_latex_auxiliary_tool(
+            &tool,
+            input_path,
+            workspace,
+            budget,
+            should_cancel,
+            on_progress,
+        ) {
             Ok(output) => {
                 auxiliary_ran = true;
                 output_pipe_held |= output.output_pipe_held;
@@ -6555,7 +6738,11 @@ struct LatexAuxiliaryTool {
 /// `.bcf` and `\abx@aux@…` records into the `.aux` (checked so a stale `.bcf`
 /// from an earlier biblatex build does not win); classic BibTeX — including
 /// biblatex's `backend=bibtex` — leaves `\bibdata{…}` in the `.aux`.
-fn latex_auxiliary_tools(input_path: &Path, source_dir: &Path, output_dir: &Path) -> Vec<LatexAuxiliaryTool> {
+fn latex_auxiliary_tools(
+    input_path: &Path,
+    source_dir: &Path,
+    output_dir: &Path,
+) -> Vec<LatexAuxiliaryTool> {
     let Some(stem) = input_path.file_stem() else {
         return Vec::new();
     };
@@ -6800,10 +6987,16 @@ fn preferred_latex_engine(input_path: &Path) -> LatexEnginePreference {
     // university's `.cls`; ctex/fontspec there decide the engine just the same.
     let mut sources = vec![source];
     sources.extend(latex_preamble_dependency_sources(input_path, &sources[0]));
-    if sources.iter().any(|source| latex_source_uses_luatex(source)) {
+    if sources
+        .iter()
+        .any(|source| latex_source_uses_luatex(source))
+    {
         return LatexEnginePreference::LuaLatex;
     }
-    if sources.iter().any(|source| latex_source_uses_unicode_engine(source)) {
+    if sources
+        .iter()
+        .any(|source| latex_source_uses_unicode_engine(source))
+    {
         return LatexEnginePreference::XeLatex;
     }
     LatexEnginePreference::PdfLatex
@@ -6838,7 +7031,11 @@ fn latex_preamble_dependency_sources(input_path: &Path, root_source: &str) -> Ve
             }
             for command in ["usepackage", "RequirePackage"] {
                 for argument in latex_command_arguments(line, command) {
-                    candidates.extend(argument.split(',').map(|name| format!("{}.sty", name.trim())));
+                    candidates.extend(
+                        argument
+                            .split(',')
+                            .map(|name| format!("{}.sty", name.trim())),
+                    );
                 }
             }
             for argument in latex_command_arguments(line, "documentclass") {
@@ -7089,10 +7286,12 @@ fn included_chapter_aux_files(input_path: &Path, output_dir: &Path) -> Vec<PathB
                 continue;
             }
             let is_chapter_aux = kind.is_file()
-                && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("aux"))
                 && path
-                    .strip_prefix(output_dir)
-                    .is_ok_and(|relative| source_dir.join(relative).with_extension("tex").is_file());
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("aux"))
+                && path.strip_prefix(output_dir).is_ok_and(|relative| {
+                    source_dir.join(relative).with_extension("tex").is_file()
+                });
             if is_chapter_aux {
                 found.push(path);
             }
@@ -7121,7 +7320,10 @@ fn remove_known_latex_cache_files(input_path: &Path, output_dir: &Path) -> Resul
         let directory = output_dir.join(name);
         if directory.is_dir() {
             std::fs::remove_dir_all(&directory).map_err(|error| {
-                format!("failed to remove LaTeX cache {}: {error}", directory.display())
+                format!(
+                    "failed to remove LaTeX cache {}: {error}",
+                    directory.display()
+                )
             })?;
             removed += 1;
         }
@@ -7148,7 +7350,14 @@ fn extract_latex_diagnostics(
     success: bool,
     return_code_interpretation: Option<&str>,
 ) -> Vec<LatexDiagnostic> {
-    extract_latex_diagnostics_from(stdout, stderr, None, None, success, return_code_interpretation)
+    extract_latex_diagnostics_from(
+        stdout,
+        stderr,
+        None,
+        None,
+        success,
+        return_code_interpretation,
+    )
 }
 
 /// Diagnostics for one compile.
@@ -7196,12 +7405,16 @@ fn latex_project_relative_path(path: &str, project_dir: Option<&Path>) -> Option
     if !latex_log_path_is_absolute(&normalized) {
         return Some(normalized);
     }
-    let folder = tex_tool_path(project_dir?).to_string_lossy().replace('\\', "/");
+    let folder = tex_tool_path(project_dir?)
+        .to_string_lossy()
+        .replace('\\', "/");
     let folder = folder.trim_end_matches('/');
     let prefix = format!("{folder}/");
     // ASCII-only case folding keeps byte offsets valid for the slice below.
     let inside = if cfg!(windows) {
-        normalized.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase())
+        normalized
+            .to_ascii_lowercase()
+            .starts_with(&prefix.to_ascii_lowercase())
     } else {
         normalized.starts_with(&prefix)
     };
@@ -7417,7 +7630,9 @@ fn latex_log_looks_like_file(path: &str) -> bool {
     };
     !stem.is_empty()
         && (1..=8).contains(&extension.len())
-        && extension.chars().all(|character| character.is_ascii_alphanumeric())
+        && extension
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
         && (path.starts_with("./")
             || path.starts_with("../")
             || latex_log_path_is_absolute(path)
@@ -7456,7 +7671,9 @@ fn bibliography_tool_diagnostics(stdout: &str) -> Vec<LatexDiagnostic> {
                 .chars()
                 .take_while(char::is_ascii_digit)
                 .collect::<String>();
-            if let (Ok(number), Some(file)) = (number.parse::<u32>(), rest.split(" of file ").nth(1)) {
+            if let (Ok(number), Some(file)) =
+                (number.parse::<u32>(), rest.split(" of file ").nth(1))
+            {
                 let message = if at > 0 {
                     line[..at].trim().to_string()
                 } else {
@@ -7575,7 +7792,10 @@ fn parse_latex_file_line_diagnostic(line: &str) -> Option<(String, u32, String)>
         // bibliography (`./main.bbl:23:`) are reported the same way; requiring
         // ".tex" dropped them, leaving only "no parseable source diagnostic".
         let lower = file_path.to_ascii_lowercase();
-        if !LATEX_FILE_LINE_EXTENSIONS.iter().any(|extension| lower.ends_with(extension)) {
+        if !LATEX_FILE_LINE_EXTENSIONS
+            .iter()
+            .any(|extension| lower.ends_with(extension))
+        {
             continue;
         }
         let message = rest[digits.len() + 1..].trim();

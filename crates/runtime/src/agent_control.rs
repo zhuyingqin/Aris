@@ -321,6 +321,7 @@ pub enum AgentStatus {
     Interrupted,
     /// The last turn finished; carries its final answer.
     Completed(Option<String>),
+    Paused(String),
     Errored(String),
     /// Closed, or left open by a process that is gone.
     Shutdown,
@@ -345,6 +346,7 @@ impl AgentStatus {
             Self::Waiting => "waiting",
             Self::Interrupted => "interrupted",
             Self::Completed(_) => "completed",
+            Self::Paused(_) => "paused",
             Self::Errored(_) => "errored",
             Self::Shutdown => "shutdown",
             Self::NotFound => "not_found",
@@ -362,6 +364,10 @@ pub fn agent_status_from_event(event: &EventType) -> Option<AgentStatus> {
             outcome: TurnOutcome::Completed,
             last_message,
         } => Some(AgentStatus::Completed(last_message.clone())),
+        EventType::TurnFinished {
+            outcome: outcome @ (TurnOutcome::NeedsContinuation | TurnOutcome::BudgetLimited | TurnOutcome::Blocked),
+            last_message,
+        } => Some(AgentStatus::Paused(format!("{}: {}", outcome.as_str(), last_message.as_deref().unwrap_or_default()))),
         EventType::TurnFinished {
             outcome: TurnOutcome::Interrupted,
             ..
@@ -1575,6 +1581,13 @@ impl AgentControl {
         turn_id: Option<&str>,
         session: &crate::Session,
     ) -> Result<(), AgentControlError> {
+        self.checkpoint_inner(session_id, turn_id, session, None)
+    }
+
+    fn checkpoint_inner(
+        &self, session_id: &str, turn_id: Option<&str>, session: &crate::Session,
+        cursor: Option<&mut crate::session::CheckpointCursor>,
+    ) -> Result<(), AgentControlError> {
         let mut state = self.inner.lock();
         let Some(record) = state.agents.get_mut(session_id) else {
             return Ok(());
@@ -1596,9 +1609,14 @@ impl AgentControl {
         } else {
             &self.inner.config.agents_dir
         };
-        session
-            .save_to_path(dir.join(format!("{session_id}.json")))
-            .map_err(|error| AgentControlError::Persistence(error.to_string()))?;
+        let path = dir.join(format!("{session_id}.json"));
+        match cursor {
+            Some(cursor) => cursor.save(&path, session),
+            None => session.save_to_path(path),
+        }.map_err(|error| AgentControlError::Persistence(error.to_string()))?;
+        // No leased mail means no control state changed. The session log
+        // itself is already durable; do not rewrite the entire agent tree.
+        if record.inflight.is_empty() { return Ok(()); }
         record.inflight.clear();
         self.inner.persist(&state)
     }
@@ -1929,6 +1947,7 @@ impl AgentControl {
             session_id: session_id.to_string(),
             turn_id: turn_id.map(str::to_string),
             delivery_error: None,
+            cursor: Default::default(),
         }
     }
 }
@@ -2086,6 +2105,7 @@ pub struct MailboxTurnInput {
     session_id: String,
     turn_id: Option<String>,
     delivery_error: Option<String>,
+    cursor: crate::session::CheckpointCursor,
 }
 
 impl TurnInputSource for MailboxTurnInput {
@@ -2096,6 +2116,11 @@ impl TurnInputSource for MailboxTurnInput {
                 return Vec::new();
             };
             if record.current_turn_id != self.turn_id || record.cancel.load(Ordering::SeqCst) {
+                return Vec::new();
+            }
+            // The normal pre-request poll has nothing to lease. Avoid a
+            // full control-tree serialization and disk replace on every step.
+            if record.mailbox.is_empty() {
                 return Vec::new();
             }
             let mails: Vec<_> = record.mailbox.drain(..).collect();
@@ -2142,7 +2167,22 @@ impl TurnInputSource for MailboxTurnInput {
             .collect()
     }
 
+    fn checkpoint_step(&mut self, session: &crate::Session) -> Result<(), crate::RuntimeError> {
+        if let Some(error) = self.delivery_error.take() {
+            return Err(crate::RuntimeError::new(error));
+        }
+        self.control
+            .checkpoint_inner(
+                &self.session_id,
+                self.turn_id.as_deref(),
+                session,
+                Some(&mut self.cursor),
+            )
+            .map_err(|error| crate::RuntimeError::new(error.to_string()))
+    }
+
     fn checkpoint(&mut self, session: &crate::Session) -> Result<(), crate::RuntimeError> {
+        self.cursor = Default::default();
         if let Some(error) = self.delivery_error.take() {
             return Err(crate::RuntimeError::new(error));
         }
@@ -2426,7 +2466,7 @@ fn apply_status(
     let label = status.label();
     let message = match status {
         AgentStatus::Completed(message) => message.clone(),
-        AgentStatus::Errored(message) => Some(message.clone()),
+        AgentStatus::Paused(message) | AgentStatus::Errored(message) => Some(message.clone()),
         // Only a settled turn is reported; a start or a cancellation is not.
         _ => return,
     };

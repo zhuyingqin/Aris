@@ -13,6 +13,8 @@ import {
   skillsList,
 } from "../api/tauri";
 import { useStore } from "../store";
+import type { ActiveUiPanel } from "../api/plugins";
+import PluginPanelShortcuts from "./PluginPanelShortcuts";
 import { tr } from "../language";
 import { SvgIcon, type SvgIconName } from "../SvgIcon";
 import { confirmDialog } from "../ui/appDialog";
@@ -125,7 +127,7 @@ function mcpCatalog(copy: ExtensionsCopy): CatalogItem[] {
   ];
 }
 
-export default function Extensions() {
+export default function Extensions({ panels = [] }: { panels?: ActiveUiPanel[] }) {
   const setError = useStore((state) => state.setError);
   const currentProject = useStore((state) => state.currentProject);
   const language = useStore((state) => state.language);
@@ -173,9 +175,22 @@ export default function Extensions() {
         setTestResult(next.verification?.result ?? null);
       })
       .catch((error) => setError(String(error)));
-    skillsList().then(setSkills).catch((error) => setError(String(error)));
-    pptMasterStatus().then(setPptMaster).catch((error) => setError(String(error)));
   }, [currentProject?.id, setError]);
+
+  // Skill discovery scans user, project, bundled, and plugin roots. Do not do
+  // that work when the user only opened the Plugins tab; the Skills tab is an
+  // explicit opt-in and can show its own loading state.
+  useEffect(() => {
+    if (extTab !== "skills" || !isTauri()) return;
+    let cancelled = false;
+    skillsList()
+      .then((next) => { if (!cancelled) setSkills(next); })
+      .catch((error) => { if (!cancelled) setError(String(error)); });
+    pptMasterStatus()
+      .then((next) => { if (!cancelled) setPptMaster(next); })
+      .catch((error) => { if (!cancelled) setError(String(error)); });
+    return () => { cancelled = true; };
+  }, [extTab, currentProject?.id, setError]);
 
   // ── Skill content lazy-load ──────────────────────────────────────────────────
   const activeSkillName = selectedSkill ?? (skills.length > 0 ? skills[0].name : null);
@@ -453,12 +468,17 @@ export default function Extensions() {
       </header>
 
       <div className="ext-scroll">
+        {extTab === "plugins" && currentProject && <PluginPanelShortcuts key={currentProject.path}
+          panels={panels} projectPath={currentProject.path} language={language} />}
         {extTab === "plugins" && <OfficialPluginsSection language={language} />}
         {extTab === "plugins" && <PluginPackages
           projectPath={currentProject?.path}
           language={language}
           onChanged={() => {
-            skillsList().then(setSkills).catch((error) => setError(String(error)));
+            if (extTab === "skills") {
+              skillsList().then(setSkills).catch((error) => setError(String(error)));
+              pptMasterStatus().then(setPptMaster).catch((error) => setError(String(error)));
+            }
             mcpConfigGet().then(setView).catch((error) => setError(String(error)));
             setTestResult(null);
           }}

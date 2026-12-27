@@ -11,7 +11,6 @@ import { tr } from "../language";
 import { useAppearance } from "../appearance";
 import { SvgIcon } from "../SvgIcon";
 import { ComputerAccessCard, ComputerUseBanner, ComputerUsePill, type ComputerAccessRequest } from "./ComputerUseControls";
-import TokenReportMenu from "./TokenReportMenu";
 import { ContextRing, GitMenu, PermissionMenu } from "./ChatSessionControls";
 import type { ChatAttachment, DesktopCommandSpec, PermissionModeView, SkillMeta } from "../types";
 import ChatImagePreview from "./ChatImagePreview";
@@ -331,7 +330,6 @@ interface Props {
   reasoningBusy?: boolean;
   onReasoningEffortChange?: (effort: string) => void | Promise<void>;
   contextUsed?: number;
-  tokenReport?: import("../api/tauri").TokenReport;
   contextMax?: number | null;
   compactionBudget?: number | null;
   attachmentsEnabled?: boolean;
@@ -384,7 +382,6 @@ function ChatComposer({
   reasoningBusy = false,
   onReasoningEffortChange,
   contextUsed,
-  tokenReport,
   contextMax,
   compactionBudget,
   attachmentsEnabled = true,
@@ -1002,7 +999,6 @@ function ChatComposer({
             )}
           </div>
           <div className="chat-footer-right">
-            {tokenReport && <TokenReportMenu report={tokenReport} language={language} />}
             {!sessionControlsInHeader && contextMax != null && contextMax > 0 && (
               <ContextRing used={contextUsed ?? 0} max={contextMax} budget={compactionBudget} />
             )}
@@ -1111,7 +1107,7 @@ function ChatComposer({
                   aria-label={copy.stopResponse}
                   title={copy.stopResponse}
                 >
-                  <SvgIcon name="stop" size={13} />
+                  <SvgIcon name="stop" size={18} />
                 </button>
                 <button
                   className="chat-send-btn chat-queue-send-btn"

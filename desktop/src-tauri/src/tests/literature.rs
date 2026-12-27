@@ -1,5 +1,5 @@
 #[cfg(windows)]
-use super::{extract_pdf_text_by_page, image_ocr, windows_ocr};
+use super::{extract_pdf_text_by_page, image_ocr, ocr_image_file};
 use super::{
     extraction_from_rag_pages, import_attachment_at, import_pdf_at, resolve_pdf_path_at,
     validate_vision_model, vision_message, LiteratureRagPdfPage, LiteratureVisionImage,
@@ -211,7 +211,7 @@ fn extracts_a_scanned_pdf_with_windows_ocr() {
         rendered.success(),
         "pdftoppm must be available to run this test"
     );
-    windows_ocr(&base.join("scan.png"), &NEVER_CANCELED).expect("Windows OCR must be available to run this test");
+    ocr_image_file(&base.join("scan.png"), &NEVER_CANCELED).expect("Local OCR must be available to run this test");
     let direct_ocr =
         image_ocr(std::fs::read(base.join("scan.png")).expect("read scan image"), &NEVER_CANCELED)
             .expect("OCR rendered page bytes");

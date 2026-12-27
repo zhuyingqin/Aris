@@ -72,6 +72,31 @@ describe("ProjectBriefCard", () => {
     expect(isPlaceholderMission("Build durable research continuity.")).toBe(false);
   });
 
+  it("shows last-turn tokens and cost alongside context, with expandable request details", () => {
+    const report = { tokens: 800, measured: 1, estimatedUsd: 0.0123, attempts: [{
+      request: 1, send: 1, protocol: "chat", outcome: "ok",
+      estimate: { tools: 45, skills: 12, instructions: 2, system: 42, messages: 45,
+        calls: 0, results: 100, images: 0, commonPrefix: 100, change: "identical" },
+      usage: { prompt: 700, output: 100, read: 300, write: 0, fresh: 400 },
+    }] };
+    const { rerender } = render(
+      <ProjectBriefCard brief={null} language="cn" onHide={vi.fn()} reviewEnabled onReviewEnabledChange={vi.fn()}
+        contextUsed={800} contextMax={100_000} tokenReport={report} />,
+    );
+    expect(screen.getByLabelText("本对话上下文")).toBeTruthy();
+    expect(screen.getByText("上一轮 Token 统计")).toBeTruthy();
+    expect(screen.getByText("800")).toBeTruthy();
+    expect(screen.getByText("≈ $0.0123")).toBeTruthy();
+    const details = screen.getByText("查看请求明细").closest("details")!;
+    expect(details.open).toBe(false);
+    fireEvent.click(screen.getByText("查看请求明细"));
+    expect(details.open).toBe(true);
+    expect(screen.getByRole("combobox", { name: "请求" })).toBeTruthy();
+    expect(screen.getByText("700 / 100")).toBeTruthy();
+    rerender(<ProjectBriefCard brief={null} language="cn" onHide={vi.fn()} reviewEnabled onReviewEnabledChange={vi.fn()} />);
+    expect(screen.queryByText("上一轮 Token 统计")).toBeNull();
+  });
+
   it("shows this chat's context use only when it is tracked", () => {
     const { rerender } = render(
       <ProjectBriefCard brief={null} language="cn" onHide={vi.fn()} reviewEnabled onReviewEnabledChange={vi.fn()}

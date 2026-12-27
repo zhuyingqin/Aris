@@ -198,12 +198,22 @@ button.chat-reasoning-model:hover:not(:disabled) {
 .chat-reasoning-limits {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
-  margin-top: 1px;
+  margin: 1px calc(var(--reasoning-thumb-size) / 2) 0;
   color: var(--text-dim);
-  font-size: 0.625rem;
-  line-height: 1.5;
+  font-size: clamp(10px, 0.6875rem, 12px);
+  line-height: 1.4;
 }
+
+/* Center each label on the same evenly spaced points as the slider ticks. */
+.chat-reasoning-limits span {
+  display: flex;
+  justify-content: center;
+  width: 0;
+  text-align: center;
+  word-break: keep-all;
+}
+
+.chat-reasoning-limits .active { color: var(--accent); }
 
 @keyframes sq-reasoning-level-in {
   from { opacity: 0.55; transform: translateY(2px); }

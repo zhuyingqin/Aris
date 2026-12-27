@@ -81,8 +81,6 @@ fn ocr_cancellations() -> &'static CancelFlags {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// How long one OCR or PDF rendering tool may run on one page.
-const OCR_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// How long a PDF text tool (pdfinfo, pdftotext) may run.
 const PDF_TEXT_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// A flag nobody raises, for extraction that has no request to cancel it.
@@ -2573,138 +2571,17 @@ fn pdftotext_page(path: &Path, page: usize, cancel: &AtomicBool) -> Result<Strin
 }
 
 fn ocr_pdf_page(path: &Path, page: usize, cancel: &AtomicBool) -> Result<String, String> {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    let temp_dir = std::env::temp_dir().join(format!(
-        "somniq-pdf-ocr-{}-{page}-{nonce}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&temp_dir).map_err(|error| error.to_string())?;
-    let prefix = temp_dir.join("page");
-    let image = prefix.with_extension("png");
-    let render = crate::process::output_bounded(
-        crate::process::hidden_command("pdftoppm")
-            .args([
-                "-f",
-                &page.to_string(),
-                "-l",
-                &page.to_string(),
-                "-singlefile",
-                "-r",
-                "180",
-                "-png",
-            ])
-            .arg(path)
-            .arg(&prefix),
-        OCR_TOOL_TIMEOUT,
-        Some(cancel),
-    );
-    let render = match render {
-        Ok(render) => render,
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            return Err(match error {
-                crate::process::BoundedOutputError::Spawn(error) => format!("pdftoppm is required for OCR: {error}"),
-                other => other.describe("pdftoppm", OCR_TOOL_TIMEOUT),
-            });
-        }
-    };
-    if !render.status.success() {
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        return Err(format!(
-            "pdftoppm failed: {}",
-            String::from_utf8_lossy(&render.stderr).trim()
-        ));
-    }
-
-    let result = ocr_image_file(&image, cancel);
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    result
+    runtime::pdf_render::ocr_pdf_page(path, page, &|| cancel.load(Ordering::SeqCst))
+        .map_err(|error| error.to_string())
 }
 
-/// OCR one image file: Tesseract when installed, else the Windows OCR engine.
-/// A cancel stops at whichever engine is running and tries no other.
 fn ocr_image_file(image: &Path, cancel: &AtomicBool) -> Result<String, String> {
-    tesseract_ocr(image, cancel).or_else(|tesseract_error| {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(tesseract_error);
-        }
-        #[cfg(windows)]
-        {
-            windows_ocr(image, cancel).map_err(|windows_error| {
-                format!("{tesseract_error}; Windows OCR failed: {windows_error}")
-            })
-        }
-        #[cfg(not(windows))]
-        {
-            Err(tesseract_error)
-        }
-    })
-}
-
-fn tesseract_ocr(image: &Path, cancel: &AtomicBool) -> Result<String, String> {
-    let output = crate::process::output_bounded(
-        crate::process::hidden_command("tesseract")
-            .arg(image)
-            .arg("stdout")
-            .arg("-l")
-            .arg("eng"),
-        OCR_TOOL_TIMEOUT,
-        Some(cancel),
-    )
-    .map_err(|error| error.describe("Tesseract OCR", OCR_TOOL_TIMEOUT))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Tesseract OCR failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-#[cfg(windows)]
-fn windows_ocr(image: &Path, cancel: &AtomicBool) -> Result<String, String> {
-    const SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null
-[Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime] | Out-Null
-[Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime] | Out-Null
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-  $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1
-})[0]
-function Await($operation, $type) {
-  $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation))
-  $task.Wait()
-  $task.Result
-}
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:ARIS_OCR_IMAGE)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-if ($null -eq $engine) { throw 'Windows OCR language pack is unavailable' }
-$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$result.Text
-"#;
-    let output = crate::process::output_bounded(
-        crate::process::hidden_command("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-            .env("ARIS_OCR_IMAGE", image),
-        OCR_TOOL_TIMEOUT,
-        Some(cancel),
-    )
-    .map_err(|error| error.describe("Windows OCR", OCR_TOOL_TIMEOUT))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    runtime::pdf_render::ocr_image_file(image, &|| cancel.load(Ordering::SeqCst))
+        .map_err(|error| error.to_string())
 }
 
 fn has_readable_text(text: &str) -> bool {
-    text.chars()
+    !runtime::pdf_has_suspicious_text(text) && text.chars()
         .filter(|character| character.is_alphanumeric())
         .count()
         >= 8

@@ -506,6 +506,13 @@ impl Host {
             ));
         self.publish();
         let started = Instant::now();
+        if self.app.is_some() && !cfg!(test) {
+            runtime = runtime.with_usage_listener(crate::usage_log::request_recorder(
+                crate::usage_log::usage_log_path(), &handle.session_id, turn, "subagent",
+                &self.model, &connection_label(&self.config), &executor_server_label(&self.config),
+                "", started,
+            ));
+        }
         let before = runtime.usage().cumulative_usage();
         let outcome = runtime.run_turn("Read the task and any additional messages from your mailbox; deliver the requested evidence.",None);
         let after = runtime.usage().cumulative_usage();
@@ -524,20 +531,6 @@ impl Host {
             "agent.usage",
             json!({"turnId":turn,"model":self.model,"usage":crate::chat_events::token_usage_to_value(usage)}),
         );
-        if self.app.is_some() {
-            let _ = crate::usage_log::append_turn_usage(
-                &handle.session_id,
-                turn,
-                "subagent",
-                &self.model,
-                &connection_label(&self.config),
-                &executor_server_label(&self.config),
-                &[usage],
-                &[],
-                started.elapsed().as_millis() as u64,
-                "",
-            );
-        }
         outcome.map(|_| ()).map_err(|e| e.to_string())
     }
 
@@ -566,6 +559,7 @@ impl runtime::EventSink for ChildSink {
                 "agent.turn.finished",
                 match outcome {
                     runtime::TurnOutcome::Completed => json!({"status":"completed"}),
+                    runtime::TurnOutcome::BudgetLimited | runtime::TurnOutcome::NeedsContinuation | runtime::TurnOutcome::Blocked => json!({"status":"paused", "reason":outcome.as_str()}),
                     runtime::TurnOutcome::Interrupted => json!({"status":"interrupted"}),
                     runtime::TurnOutcome::Failed { message } => {
                         json!({"status":"errored","reason":redact_review_evidence(message)})
@@ -826,7 +820,18 @@ pub(super) fn review_evidence(
 }
 
 #[tauri::command]
-pub fn chat_agent_detail(
+pub async fn chat_agent_detail(
+    session_id: String,
+    project_id: Option<String>,
+    child_session_id: String,
+) -> Result<Value, String> {
+    crate::blocking::off_main_thread(move || {
+        chat_agent_detail_blocking(session_id, project_id, child_session_id)
+    })
+    .await
+}
+
+fn chat_agent_detail_blocking(
     session_id: String,
     project_id: Option<String>,
     child_session_id: String,
@@ -939,14 +944,17 @@ fn task_timeline(agents_dir: &Path, session_id: &str) -> Result<Vec<Value>, Stri
 }
 
 #[tauri::command]
-pub fn chat_agent_list(session_id: String, project_id: Option<String>) -> Result<Value, String> {
-    validate_session_id(&session_id)?;
-    let dir = chat_sessions_dir_for_project(project_id.as_deref())?;
-    let control = crate::agent_threads::control_for(&dir).ok_or("agent state unavailable")?;
-    control
-        .register_root(&session_id, project_id.as_deref())
-        .map_err(|e| e.to_string())?;
-    cards(&control, &session_id, &dir)
+pub async fn chat_agent_list(session_id: String, project_id: Option<String>) -> Result<Value, String> {
+    crate::blocking::off_main_thread(move || {
+        validate_session_id(&session_id)?;
+        let dir = chat_sessions_dir_for_project(project_id.as_deref())?;
+        let control = crate::agent_threads::control_for(&dir).ok_or("agent state unavailable")?;
+        control
+            .register_root(&session_id, project_id.as_deref())
+            .map_err(|e| e.to_string())?;
+        cards(&control, &session_id, &dir)
+    })
+    .await
 }
 
 #[tauri::command]

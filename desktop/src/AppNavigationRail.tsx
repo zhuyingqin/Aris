@@ -20,7 +20,6 @@ interface Props {
   moreLabel: string;
   items: AppNavigationItem[];
   moreItems: AppNavigationItem[];
-  footerItems?: AppNavigationItem[];
   /** Plugin pages: the first few get a button, the rest are listed under More. */
   pluginItems?: AppNavigationPluginItem[];
   pluginRailCount?: number;
@@ -34,7 +33,7 @@ interface Props {
   onPreload: (tab: Tab) => void;
 }
 
-export default function AppNavigationRail({ label, moreLabel, items, moreItems, footerItems = [], activeTab: currentTab, pluginItems = [], pluginRailCount = 8, activePlugin = null, onSelectPlugin, update, account, onSelect, onPreload }: Props) {
+export default function AppNavigationRail({ label, moreLabel, items, moreItems, activeTab: currentTab, pluginItems = [], pluginRailCount = 8, activePlugin = null, onSelectPlugin, update, account, onSelect, onPreload }: Props) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
   const moreRef = useRef<HTMLDivElement>(null);
@@ -196,22 +195,6 @@ export default function AppNavigationRail({ label, moreLabel, items, moreItems, 
         )}
       </div>
       <div className="app-rail-footer" data-onboarding-target="account-area">
-        {footerItems.map((item) => (
-          <button
-            key={item.id}
-            className={`app-rail-button${activeTab === item.id ? " active" : ""}`}
-            type="button"
-            aria-label={item.label}
-            aria-current={activeTab === item.id ? "page" : undefined}
-            data-onboarding-target={item.id === "settings" ? "user-settings" : `nav-${item.id}`}
-            onPointerEnter={() => onPreload(item.id)}
-            onFocus={() => onPreload(item.id)}
-            onClick={() => { setMoreOpen(false); onSelect(item.id); }}
-          >
-            <span className="app-rail-icon" aria-hidden="true">{item.icon}</span>
-            <span className="app-rail-tooltip" aria-hidden="true">{item.label}</span>
-          </button>
-        ))}
         {update}
         <div className="app-rail-account">{account}</div>
       </div>

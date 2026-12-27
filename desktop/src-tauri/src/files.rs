@@ -2030,6 +2030,9 @@ pub fn file_read(path: String, limit: Option<u32>) -> Result<String, String> {
 
     // ReadFileOutput serialises as { "type": "text", "file": { "content": "..." } }
     let v: serde_json::Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+    if let Some(paragraphs) = v["paragraphs"].as_array() {
+        return Ok(paragraphs.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"));
+    }
     Ok(v["file"]["content"].as_str().unwrap_or("").to_string())
 }
 

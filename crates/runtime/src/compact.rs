@@ -1504,8 +1504,9 @@ fn summarize_block(block: &ContentBlock) -> String {
             is_error,
             ..
         } => format!(
-            "tool_result {tool_name}: {}{output}",
-            if *is_error { "error " } else { "" }
+            "tool_result {tool_name}: {}{}",
+            if *is_error { "error " } else { "" },
+            crate::conversation::historical_tool_output(output)
         ),
         // Marked, so the resumed conversation does not read a discarded
         // hypothesis as something the assistant concluded or said.

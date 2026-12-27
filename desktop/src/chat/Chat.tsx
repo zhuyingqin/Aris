@@ -64,7 +64,7 @@ const Tasks = lazy(() => import("../tasks/Tasks"));
 const TeamPage = lazy(() => import("../team/TeamPage"));
 const ClusterPage = lazy(() => import("../cluster/ClusterPage"));
 import ChatComposer from "./ChatComposer";
-import { ChatHeaderControls } from "./ChatSessionControls";
+import { ChatExportMenu, ChatHeaderControls } from "./ChatSessionControls";
 import CommandSelection from "./CommandSelection";
 import ChatSidebar from "./ChatSidebar";
 import { officialPluginEnabled, officialPluginName } from "../extensions/officialPlugins";
@@ -1895,6 +1895,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
       if (asked.sessionId && asked.sessionId !== currentSessionRef.current?.id) return;
       const sidebar = pluginPanels.panels.find((panel) => panel.pluginName === asked.pluginName && panel.id === asked.panelId);
       if (sidebar) {
+        event.preventDefault(); // Acknowledge the Plugins page’s cancelable request.
         openPluginPanel(sidebar);
         setTab("chat");
         return;
@@ -2029,7 +2030,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
 
   // With the side panel open, the header's last group (project summary, panel
   // toggle) spans exactly the panel's width, so everything before it — this
-  // chat's controls, export and delete — stays above the main chat it acts on.
+  // chat's controls, export — stays above the main chat it acts on.
   // When that column is too narrow, the controls first drop their labels, and
   // if even that does not fit the header keeps its natural layout. Set on the
   // elements directly: it is re-measured on resize and must not re-render.
@@ -2317,40 +2318,9 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
               <MemoryBadge count={status.memoryFiles} />
             )}
             <div className="chat-head-actions-group">
-              <button
-                className="chat-export-btn"
-                onClick={() => void commands.exportCurrentChat()}
-                disabled={currentChatBusy || commands.exporting || commands.debugExporting || turns.length === 0}
-                title={copy.exportChat}
-                aria-label={copy.exportChat}
-              >
-                {commands.exporting ? (
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="spinner">
-                    <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2" strokeDasharray="31.4 31.4" strokeLinecap="round" opacity="0.5"/>
-                  </svg>
-                ) : (
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M12 15V3M12 15L8 11M12 15L16 11M21 21H3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                  </svg>
-                )}
-              </button>
-              <button
-                className="chat-export-btn chat-debug-btn"
-                onClick={() => void commands.exportDebugZip()}
-                disabled={commands.exporting || commands.debugExporting || turns.length === 0}
-                title={copy.exportDebugZip ?? "Export debug zip"}
-                aria-label={copy.exportDebugZip ?? "Export debug zip"}
-              >
-                {commands.debugExporting ? (
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="spinner">
-                    <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2" strokeDasharray="31.4 31.4" strokeLinecap="round" opacity="0.5"/>
-                  </svg>
-                ) : (
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M4 7H20M6 7L7 20H17L18 7M9 7V4H15V7M9 11H15M9 15H13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                  </svg>
-                )}
-              </button>
+              <ChatExportMenu key={currentId} busy={currentChatBusy} empty={!turns.length}
+                exporting={commands.exporting || commands.debugExporting}
+                onChat={commands.exportCurrentChat} onDebug={commands.exportDebugZip} />
             </div>
             {!status?.ready && <button onClick={() => setTab("settings")}>{copy.settings}</button>}
             <div ref={panelToolsRef} className="chat-head-actions-group chat-head-panel-tools">
@@ -2358,13 +2328,6 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
                 <div className="chat-head-side-tabs" hidden={!sideTabsInHeader}>
                   {sideTabsInHeader && navigationStrip}
                 </div>
-              )}
-              {(pluginPanels.panels.length > 0 || pluginPanels.error) && (
-                <button type="button" className="chat-export-btn" aria-label={tr(language, "打开插件面板", "Open plugin panel", "Abrir panel del plugin")}
-                  title={pluginPanels.error || (tr(language, "打开插件面板", "Open plugin panel", "Abrir panel del plugin"))}
-                  onClick={() => { const panel = pluginPanels.panels[0]; if (panel) openPluginPanel(panel); else void pluginPanels.refresh(); }}>
-                  <SvgIcon name="grid" size={16} />
-                </button>
               )}
               {projectBriefAvailable && (
                 <button
@@ -2570,7 +2533,6 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
           reasoningOptions={run.reasoning.options}
           reasoningBusy={run.reasoningBusy}
           onReasoningEffortChange={run.changeReasoningEffort}
-          tokenReport={sessionContextTracked ? run.tokenReport : undefined}
           contextUsed={sessionContextTracked ? run.estimatedTokens : undefined}
           contextMax={sessionContextTracked ? run.contextMax : null}
           compactionBudget={status?.compactionBudget}
@@ -2719,6 +2681,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
             contextUsed={briefContextMax !== null ? run.estimatedTokens : undefined}
             contextMax={briefContextMax}
             compactionBudget={status?.compactionBudget}
+            tokenReport={sessionContextTracked ? run.tokenReport : undefined}
             agentTasks={<AgentTaskCards agents={agentTasks.agents} error={agentTasks.error} language={language} onOpenList={openAgentList} />}
             glances={pluginProjectPath && briefGlances.panels.length > 0
               ? <ChatBriefGlances panels={briefGlances.panels} all={briefGlances.all} projectPath={pluginProjectPath} language={language} onPrompt={runPanelPrompt} onOpenFile={openPanelFile} />

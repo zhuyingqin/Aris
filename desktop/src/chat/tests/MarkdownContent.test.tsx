@@ -22,7 +22,7 @@ vi.mock("mermaid", () => ({
 }));
 
 import MarkdownContent, { ThinkBlock } from "../MarkdownContent";
-import { extractSvgMetrics, mermaidThemeVariables } from "../MermaidDiagram";
+import MermaidDiagram, { extractSvgMetrics, mermaidThemeVariables, renderMermaid } from "../MermaidDiagram";
 import { useStore } from "../../store";
 
 beforeEach(() => {
@@ -163,6 +163,62 @@ describe("MarkdownContent", () => {
     expect(await screen.findByTestId("mermaid-diagram")).toBeTruthy();
     expect(screen.getByText("Rendered Mermaid")).toBeTruthy();
     expect(screen.queryByText("flowchart LR")).toBeNull();
+  });
+
+  it("keeps the same Mermaid SVG and zoom when prose streams in and the response ends", async () => {
+    const { default: mermaid } = await import("mermaid");
+    const block = "```mermaid\nflowchart LR\n  Start --> End\n```\n\n";
+    const view = render(<MarkdownContent text={block} streaming />);
+    const svg = (await screen.findByTestId("mermaid-diagram")).querySelector("svg");
+    fireEvent.click(screen.getByTitle("放大"));
+    view.rerender(<MarkdownContent text={block + "More text"} streaming />);
+    await screen.findByText("More text");
+    expect(view.container.querySelector(".md-mermaid-diagram svg")).toBe(svg);
+    view.rerender(<MarkdownContent text={block + "Done"} />);
+    await screen.findByText("Done");
+    expect(view.container.querySelector(".md-mermaid-diagram svg")).toBe(svg);
+    expect(screen.getByText("125%")).toBeTruthy();
+    expect(mermaid.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the last good frame through incomplete syntax and reports a final error", async () => {
+    const { default: mermaid } = await import("mermaid");
+    const view = render(<MermaidDiagram code="graph LR; A-->B" />);
+    const diagram = await screen.findByTestId("mermaid-diagram");
+    const incomplete = new Error("Incomplete graph");
+    vi.mocked(mermaid.parse).mockRejectedValueOnce(incomplete).mockRejectedValueOnce(incomplete);
+    view.rerender(<MermaidDiagram code="graph LR; A-->" streaming />);
+    await waitFor(() => expect(mermaid.parse).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("mermaid-diagram")).toBe(diagram);
+    expect(view.container.querySelector(".md-mermaid-source")).toBeNull();
+    view.rerender(<MermaidDiagram code="graph LR; A-->" />);
+    await screen.findByText("Mermaid 语法错误");
+    expect(screen.queryByTestId("mermaid-diagram")).toBeNull();
+  });
+
+  it("isolates temporary Mermaid measurements and removes them even on failure", async () => {
+    const { default: mermaid } = await import("mermaid");
+    vi.mocked(mermaid.render).mockImplementationOnce(async (_id, _code, host) => {
+      expect(host?.isConnected).toBe(true);
+      expect(host).toMatchObject({ style: { position: "fixed", visibility: "hidden" } });
+      throw new Error("draw failed");
+    });
+    await expect(renderMermaid("graph LR; A-->B", "dark")).rejects.toThrow("draw failed");
+    expect(vi.mocked(mermaid.render).mock.calls[0][2]?.isConnected).toBe(false);
+  });
+
+  it("reserves the visible scroll box rather than the full height of a tall diagram", async () => {
+    const code = "graph TD; Tall-->Graph";
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(680);
+    try {
+      const view = render(<MermaidDiagram code={code} />);
+      await screen.findByTestId("mermaid-diagram");
+      view.unmount();
+      const again = render(<MermaidDiagram code={code} streaming />);
+      expect(again.container.querySelector<HTMLElement>(".md-mermaid-canvas")?.style.height).toBe("680px");
+    } finally {
+      height.mockRestore();
+    }
   });
 
   it("renders unlabeled fenced code as a code block", () => {

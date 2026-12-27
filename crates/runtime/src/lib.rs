@@ -63,6 +63,7 @@ pub mod session_tables;
 pub mod skill_registry;
 pub mod team;
 mod task_plan;
+mod turn_progress;
 mod tool_outcome;
 mod tool_recovery;
 pub mod ui_lang;
@@ -76,7 +77,7 @@ pub use atomic_file::{
     write_replace_unlocked as write_file_atomically_while_locked,
 };
 pub use pdf_text::{
-    extract_pdf_text_from_bytes, extract_pdf_text_with_quality, PdfExtractionMetadata,
+    extract_pdf_text_from_bytes, extract_pdf_text_with_quality, has_suspicious_text as pdf_has_suspicious_text, PdfExtractionMetadata,
     PdfTextExtraction, PdfTextQuality,
 };
 pub use bash::{

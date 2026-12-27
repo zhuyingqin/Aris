@@ -435,6 +435,15 @@ fn release_cancelled_worktree(project_id: &str, project_path: &Path, task_id: &s
     });
 }
 
+fn completed_delivery(delivery: crate::engine::TurnDelivery) -> Result<String, RunOutcome> {
+    let summary = delivery.text;
+    match delivery.outcome {
+        runtime::TurnOutcome::Completed => Ok(summary),
+        runtime::TurnOutcome::BudgetLimited => Err(RunOutcome::BudgetLimited { summary }),
+        _ => Err(RunOutcome::Incomplete { summary }),
+    }
+}
+
 /// What one launch produced.
 enum RunOutcome {
     /// The turn finished; the work is committed and ready to review.
@@ -452,6 +461,7 @@ enum RunOutcome {
     /// checkout and the conversation are kept, uncommitted, and the task waits
     /// to be resumed from where it stopped rather than being reviewed as done.
     BudgetLimited { summary: String },
+    Incomplete { summary: String },
     /// The turn deliberately ended after persisting a question. No execution
     /// remains alive; the answer will queue the next turn.
     AwaitingInput,
@@ -624,13 +634,14 @@ async fn run(app: &AppHandle, project_id: &str, project_path: &Path, task: WorkT
 
     // ── Run: one unattended turn inside the worktree ────────────────────────
     let heartbeat = start_heartbeat(app, project_id, &task.id, run_seq);
-    crate::engine::take_delivery_checkpoint(&session_id);
+    let budget = crate::engine::WorkTaskBudget::new();
     let turn = crate::engine::run_work_task_turn(
         app.clone(),
         session_id.clone(),
         project_id.to_string(),
         PathBuf::from(&tree.path),
         crate::engine::WorkTaskTurnBinding {
+            budget: budget.clone(),
             task_id: task.id.clone(),
             run_seq,
             plugin_run: Some(plugin_run.clone()),
@@ -652,17 +663,10 @@ async fn run(app: &AppHandle, project_id: &str, project_path: &Path, task: WorkT
         return RunOutcome::Stopped(stop.reason().unwrap_or(WorkTaskStopReason::Cancel));
     }
     let summary = match turn {
-        Ok(summary) => summary,
+        Ok(delivery) => match completed_delivery(delivery) { Ok(text) => text, Err(outcome) => return outcome },
         Err(error) if error == AWAITING_INPUT_OUTCOME => return RunOutcome::AwaitingInput,
         Err(error) => return RunOutcome::Failed(error),
     };
-    // Out of budget is not finished: keep everything and let the user resume.
-    // Sending it to review used to strand it there, because a reviewed task
-    // can only be accepted or thrown away.
-    if crate::engine::take_delivery_checkpoint(&session_id) {
-        return RunOutcome::BudgetLimited { summary };
-    }
-
     // ── Settle: commit whatever it produced, and measure it ─────────────────
     set_phase(
         app,
@@ -706,6 +710,7 @@ async fn run(app: &AppHandle, project_id: &str, project_path: &Path, task: WorkT
         &stop,
         &session_id,
         &plugin_run,
+        &budget,
         summary,
         snapshot,
     )
@@ -749,6 +754,7 @@ async fn review_and_revise(
     session_id: &str,
     // The set the run froze; reviews and revisions stay within it.
     plugin_run: &Arc<runtime::plugins::PluginRun>,
+    budget: &crate::engine::WorkTaskBudget,
     mut summary: String,
     mut snapshot: WorkTaskReviewSnapshot,
 ) -> RunOutcome {
@@ -840,6 +846,7 @@ async fn review_and_revise(
             };
         }
 
+        if budget.exhausted() { return RunOutcome::BudgetLimited { summary }; }
         // ── Revise: same checkout, same conversation ────────────────────────
         set_status_and_phase(
             app,
@@ -856,6 +863,7 @@ async fn review_and_revise(
             project_id.to_string(),
             tree_path.clone(),
             crate::engine::WorkTaskTurnBinding {
+                budget: budget.clone(),
                 task_id: task.id.clone(),
                 run_seq,
                 plugin_run: Some(plugin_run.clone()),
@@ -870,7 +878,9 @@ async fn review_and_revise(
             return RunOutcome::Stopped(stop.reason().unwrap_or(WorkTaskStopReason::Cancel));
         }
         match turn {
-            Ok(text) => summary = text,
+            Ok(delivery) => match completed_delivery(delivery) {
+                Ok(text) => summary = text, Err(outcome) => return outcome,
+            },
             Err(error) if error == AWAITING_INPUT_OUTCOME => {
                 return RunOutcome::AwaitingInput;
             }
@@ -1349,6 +1359,12 @@ fn apply_settled_outcome(task: &mut WorkTask, outcome: &RunOutcome) {
             task.status = WorkTaskStatus::Failed;
             task.last_error = Some(error.clone());
         }
+        RunOutcome::Incomplete { summary } => {
+            task.status = WorkTaskStatus::Paused;
+            task.result_summary = Some(summary.clone());
+            task.progress_message = Some("Work is incomplete. Check pending steps or blockers before resuming.".into());
+            task.last_error = None;
+        }
         RunOutcome::BudgetLimited { summary } => {
             task.status = WorkTaskStatus::Paused;
             task.result_summary = Some(summary.clone());
@@ -1668,7 +1684,12 @@ pub(crate) fn spawn_merge_repair(
         // A base branch can move while the Agent is working. Give the same
         // Agent up to two follow-up passes rather than bouncing an ordinary
         // concurrent edit back to the user immediately.
+        let budget = crate::engine::WorkTaskBudget::new();
         for _ in 0..3 {
+            if budget.exhausted() {
+                let _ = back_to_review(&project_id, &task.id, BUDGET_LIMITED_MESSAGE);
+                break;
+            }
             let Some(tree) = task.worktree.clone() else {
                 break;
             };
@@ -1682,6 +1703,7 @@ pub(crate) fn spawn_merge_repair(
                 project_id.clone(),
                 PathBuf::from(&tree.path),
                 crate::engine::WorkTaskTurnBinding {
+                    budget: budget.clone(),
                     task_id: task.id.clone(),
                     run_seq: task.run_seq,
                     plugin_run: Some(plugin_run.clone()),
@@ -1691,7 +1713,7 @@ pub(crate) fn spawn_merge_repair(
                 Arc::new(AtomicBool::new(false)),
             )
             .await;
-            let summary = match turn {
+            let summary = match turn.and_then(crate::engine::TurnDelivery::require_complete) {
                 Ok(summary) => summary,
                 Err(agent_error) => {
                     let _ = back_to_review(

@@ -15,6 +15,7 @@ import {
   pptMasterStatus,
   pptMasterUninstall,
   skillView,
+  skillsList,
 } from "../api/tauri";
 import { useStore } from "../store";
 import type { McpConfigView, OracleWebStatusView } from "../types";
@@ -172,6 +173,14 @@ describe("Extensions global MCP settings", () => {
     expect(await screen.findByText("已配置的 MCP")).toBeTruthy();
     expect(screen.getByRole("button", { name: /global-server/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /oracle-web/ })).toBeTruthy();
+  });
+
+  it("does not scan skills or PPT runtimes while opening the Plugins tab", async () => {
+    render(<Extensions />);
+
+    expect(await screen.findByText("已配置的 MCP")).toBeTruthy();
+    expect(skillsList).not.toHaveBeenCalled();
+    expect(pptMasterStatus).not.toHaveBeenCalled();
   });
 
   it("edits a SomniQ global server instead of a project file", async () => {

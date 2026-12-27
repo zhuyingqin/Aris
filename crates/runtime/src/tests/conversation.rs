@@ -321,7 +321,7 @@ fn runtime_error_model_unavailable_flag() {
 }
 
 #[test]
-fn turn_summary_assistant_text_keeps_nonempty_text_from_each_iteration() {
+fn turn_summary_assistant_text_omits_superseded_steps() {
     let summary = TurnSummary {
         assistant_messages: vec![
             ConversationMessage::assistant(vec![
@@ -349,11 +349,13 @@ fn turn_summary_assistant_text_keeps_nonempty_text_from_each_iteration() {
         usage: TokenUsage::default(),
         auto_compaction: None,
         delivery_checkpoint: None,
+        outcome: crate::TurnOutcome::Completed,
+        answer_start: None,
     };
 
     assert_eq!(
         assistant_text_from_turn_summary(&summary),
-        "Checking files.\n\nFix complete."
+        "Fix complete."
     );
 }
 
@@ -397,6 +399,8 @@ fn turn_summary_assistant_text_falls_back_to_thinking_only_output() {
         usage: TokenUsage::default(),
         auto_compaction: None,
         delivery_checkpoint: None,
+        outcome: crate::TurnOutcome::Completed,
+        answer_start: None,
     };
 
     assert_eq!(
@@ -481,6 +485,8 @@ fn summary_of(assistant_messages: Vec<ConversationMessage>) -> TurnSummary {
         usage: TokenUsage::default(),
         auto_compaction: None,
         delivery_checkpoint: None,
+        outcome: crate::TurnOutcome::Completed,
+        answer_start: None,
     }
 }
 
@@ -521,7 +527,7 @@ fn turn_summary_assistant_text_uses_reasoning_only_for_the_closing_message() {
     ]);
     assert_eq!(
         assistant_text_from_turn_summary(&summary),
-        "Checking files.\n\nThe chart shows a rising trend."
+        "The chart shows a rising trend."
     );
 
     // A turn that stopped on a tool step has no answer; its reasoning is not one.
@@ -944,12 +950,15 @@ fn unreadable_pdf_text_publishes_the_page_view_tool_for_the_next_step() {
 
     let scanned = crate::pdf_text::PdfTextExtraction {
         text: String::new(),
+        page_lines: vec![],
         metadata: crate::pdf_text::PdfExtractionMetadata {
             method: "pdf_extract".to_string(),
             quality: crate::pdf_text::PdfTextQuality::NoText,
             warnings: Vec::new(),
             page_count: Some(3),
             pages_without_text: vec![1, 2, 3],
+            returned_pages: vec![],
+            suspicious_pages: vec![],
             exact_content_verified: false,
             verification_hint: String::new(),
         },
@@ -1697,7 +1706,7 @@ fn blank_terminal_message_after_tool_use_is_nudged() {
     assert_eq!(summary.iterations, 3);
     assert_eq!(
         assistant_text_from_turn_summary(&summary),
-        "I will inspect that first.\n\nThe probe completed successfully."
+        "The probe completed successfully."
     );
 }
 
@@ -2781,6 +2790,9 @@ fn output_limit_continues_instead_of_stopping_the_task() {
     let summary = runtime
         .run_turn("do the whole task", None)
         .expect("task continues");
+    let answer = super::assistant_text_from_turn_summary(&summary);
+    assert!(answer.starts_with("partial segment 0"));
+    assert!(answer.ends_with("finished"));
     assert_eq!(summary.iterations, 2);
     assert!(matches!(
         &summary.assistant_messages.last().unwrap().blocks[0],
@@ -4954,10 +4966,10 @@ fn failed_shell_retry_budget_preserves_a_path_to_read_and_repair() {
     assert!(assistant_text_from_turn_summary(&result).contains("source repaired"));
 }
 
-/// A non-converging ordinary turn enters a bounded delivery phase and returns
+/// An explicitly capped turn enters a bounded delivery phase and returns
 /// visible status instead of surfacing an internal budget error.
 #[test]
-fn an_unconverging_turn_stops_on_its_own_without_a_configured_limit() {
+fn an_explicit_request_limit_still_bounds_delivery() {
     struct NeverFinishesClient;
     impl ApiClient for NeverFinishesClient {
         fn stream(&mut self, _request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
@@ -4975,8 +4987,8 @@ fn an_unconverging_turn_stops_on_its_own_without_a_configured_limit() {
     let executions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed_executions = std::sync::Arc::clone(&executions);
     let tools = StaticToolExecutor::new().register("retry", move |_| {
-        observed_executions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok("same failure".to_string())
+        let step = observed_executions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(format!("saved {step}"))
     });
     let mut runtime = ConversationRuntime::new(
         Session::new(),
@@ -4985,6 +4997,7 @@ fn an_unconverging_turn_stops_on_its_own_without_a_configured_limit() {
         PermissionPolicy::new(PermissionMode::Allow),
         vec!["system".to_string()],
     )
+    .with_max_iterations(40)
     .with_focus_nudge(false)
     .with_evidence_guard_mode(crate::EvidenceGuardMode::Off);
 
@@ -5005,59 +5018,139 @@ fn an_unconverging_turn_stops_on_its_own_without_a_configured_limit() {
 }
 
 #[test]
-fn forty_tool_calls_enter_delivery_without_running_more_tools() {
-    struct LongButFiniteClient {
-        calls: usize,
-    }
-    impl ApiClient for LongButFiniteClient {
-        fn stream(&mut self, _request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
-            self.calls += 1;
-            if self.calls <= 41 {
-                return Ok(vec![
-                    AssistantEvent::ToolUse {
-                        id: format!("step-{}", self.calls),
-                        name: "bash".to_string(),
-                        input: format!(r#"{{"index":{}}}"#, self.calls),
-                    },
-                    AssistantEvent::MessageStop,
-                ]);
+fn interactive_turn_audits_40_and_80_steps_without_withdrawing_tools() {
+    #[derive(Default, Clone)]
+    struct Audits(std::sync::Arc<std::sync::Mutex<Vec<usize>>>);
+    impl crate::EventSink for Audits {
+        fn emit(&mut self, event: &crate::RuntimeEvent) {
+            if let crate::EventType::TurnProgress {
+                completed_steps, tool_calls, steps_without_progress, ..
+            } = &event.event_type {
+                assert_eq!(completed_steps, tool_calls);
+                assert_eq!(*steps_without_progress, 0);
+                self.0.lock().unwrap().push(*completed_steps);
             }
-            Ok(vec![
-                AssistantEvent::TextDelta("completed after checkpoint".to_string()),
-                AssistantEvent::MessageStop,
-            ])
         }
     }
-
-    let executions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let observed_executions = std::sync::Arc::clone(&executions);
-    let tools = StaticToolExecutor::new().register("bash", move |input| {
-        observed_executions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(input.to_string())
-    });
+    let audits = Audits::default();
     let mut runtime = ConversationRuntime::new(
         Session::new(),
-        LongButFiniteClient { calls: 0 },
-        tools,
+        ToolLoopClient { calls: 0, tool_calls: 500 },
+        echo_tools(),
         PermissionPolicy::new(PermissionMode::Allow),
-        vec!["system".to_string()],
+        vec![],
     )
-    .with_focus_nudge(false)
-    .with_evidence_guard_mode(crate::EvidenceGuardMode::Off);
+    .with_event_sink(Box::new(audits.clone()));
+    let summary = runtime.run_turn("finish all steps", None).unwrap();
+    assert_eq!(assistant_text_from_turn_summary(&summary), "done");
+    assert_eq!(summary.iterations, 501);
+    assert_eq!(summary.delivery_checkpoint, None);
+    assert_eq!(*audits.0.lock().unwrap(), (40..=500).step_by(40).collect::<Vec<_>>());
+    assert_eq!(summary.tool_results.len(), 500);
+    for result in &summary.tool_results {
+        assert!(matches!(&result.blocks[0], ContentBlock::ToolResult { output, is_error: false, .. }
+            if output.starts_with("echoed step") && !output.contains("Runtime budget notice")));
+    }
+}
 
-    let summary = runtime
-        .run_turn("complete a long finite workflow", None)
-        .expect("delivery checkpoint must return a result");
-    assert_eq!(
-        assistant_text_from_turn_summary(&summary),
-        "completed after checkpoint"
+#[test]
+fn repeated_refusal_loop_is_not_a_successful_delivery() {
+    struct Repeats(usize);
+    impl ApiClient for Repeats {
+        fn stream(&mut self, _: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            self.0 += 1;
+            assert!(self.0 < 15, "ignored refusals must not spin forever");
+            Ok(vec![AssistantEvent::ToolUse {
+                id: format!("step-{}", self.0), name: "read_file".into(),
+                input: r#"{"path":"same.txt"}"#.into(),
+            }, AssistantEvent::MessageStop])
+        }
+    }
+    let mut runtime = ConversationRuntime::new(
+        Session::new(), Repeats(0),
+        StaticToolExecutor::new().register("read_file", |_| Ok("unchanged".into())),
+        PermissionPolicy::new(PermissionMode::Allow), vec![],
+    ).with_evidence_guard_mode(crate::EvidenceGuardMode::Block);
+    let summary = runtime.run_turn("investigate", None).unwrap();
+    assert_eq!(summary.outcome, crate::TurnOutcome::Blocked);
+    assert!(assistant_text_from_turn_summary(&summary).contains("all refused"));
+    assert!(matches!(&summary.tool_results.last().unwrap().blocks[0],
+        ContentBlock::ToolResult { is_error: true, output, .. } if output.contains("no_new_evidence_loop")));
+}
+
+#[test]
+fn changing_only_todos_prompts_one_request_scoped_strategy_check() {
+    struct Planner(usize);
+    impl ApiClient for Planner {
+        fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            self.0 += 1;
+            let messages = format!("{:?}", request.messages);
+            assert_eq!(messages.contains("Progress check:"), self.0 == 4);
+            assert!(!messages.contains("Runtime budget notice"));
+            if self.0 == 6 {
+                return Ok(vec![AssistantEvent::TextDelta("verified".into()), AssistantEvent::MessageStop]);
+            }
+            Ok(vec![AssistantEvent::ToolUse {
+                id: format!("step-{}", self.0),
+                name: if self.0 == 5 { "echo" } else { "TodoWrite" }.into(),
+                input: format!("item {}", self.0),
+            }, AssistantEvent::MessageStop])
+        }
+    }
+    let mut runtime = ConversationRuntime::new(
+        Session::new(), Planner(0), echo_tools().register("TodoWrite", |input| Ok(input.into())),
+        PermissionPolicy::new(PermissionMode::Allow), vec![],
+    ).with_evidence_guard_mode(crate::EvidenceGuardMode::Nudge);
+    let summary = runtime.run_turn("investigate", None).unwrap();
+    assert_eq!(summary.iterations, 6);
+    assert!(!format!("{:?}", runtime.session().messages).contains("Progress check:"));
+}
+
+#[test]
+fn legacy_delivery_controls_expire_without_rewriting_history_or_user_prose() {
+    let mut session = Session::new();
+    session.messages.push(ConversationMessage::user_text("Do not compile or restart."));
+    for i in 0..9 {
+        let id = format!("call-{i}");
+        let output = format!("verified-{i}\n\n{}8 model request(s), about 9 minute(s){}",
+            super::BUDGET_NOTICE_PREFIX, super::BUDGET_NOTICE_SUFFIX);
+        session.messages.push(ConversationMessage::assistant(vec![ContentBlock::ToolUse {
+            id: id.clone(), name: "bash".into(), input: "{}".into(),
+        }]));
+        session.messages.push(ConversationMessage {
+            role: MessageRole::Tool,
+            blocks: vec![ContentBlock::ToolResult {
+                tool_use_id: id, tool_name: "bash".into(), output, is_error: false,
+            }],
+            usage: None,
+        });
+        session.messages.push(ConversationMessage::user_text(super::DELIVERY_CHECKPOINT_TOOL_RESULT));
+        session.messages.push(ConversationMessage::assistant(vec![ContentBlock::Text {
+            text: "partial".into(),
+        }]));
+    }
+    let transcript = super::build_transcript_segments(&session.messages).join("\n");
+    assert!(!transcript.contains("delivery checkpoint"));
+    assert!(transcript.contains("verified-8"));
+    let original = session.messages.clone();
+    struct Inspect;
+    impl ApiClient for Inspect {
+        fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            let text = format!("{:?}", request.messages);
+            assert_eq!(request.messages.len(), 29);
+            assert!(text.contains("Do not compile or restart."));
+            assert!(text.contains("Explain: Runtime delivery checkpoint reached."));
+            assert_eq!(text.matches("verified-").count(), 9);
+            assert!(!text.contains("Runtime budget notice:"));
+            assert!(!text.contains(super::DELIVERY_CHECKPOINT_TOOL_RESULT));
+            Ok(vec![AssistantEvent::TextDelta("ok".into()), AssistantEvent::MessageStop])
+        }
+    }
+    let mut runtime = ConversationRuntime::new(
+        session, Inspect, echo_tools(), PermissionPolicy::new(PermissionMode::Allow), vec![],
     );
-    assert!(summary.auto_compaction.is_none());
-    assert!(summary.tool_results.iter().any(|message| message
-        .blocks
-        .iter()
-        .any(|block| matches!(block, ContentBlock::ToolResult { output, .. } if output.contains("delivery checkpoint")))));
-    assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 40);
+    runtime.run_turn("Explain: Runtime delivery checkpoint reached.", None).unwrap();
+    assert_eq!(&runtime.session().messages[..original.len()], original.as_slice());
 }
 
 /// The checkpoint once refused every tool and landed between verifying results
@@ -5069,8 +5162,11 @@ fn after_the_checkpoint_saves_run_and_new_work_is_refused() {
         calls: usize,
     }
     impl ApiClient for SaveAtCheckpointClient {
-        fn stream(&mut self, _request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+        fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
             self.calls += 1;
+            let history = format!("{:?}", request.messages);
+            assert_eq!(history.contains("Runtime budget notice"), self.calls == 33);
+            assert_eq!(history.contains(super::DELIVERY_CHECKPOINT_TOOL_RESULT), self.calls > 40);
             if self.calls <= 40 {
                 return Ok(vec![
                     AssistantEvent::ToolUse {
@@ -5108,7 +5204,7 @@ fn after_the_checkpoint_saves_run_and_new_work_is_refused() {
     let searches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (observed_saves, observed_searches) = (std::sync::Arc::clone(&saves), std::sync::Arc::clone(&searches));
     let tools = StaticToolExecutor::new()
-        .register("bash", |_| Ok("verified".to_string()))
+        .register("bash", |input| Ok(format!("verified {input}")))
         .register("write_file", move |_| {
             observed_saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok("written".to_string())
@@ -5124,6 +5220,7 @@ fn after_the_checkpoint_saves_run_and_new_work_is_refused() {
         PermissionPolicy::new(PermissionMode::Allow),
         vec!["system".to_string()],
     )
+    .with_max_iterations(40)
     .with_focus_nudge(false)
     .with_evidence_guard_mode(crate::EvidenceGuardMode::Off);
 
@@ -5144,9 +5241,11 @@ fn after_the_checkpoint_saves_run_and_new_work_is_refused() {
         .collect::<Vec<_>>();
     assert!(outputs.iter().any(|(id, output, error)| *id == "more" && *error && output.contains("starts new work")), "{outputs:?}");
     assert!(outputs.iter().any(|(id, _, error)| *id == "save" && !*error), "{outputs:?}");
-    // The model was told once, before the checkpoint, to save what it had.
-    let notices = outputs.iter().filter(|(_, output, _)| output.contains("Runtime budget notice")).count();
-    assert_eq!(notices, 1, "{outputs:?}");
+    assert_eq!(summary.delivery_checkpoint.as_deref(), Some("iteration_budget"));
+    assert_eq!(summary.outcome, crate::TurnOutcome::BudgetLimited);
+    let saved = format!("{:?}", runtime.session().messages);
+    assert!(!saved.contains("Runtime budget notice"));
+    assert!(!saved.contains(super::DELIVERY_CHECKPOINT_TOOL_RESULT));
 }
 
 /// Wall-clock exhaustion uses the same bounded delivery phase.
@@ -5187,35 +5286,21 @@ fn a_slow_turn_stops_on_the_wall_clock_budget() {
     assert!(message.contains("delivery checkpoint"), "{message}");
 }
 
-/// Both budgets stay overridable, including off, so an operator running a
-/// genuinely long autonomous job is never trapped by the default.
 #[test]
-fn turn_budgets_have_finite_defaults_and_remain_disablable() {
-    struct OneShotClient;
-    impl ApiClient for OneShotClient {
-        fn stream(&mut self, _request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
-            Ok(vec![
-                AssistantEvent::TextDelta("done".to_string()),
-                AssistantEvent::MessageStop,
-            ])
-        }
+fn ordinary_turns_have_no_default_hard_deadline_or_request_limit() {
+    let runtime = ConversationRuntime::new(
+        Session::new(), ToolLoopClient { calls: 0, tool_calls: 0 }, echo_tools(),
+        PermissionPolicy::new(PermissionMode::Allow), Vec::new(),
+    );
+    assert_eq!(runtime.max_iterations, usize::MAX);
+    assert_eq!(runtime.max_turn_duration, None);
+    assert!(runtime.delivery_notice(500, std::time::Duration::from_secs(7200)).is_none());
+    if std::env::var_os("ARIS_MAX_TURN_ITERATIONS").is_none() {
+        assert_eq!(super::max_turn_iterations_from_env(), usize::MAX);
     }
-
-    assert!(crate::conversation::max_turn_iterations_from_env() < usize::MAX);
-    assert!(crate::conversation::max_turn_duration_from_env().is_some());
-
-    let mut runtime = ConversationRuntime::new(
-        Session::new(),
-        OneShotClient,
-        StaticToolExecutor::new(),
-        PermissionPolicy::new(PermissionMode::Allow),
-        vec!["system".to_string()],
-    )
-    .with_max_turn_duration(None);
-
-    runtime
-        .run_turn("hello", None)
-        .expect("an ordinary turn is unaffected by the budgets");
+    if std::env::var_os("ARIS_MAX_TURN_SECONDS").is_none() {
+        assert_eq!(super::max_turn_duration_from_env(), None);
+    }
 }
 
 #[test]
@@ -5808,7 +5893,7 @@ fn many_tool_calls_in_a_roomy_window_do_not_compact_the_session() {
             tool_calls: 45,
         },
         echo_tools(),
-        PermissionPolicy::new(PermissionMode::WorkspaceWrite),
+        PermissionPolicy::new(PermissionMode::Allow),
         vec!["system".to_string()],
     )
     .with_max_iterations(100)
@@ -6873,4 +6958,108 @@ fn data_script_requires_explicit_catalog_and_host_opt_in() {
             "both be enabled"
         }));
     }
+}
+
+#[test]
+fn even_disabled_preflight_cannot_spin_on_mixed_non_progress() {
+    struct Mixed(usize);
+    impl ApiClient for Mixed {
+        fn stream(&mut self, _: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            self.0 += 1;
+            assert!(self.0 < 30);
+            Ok(vec![AssistantEvent::ToolUse {
+                id: format!("a{}", self.0), name: "TodoWrite".into(), input: format!("new plan {}", self.0),
+            }, AssistantEvent::ToolUse {
+                id: format!("b{}", self.0), name: "read_file".into(), input: format!("{}", self.0),
+            }, AssistantEvent::MessageStop])
+        }
+    }
+    for mode in [crate::EvidenceGuardMode::Block, crate::EvidenceGuardMode::Off] {
+        let mut runtime = ConversationRuntime::new(Session::new(), Mixed(0),
+            StaticToolExecutor::new().register("TodoWrite", |input| Ok(input.into()))
+                .register("read_file", |_| Ok("unchanged".into())),
+            PermissionPolicy::new(PermissionMode::Allow), vec![]).with_evidence_guard_mode(mode);
+        let summary = runtime.run_turn("do it", None).unwrap();
+        assert_eq!(summary.outcome, crate::TurnOutcome::Blocked);
+        assert!(summary.delivery_checkpoint.is_none());
+    }
+}
+
+#[test]
+fn request_usage_survives_later_failure_and_deduplicates_stream_updates() {
+    struct Failure(bool);
+    impl ApiClient for Failure {
+        fn stream(&mut self, _: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            if self.0 { return Err(RuntimeError::new("model not available")); }
+            self.0 = true;
+            Ok(vec![AssistantEvent::Usage(TokenUsage { output_tokens: 2, ..Default::default() }),
+                AssistantEvent::Usage(TokenUsage { output_tokens: 8, ..Default::default() }),
+                AssistantEvent::ToolUse {id: "step".into(), name: "echo".into(), input:"test".into()},
+                AssistantEvent::MessageStop])
+        }
+    }
+    let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = recorded.clone();
+    let mut runtime = ConversationRuntime::new(Session::new(), Failure(false), echo_tools(), PermissionPolicy::new(PermissionMode::Allow), vec![])
+        .with_usage_listener(move |usage, _| sink.lock().unwrap().push(usage.output_tokens));
+    assert!(runtime.run_turn("test", None).is_err());
+    assert_eq!(*recorded.lock().unwrap(), vec![8]);
+}
+
+#[test]
+fn revisions_share_the_remaining_parent_budget() {
+    let mut runtime = ConversationRuntime::new(Session::new(), ToolLoopClient {calls:0, tool_calls:0}, echo_tools(), PermissionPolicy::new(PermissionMode::Allow), vec![])
+        .with_max_iterations(10).with_max_turn_duration(Some(std::time::Duration::from_secs(90)));
+    assert!(runtime.charge_revision_budget(8, std::time::Duration::from_secs(65)));
+    assert_eq!(runtime.max_iterations, 2);
+    assert!(!runtime.charge_revision_budget(1, std::time::Duration::from_secs(25)));
+}
+
+#[test]
+fn tool_result_is_checkpointed_before_exposing_the_finished_batch() {
+    use std::sync::{Arc, Mutex};
+    #[derive(Default, Clone)]
+    struct Checkpoint(Arc<Mutex<Session>>);
+    impl super::TurnInputSource for Checkpoint {
+        fn take_ready(&mut self) -> Vec<super::TurnInput> { vec![] }
+        fn checkpoint(&mut self, session: &Session) -> Result<(), RuntimeError> {
+            *self.0.lock().unwrap() = session.clone();
+            Ok(())
+        }
+    }
+    let saved = Checkpoint::default();
+    let observed = saved.clone();
+    let mut runtime = ConversationRuntime::new(
+        Session::new(), ToolLoopClient { calls: 0, tool_calls: 1 }, echo_tools(),
+        PermissionPolicy::new(PermissionMode::Allow), vec![],
+    ).with_turn_input_source(Box::new(saved))
+        .with_tool_result_listener(move |block| {
+            let session = observed.0.lock().unwrap();
+            assert_eq!(session.messages.last().unwrap().blocks.first(), Some(block));
+        });
+    runtime.run_turn("verify", None).unwrap();
+}
+
+#[test]
+fn unchanged_background_job_pauses_polling_but_is_not_reported_as_failed_or_done() {
+    struct Poll(usize);
+    impl ApiClient for Poll {
+        fn stream(&mut self, _: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            self.0 += 1;
+            assert!(self.0 < 25);
+            Ok(vec![AssistantEvent::ToolUse {
+                id: format!("poll-{}", self.0), name: "JobStatus".into(),
+                input: r#"{"jobId":"job-1"}"#.into(),
+            }, AssistantEvent::MessageStop])
+        }
+    }
+    let tools = StaticToolExecutor::new().register("JobStatus", |_| {
+        Ok(r#"{"job":{"jobId":"job-1","state":{"state":"running"},"counts":{"done":1}}}"#.into())
+    });
+    let mut runtime = ConversationRuntime::new(Session::new(), Poll(0), tools,
+        PermissionPolicy::new(PermissionMode::Allow), vec![])
+        .with_evidence_guard_mode(crate::EvidenceGuardMode::Block);
+    let summary = runtime.run_turn("Check job-1", None).unwrap();
+    assert_eq!(summary.outcome, crate::TurnOutcome::NeedsContinuation);
+    assert!(assistant_text_from_turn_summary(&summary).contains("Paused polling"));
 }

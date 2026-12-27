@@ -515,3 +515,11 @@ fn at_most_three_packs_switch_on_and_the_weakest_signal_yields() {
     assert!(plan.packs.iter().all(|pack| pack.source == PackSource::Keyword), "{:?}", plan.packs);
     assert!(plan.active_names.len() <= super::MAX_ACTIVE_TOOLS);
 }
+
+#[test]
+fn office_visual_views_are_routed_without_a_new_global_tool() {
+    for prompt in ["看图 [Attached file: .somniq/uploads/答辩.pptx]", "检查报告.docx的排版"] {
+        assert!(tool_hit(&route_with_packs(prompt), "read_pdf_pages"), "{prompt}");
+    }
+    assert!(!tool_hit(&route_with_packs("你好"), "read_pdf_pages"));
+}

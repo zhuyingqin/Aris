@@ -735,12 +735,6 @@ body.somniq-chat-sidebar-open .app.app-chat-shell .app-account .sidebar-user-men
   border-left: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 
-.chat-export-btn.chat-debug-btn:hover:not(:disabled) {
-  color: var(--amber);
-  border-color: color-mix(in srgb, var(--amber) 40%, var(--border));
-  background: color-mix(in srgb, var(--amber) 12%, var(--bg-2));
-}
-
 .app.app-chat-shell .chat-sidebar-title {
   display: none;
 }

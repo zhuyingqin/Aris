@@ -47,7 +47,9 @@ fn classifier(tool_name: &str) -> Option<fn(&str) -> bool> {
     // official plugin's manifest.
     if let Some((_, tool)) = crate::plugins::builtin_tool(tool_name) {
         return tool.output_failure.map(|kind| match kind {
-            crate::plugins::OutputFailureKind::Shell => shell_output_reports_failure as fn(&str) -> bool,
+            crate::plugins::OutputFailureKind::Shell => {
+                shell_output_reports_failure as fn(&str) -> bool
+            }
             crate::plugins::OutputFailureKind::LiteratureSearch => {
                 literature_search_output_reports_failure
             }
@@ -60,6 +62,7 @@ fn classifier(tool_name: &str) -> Option<fn(&str) -> bool> {
         "WebSearch" => web_search_output_reports_failure,
         "ComputeJobSubmit" => compute_job_output_reports_failure,
         "read_files" => batch_read_output_reports_failure,
+        "read_xlsx" => |_| false,
         "DataScript" => |output| {
             serde_json::from_str::<serde_json::Value>(output)
                 .is_ok_and(|v| v["errors"].as_array().is_some_and(|a| !a.is_empty()))

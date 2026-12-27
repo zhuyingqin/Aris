@@ -19,7 +19,10 @@ fn multipart_dates_and_timestamps_become_plain_values() {
     assert_eq!(multipart_date("2019-00-00 2019"), "2019");
     assert_eq!(multipart_date("Spring 2019"), "Spring 2019");
     assert_eq!(sql_timestamp("2026-06-09 23:07:33"), "2026-06-09T23:07:33Z");
-    assert_eq!(sql_timestamp("2026-06-09T23:07:33Z"), "2026-06-09T23:07:33Z");
+    assert_eq!(
+        sql_timestamp("2026-06-09T23:07:33Z"),
+        "2026-06-09T23:07:33Z"
+    );
 }
 
 #[test]
@@ -30,7 +33,10 @@ user_pref("extensions.zotero.useDataDir", true);"#;
         pref_value(prefs, "extensions.zotero.dataDir"),
         Some(Value::String("D:\\Research\\Zotero".into()))
     );
-    assert_eq!(pref_value(prefs, "extensions.zotero.useDataDir"), Some(Value::Bool(true)));
+    assert_eq!(
+        pref_value(prefs, "extensions.zotero.useDataDir"),
+        Some(Value::Bool(true))
+    );
     assert_eq!(pref_value(prefs, "extensions.zotero.missing"), None);
 }
 
@@ -44,7 +50,11 @@ fn build_fixture(name: &str) -> Fixture {
     let root = temp_dir(name);
     let data_dir = root.join("Zotero");
     std::fs::create_dir_all(data_dir.join("storage").join("ATTSTORE")).unwrap();
-    std::fs::write(data_dir.join("storage").join("ATTSTORE").join("paper.pdf"), b"%PDF-1.4 stored").unwrap();
+    std::fs::write(
+        data_dir.join("storage").join("ATTSTORE").join("paper.pdf"),
+        b"%PDF-1.4 stored",
+    )
+    .unwrap();
     let linked_dir = root.join("elsewhere");
     std::fs::create_dir_all(&linked_dir).unwrap();
     let linked_pdf = linked_dir.join("linked.pdf");
@@ -137,7 +147,10 @@ fn build_fixture(name: &str) -> Fixture {
         ))
         .unwrap();
     drop(connection);
-    Fixture { data_dir, linked_pdf }
+    Fixture {
+        data_dir,
+        linked_pdf,
+    }
 }
 
 fn location_of(fixture: &Fixture) -> ZoteroLocation {
@@ -168,7 +181,10 @@ fn database_reader_builds_web_api_items_from_a_copy() {
     assert_eq!(std::fs::read(&database).unwrap(), before);
     // Personal library only; trash excluded, including children of trashed items.
     for key in ["TRASHED1", "GROUPIT1", "TRASHATT", "TRASHANN", "TRASHNOT"] {
-        assert!(snapshot.items.iter().all(|item| item["key"] != key), "{key} should be left out");
+        assert!(
+            snapshot.items.iter().all(|item| item["key"] != key),
+            "{key} should be left out"
+        );
     }
     assert_eq!(snapshot.collections.len(), 3);
 
@@ -186,7 +202,10 @@ fn database_reader_builds_web_api_items_from_a_copy() {
             { "creatorType": "author", "name": "SomniQ Consortium" },
         ])
     );
-    assert_eq!(parent["tags"], json!([{ "tag": "agents" }, { "tag": "auto-tag", "type": 1 }]));
+    assert_eq!(
+        parent["tags"],
+        json!([{ "tag": "agents" }, { "tag": "auto-tag", "type": 1 }])
+    );
     assert_eq!(parent["collections"], json!(["COLLCHLD"]));
     assert_eq!(
         parent["relations"]["dc:relation"],
@@ -210,7 +229,11 @@ fn database_reader_builds_web_api_items_from_a_copy() {
     assert_eq!(highlight["parentItem"], "ATTSTORE");
     assert_eq!(find(&snapshot, "ANNOINKK")["annotationType"], "ink");
 
-    let child = snapshot.collections.iter().find(|entry| entry["key"] == "COLLCHLD").unwrap();
+    let child = snapshot
+        .collections
+        .iter()
+        .find(|entry| entry["key"] == "COLLCHLD")
+        .unwrap();
     assert_eq!(child["parentCollection"], "COLLROOT");
 
     assert_eq!(
@@ -274,26 +297,54 @@ fn importing_a_library_copies_stored_files_keeps_linked_files_and_records_the_ma
     assert_eq!(papers.len(), 1);
     let paper = &papers[0];
     let attachments = paper["attachments"].as_array().unwrap();
-    let stored = attachments.iter().find(|item| item["id"] == "zotero-attachment:ATTSTORE").unwrap();
-    let copied = stored["path"].as_str().expect("stored file copied into the project");
-    assert_eq!(std::fs::read(base.join(copied)).unwrap(), b"%PDF-1.4 stored");
+    let stored = attachments
+        .iter()
+        .find(|item| item["id"] == "zotero-attachment:ATTSTORE")
+        .unwrap();
+    let copied = stored["path"]
+        .as_str()
+        .expect("stored file copied into the project");
+    assert_eq!(
+        std::fs::read(base.join(copied)).unwrap(),
+        b"%PDF-1.4 stored"
+    );
     assert_eq!(stored["kind"], "pdf");
-    let linked = attachments.iter().find(|item| item["id"] == "zotero-attachment:ATTLINKD").unwrap();
-    assert_eq!(linked["externalPath"], fixture.linked_pdf.to_string_lossy().as_ref());
+    let linked = attachments
+        .iter()
+        .find(|item| item["id"] == "zotero-attachment:ATTLINKD")
+        .unwrap();
+    assert_eq!(
+        linked["externalPath"],
+        fixture.linked_pdf.to_string_lossy().as_ref()
+    );
     assert!(linked["path"].is_null());
-    let note = paper["notes"].as_array().unwrap().iter().find(|note| note["id"] == "zotero-note:NOTECHLD").unwrap();
+    let note = paper["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["id"] == "zotero-note:NOTECHLD")
+        .unwrap();
     assert_eq!(note["format"], "html");
     let annotation = &paper["pdfAnnotations"].as_array().unwrap()[0];
     assert_eq!(annotation["page"], 7);
 
     let links = links_by_key(&base);
-    for key in ["PARENT01", "ATTSTORE", "ATTLINKD", "NOTECHLD", "ANNOHIGH", "COLLROOT", "COLLCHLD", "COLLEMPT"] {
-        assert!(links.contains_key(key), "missing mapping for {key}: {links:?}");
+    for key in [
+        "PARENT01", "ATTSTORE", "ATTLINKD", "NOTECHLD", "ANNOHIGH", "COLLROOT", "COLLCHLD",
+        "COLLEMPT",
+    ] {
+        assert!(
+            links.contains_key(key),
+            "missing mapping for {key}: {links:?}"
+        );
     }
     assert_eq!(links["PARENT01"].local_id, paper["id"].as_str().unwrap());
     assert_eq!(links["PARENT01"].object_kind, "item");
     assert_eq!(links["PARENT01"].remote_version, 41);
-    assert_eq!(links["PARENT01"].pristine["title"], "Grounded agents for literature review");
+    assert_eq!(
+        links["PARENT01"].pristine["title"],
+        "Grounded agents for literature review"
+    );
     assert_eq!(links["COLLCHLD"].local_id, "zotero:COLLCHLD");
     assert!(!links.contains_key("NOTEALON"));
     assert!(!links.contains_key("ANNOINKK"));
@@ -313,7 +364,13 @@ fn importing_a_library_copies_stored_files_keeps_linked_files_and_records_the_ma
     assert_eq!(again.merged, 1);
     let library = crate::literature::library_load_at(&base).unwrap();
     assert_eq!(library["papers"].as_array().unwrap().len(), 1);
-    assert_eq!(library["papers"][0]["attachments"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        library["papers"][0]["attachments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(links_by_key(&base).len(), links.len());
 }
 
@@ -334,10 +391,19 @@ fn link_mode_leaves_stored_files_in_the_zotero_directory() {
     .unwrap();
     let library = crate::literature::library_load_at(&base).unwrap();
     let attachments = library["papers"][0]["attachments"].as_array().unwrap();
-    let stored = attachments.iter().find(|item| item["id"] == "zotero-attachment:ATTSTORE").unwrap();
-    let expected = fixture.data_dir.join("storage").join("ATTSTORE").join("paper.pdf");
+    let stored = attachments
+        .iter()
+        .find(|item| item["id"] == "zotero-attachment:ATTSTORE")
+        .unwrap();
+    let expected = fixture
+        .data_dir
+        .join("storage")
+        .join("ATTSTORE")
+        .join("paper.pdf");
     assert_eq!(stored["externalPath"], expected.to_string_lossy().as_ref());
-    assert!(!crate::layout::papers_dir_at(&base).join("attachments").exists());
+    assert!(!crate::layout::papers_dir_at(&base)
+        .join("attachments")
+        .exists());
 }
 
 #[test]
@@ -379,7 +445,11 @@ fn stub_server(route: fn(&str) -> (u16, Vec<(&'static str, String)>, String)) ->
             while reader.read_line(&mut header).is_ok() && header.trim() != "" {
                 header.clear();
             }
-            let path = request_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let path = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .to_string();
             let (status, headers, body) = route(&path);
             let mut response = format!(
                 "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
@@ -430,7 +500,11 @@ fn local_api_items_are_unwrapped_filtered_and_given_storage_paths() {
     let snapshot = read_local_api(port, None).unwrap();
     assert_eq!(snapshot.collections.len(), 1);
     assert_eq!(snapshot.items.len(), 2);
-    let attachment = snapshot.items.iter().find(|item| item["key"] == "ATTSTORE").unwrap();
+    let attachment = snapshot
+        .items
+        .iter()
+        .find(|item| item["key"] == "ATTSTORE")
+        .unwrap();
     assert_eq!(attachment["path"], "storage:paper.pdf");
 }
 
@@ -472,7 +546,11 @@ fn import_a_real_library_copy() {
     let data_dir = std::env::var_os("SOMNIQ_ZOTERO_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| copy.parent().unwrap().to_path_buf());
-    let location = ZoteroLocation { data_dir: data_dir.clone(), database: copy, base_attachment_dir: None };
+    let location = ZoteroLocation {
+        data_dir: data_dir.clone(),
+        database: copy,
+        base_attachment_dir: None,
+    };
     let started = std::time::Instant::now();
     let snapshot = read_database(&location).unwrap();
     let read_time = started.elapsed();
@@ -487,7 +565,13 @@ fn import_a_real_library_copy() {
         None,
         &mut |progress| {
             if progress.done % 250 == 0 || progress.done <= 25 || progress.done == progress.total {
-                eprintln!("{:>8.1?} {} {}/{}", started.elapsed(), progress.phase, progress.done, progress.total);
+                eprintln!(
+                    "{:>8.1?} {} {}/{}",
+                    started.elapsed(),
+                    progress.phase,
+                    progress.done,
+                    progress.total
+                );
             }
         },
     )

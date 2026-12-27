@@ -1,0 +1,135 @@
+.token-report-request:focus-visible,
+.token-report-breakdown > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.token-report-details {
+  min-width: 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  margin: 12px 16px 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.token-report-details .token-report-heading {
+  margin: 0 0 12px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.token-report-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+
+.token-report-totals > div {
+  min-width: 0;
+}
+
+.token-report-totals span {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.token-report-totals strong {
+  font-size: 18px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.token-report-totals small {
+  margin-left: 5px;
+  color: var(--text-dim);
+  font-size: 10px;
+}
+
+.token-report-details .token-report-coverage {
+  margin: 8px 0 12px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.token-report-coverage b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.token-report-request-label {
+  display: block;
+  margin: 12px 0 5px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.token-report-request {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-2, var(--bg));
+  color: var(--text);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+.token-report-details .token-report-subheading {
+  margin: 14px 0 5px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.token-report-rows {
+  margin: 8px 0;
+}
+
+.token-report-rows > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 3px 0;
+}
+
+.token-report-rows dt {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.token-report-rows dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.token-report-details .token-report-note {
+  margin: 10px 0 0;
+  color: var(--text-dim);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.token-report-breakdown > summary {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--text-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.token-report-breakdown > summary:hover {
+  color: var(--text);
+}

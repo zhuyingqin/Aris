@@ -97,3 +97,5 @@ desktop/public/pdfjs/
 # Python test caches
 __pycache__/
 *.py[cod]
+# Generated, target-specific OCR runtime (no model binaries in Git).
+/desktop/src-tauri/resources/ocr/

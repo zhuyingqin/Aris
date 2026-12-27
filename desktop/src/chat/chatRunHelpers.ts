@@ -120,8 +120,13 @@ function thinkingFallbackText(blocks: ChatBlock[]): string {
 }
 
 export function completedAssistantBlocks(turn: ChatTurn, reply: string): ChatBlock[] {
+  // Streaming text may contain progress, a rejected draft or an automatic
+  // continuation. Only the backend knows which fragments form the delivery.
+  if (reply.trim()) {
+    const retained = turn.blocks.filter((block) => block.kind !== "text");
+    return [...retained, { kind: "text", text: reply }];
+  }
   if (textBlocksHaveContent(turn.blocks)) return turn.blocks;
-  if (reply.trim()) return [...turn.blocks, { kind: "text", text: reply }];
 
   const fallback = thinkingFallbackText(turn.blocks);
   if (fallback) {
@@ -206,18 +211,21 @@ export async function outgoingMessage(text: string, attachments: ChatAttachment[
       const location = attachment.path
         ? `${attachment.name}; local path: ${attachment.path}`
         : attachment.name;
+      const image = await imageInputFromAttachment(attachment).catch(() => null);
+      if (!image) {
+        sections.push(`[Attached image: ${location}]\n${attachment.content || "(Image could not be loaded from the project attachment.)"}`);
+        continue;
+      }
       sections.push(
         `[Attached image: ${location}]\nThe image is included directly in this message. Inspect it directly instead of searching the workspace for it.${attachment.path ? " Use the local path only when a tool requires a file path." : ""}`,
       );
-      const image = await imageInputFromAttachment(attachment).catch(() => null);
-      if (image) images.push(image);
-      else sections.push(attachment.content ?? "(Image could not be loaded from the project attachment.)");
+      images.push(image);
       continue;
     }
-    // The desktop router can choose a bounded read or local aggregation.
+    // Use the saved document directly: structured/binary reads have no plain file.content.
     // Inlining the first 500 lines here would pre-pay both reads, and could
     // make a partial table look complete. Preserve explicitly supplied text.
-    if (attachment.path && /\.(csv|json)$/i.test(attachment.path) && attachment.content == null) {
+    if (attachment.path && /\.(csv|json|docx|pptx|pdf)$/i.test(attachment.path) && attachment.content == null) {
       sections.push(`[Attached file: ${attachment.path}]`);
       continue;
     }

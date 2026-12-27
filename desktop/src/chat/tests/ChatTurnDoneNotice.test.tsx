@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatSession } from "../types";
 
 const mocks = vi.hoisted(() => ({
-  done: null as null | ((event: { sessionId: string; text: string }) => void),
+  done: null as null | ((event: { sessionId: string; text: string; outcome?: string }) => void),
   error: null as null | ((event: { sessionId: string; message: string }) => void),
   chime: vi.fn(),
   system: vi.fn(),
@@ -57,6 +57,14 @@ describe("ChatTurnDoneNotice", () => {
     cleanup();
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("never signals success on a partial delivery", async () => {
+    await mount();
+    act(() => mocks.done?.({ sessionId: "s1", text: "Partial", outcome: "needs_continuation" }));
+    expect(screen.getByText("任务已暂停，尚未完成")).toBeTruthy();
+    expect(screen.queryByText("对话已完成")).toBeNull();
+    expect(mocks.chime).not.toHaveBeenCalled();
   });
 
   it("chimes and shows a bubble that opens the finished chat", async () => {

@@ -1203,10 +1203,13 @@ fn intent_tool_groups(
     }
     // Scanned review reports and PDFs with broken font maps are common; the
     // page view must be at hand before read_file reports an unreadable layer.
-    if terms.contains(&"pdf") || contains_any(lowered, &["扫描件", "扫描版", "scanned"]) {
+    let office_visual = (terms.contains(&"docx") || terms.contains(&"word") || terms.contains(&"ppt"))
+        && contains_any(lowered, &["预览", "排版", "图片", "截图", "视觉", "看图", "ocr", "layout", "preview", "image"]);
+    if terms.contains(&"pdf") || terms.contains(&"pptx") || office_visual
+        || contains_any(lowered, &["扫描件", "扫描版", "scanned"]) {
         groups.push(ToolGroup {
             profile: "documents".into(),
-            reason: "PDF reading intent".into(),
+            reason: "Document page view".into(),
             required: resolve_named(catalog, &["read_pdf_pages"]),
             optional: vec![],
         });
@@ -3230,7 +3233,8 @@ fn model_vendor_prefix(model: &str) -> String {
         .collect()
 }
 
-/// The interactive turn budgets, resolved once per process.
+/// Optional interactive hard limits, resolved once per process. Ordinary Chat
+/// has progress audits but no default time or request ceiling.
 ///
 /// Chat is where a runaway turn actually costs the user something, so this is
 /// where the operator override is honoured. Cached rather than read per turn:

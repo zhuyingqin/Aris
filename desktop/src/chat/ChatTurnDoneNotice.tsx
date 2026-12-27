@@ -15,6 +15,7 @@ interface Notice {
   title: string;
   preview: string;
   failed: boolean;
+  paused: boolean;
 }
 
 interface Props {
@@ -66,7 +67,7 @@ export default function ChatTurnDoneNotice({ language, sessions, currentId, chat
   }, []);
 
   useEffect(() => {
-    const announce = (sessionId: string, text: string, failed: boolean) => {
+    const announce = (sessionId: string, text: string, failed: boolean, paused = false) => {
       const { sessions: known, currentId: openId, chatVisible: visible, language: lang } = state.current;
       // Title generation, reviewers and other internal runs use sessions the
       // user never sees; only conversations in the sidebar get an alert.
@@ -74,13 +75,15 @@ export default function ChatTurnDoneNotice({ language, sessions, currentId, chat
       if (!session) return;
       const prefs = getTurnDoneNoticePrefs();
       const focused = windowFocused();
-      if (prefs.sound) playTurnDoneChime(failed ? "error" : "done");
+      if (prefs.sound && !paused) playTurnDoneChime(failed ? "error" : "done");
       const title = session.title?.trim() || tr(lang, "对话", "Chat", "Chat");
       const preview = failed ? text : turnDonePreview(text);
       if (!focused && isTauri()) {
         void getCurrentWindow().requestUserAttention(UserAttentionType.Informational).catch(() => {});
         if (prefs.system) {
-          const heading = failed
+          const heading = paused
+            ? tr(lang, "任务已暂停，尚未完成", "Task paused, work remains", "Tarea en pausa, queda trabajo")
+            : failed
             ? tr(lang, "对话出错结束", "Chat stopped with an error", "El chat terminó con un error")
             : tr(lang, "对话已完成", "Chat finished", "Chat terminado");
           void postTurnDoneSystemNotice(`${heading} · ${title}`, preview);
@@ -95,6 +98,7 @@ export default function ChatTurnDoneNotice({ language, sessions, currentId, chat
         title,
         preview,
         failed,
+        paused,
       };
       setNotices((current) => {
         const kept = current.filter((item) => item.sessionId !== sessionId);
@@ -116,7 +120,7 @@ export default function ChatTurnDoneNotice({ language, sessions, currentId, chat
       else unlisteners.push(unlisten);
     };
     void Promise.resolve()
-      .then(() => onChatDone(({ sessionId, text }) => announce(sessionId, text ?? "", false)))
+      .then(() => onChatDone(({ sessionId, text, outcome }) => announce(sessionId, text ?? "", false, !!outcome && outcome !== "completed")))
       .then(retain).catch(() => {});
     void Promise.resolve()
       .then(() => onChatError(({ sessionId, message }) => {
@@ -145,7 +149,7 @@ export default function ChatTurnDoneNotice({ language, sessions, currentId, chat
           onMouseLeave={() => arm(notice.key)}
         >
           <span className="turn-done-icon" aria-hidden="true">
-            <SvgIcon name={notice.failed ? "close" : "check"} size={14} />
+            <SvgIcon name={notice.paused ? "clock" : notice.failed ? "close" : "check"} size={14} />
           </span>
           <button
             type="button"
@@ -156,7 +160,9 @@ export default function ChatTurnDoneNotice({ language, sessions, currentId, chat
             }}
           >
             <span className="turn-done-heading">
-              {notice.failed
+              {notice.paused
+                ? tr(language, "任务已暂停，尚未完成", "Task paused, work remains", "Tarea en pausa, queda trabajo")
+                : notice.failed
                 ? tr(language, "对话出错结束", "Chat stopped with an error", "El chat terminó con un error")
                 : tr(language, "对话已完成", "Chat finished", "Chat terminado")}
             </span>

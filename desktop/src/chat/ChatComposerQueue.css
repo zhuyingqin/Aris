@@ -129,8 +129,8 @@
 }
 
 .chat-input-wrap .chat-send-btn.chat-stop-btn > svg {
-  width: calc(var(--chat-composer-icon-size) - 3px);
-  height: calc(var(--chat-composer-icon-size) - 3px);
+  width: calc(var(--chat-composer-control-size) * 0.6);
+  height: calc(var(--chat-composer-control-size) * 0.6);
 }
 
 @keyframes chat-stop-spin { to { transform: rotate(360deg); } }

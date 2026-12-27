@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tauri::State;
 
+use crate::blocking::off_main_thread;
 use crate::projects::{current_project_path, ProjectState};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -302,9 +303,15 @@ fn recommended_presets() -> Vec<McpPresetSummary> {
 
 fn migrate_legacy_preset_servers(
     path: &Path,
-    mut servers: Vec<McpStdioServerInput>,
     presets: &[McpPresetSummary],
 ) -> Result<(Vec<McpStdioServerInput>, bool), String> {
+    // A background refresh must not migrate a stale snapshot over a concurrent save.
+    // Resolve PATH before taking this lock; only the file transaction needs it.
+    let _guard = mcp_config_lock()
+        .lock()
+        .map_err(|_| "MCP configuration lock is poisoned".to_string())?;
+    let root = read_json_object(path)?;
+    let mut servers = parse_global_stdio_servers(&root, path)?;
     let mut changed = false;
     for server in &mut servers {
         let managed_preset_shape = match server.name.as_str() {
@@ -350,16 +357,13 @@ fn migrate_legacy_preset_servers(
         }
     }
     if changed {
-        write_global_stdio_servers(path, servers.clone())?;
-        clear_verification(path)?;
+        write_stdio_locked(path, root, servers.clone())?;
     }
     Ok((servers, changed))
 }
 
 fn migrate_managed_preset_servers_if_needed(path: &Path) -> Result<bool, String> {
-    let root = read_json_object(path)?;
-    let servers = parse_global_stdio_servers(&root, path)?;
-    let (_, changed) = migrate_legacy_preset_servers(path, servers, &recommended_presets())?;
+    let (_, changed) = migrate_legacy_preset_servers(path, &recommended_presets())?;
     Ok(changed)
 }
 
@@ -398,20 +402,6 @@ fn persist_verification(path: &Path, result: &McpTestResult) -> Result<(), Strin
         })
         .map_err(|error| error.to_string())?,
     );
-    let json =
-        serde_json::to_string_pretty(&Value::Object(root)).map_err(|error| error.to_string())?;
-    runtime::write_file_atomically(path, format!("{json}\n"))
-        .map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn clear_verification(path: &Path) -> Result<(), String> {
-    let _guard = mcp_config_lock()
-        .lock()
-        .map_err(|_| "MCP configuration lock is poisoned".to_string())?;
-    let mut root = read_json_object(path)?;
-    if root.remove(MCP_VERIFICATION_KEY).is_none() {
-        return Ok(());
-    }
     let json =
         serde_json::to_string_pretty(&Value::Object(root)).map_err(|error| error.to_string())?;
     runtime::write_file_atomically(path, format!("{json}\n"))
@@ -589,7 +579,7 @@ fn merged_server_summaries(
 }
 
 fn managed_server_summaries() -> Vec<ManagedMcpServerSummary> {
-    let (command, status, message, install_supported) = match crate::oracle_web::oracle_web_status()
+    let (command, status, message, install_supported) = match crate::oracle_web::oracle_web_status_blocking()
     {
         Ok(view) => (
             view.runtime.command_path,
@@ -622,9 +612,7 @@ fn managed_server_summaries() -> Vec<ManagedMcpServerSummary> {
 
 fn mcp_config_get_for(project_root: &Path, path: &Path) -> Result<McpConfigView, String> {
     let presets = recommended_presets();
-    let root = read_json_object(path)?;
-    let (servers, _) =
-        migrate_legacy_preset_servers(path, parse_global_stdio_servers(&root, path)?, &presets)?;
+    let (servers, _) = migrate_legacy_preset_servers(path, &presets)?;
     // A managed-preset migration may have invalidated a previous successful check.
     let verification = parse_verification(&read_json_object(path)?);
     let global_names = servers
@@ -686,11 +674,21 @@ fn write_global_stdio_servers(
     path: &Path,
     servers: Vec<McpStdioServerInput>,
 ) -> Result<(), String> {
-    let names = validate_stdio_servers(&servers)?;
     let _guard = mcp_config_lock()
         .lock()
         .map_err(|_| "MCP configuration lock is poisoned".to_string())?;
-    let mut root = read_json_object(path)?;
+    write_stdio_locked(path, read_json_object(path)?, servers)
+}
+
+fn write_stdio_locked(
+    path: &Path,
+    mut root: Map<String, Value>,
+    servers: Vec<McpStdioServerInput>,
+) -> Result<(), String> {
+    let names = validate_stdio_servers(&servers)?;
+    if parse_global_stdio_servers(&root, path)? != servers {
+        root.remove(MCP_VERIFICATION_KEY);
+    }
     let mut existing = match root.remove("mcpServers") {
         None => Map::new(),
         Some(Value::Object(servers)) => servers,
@@ -755,27 +753,24 @@ fn write_global_stdio_servers(
 }
 
 #[tauri::command]
-pub fn mcp_config_get(projects: State<ProjectState>) -> Result<McpConfigView, String> {
+pub async fn mcp_config_get(projects: State<'_, ProjectState>) -> Result<McpConfigView, String> {
     let project_root = current_project_path(projects.inner())?;
-    let path = global_mcp_path();
-    mcp_config_get_for(&project_root, &path)
+    off_main_thread(move || mcp_config_get_for(&project_root, &global_mcp_path())).await
 }
 
 #[tauri::command]
-pub fn mcp_config_set(
-    projects: State<ProjectState>,
+pub async fn mcp_config_set(
+    projects: State<'_, ProjectState>,
     servers: Vec<McpStdioServerInput>,
 ) -> Result<McpConfigView, String> {
     let project_root = current_project_path(projects.inner())?;
-    let path = global_mcp_path();
-    let previous = parse_global_stdio_servers(&read_json_object(&path)?, &path)?;
-    let changed = previous != servers;
-    write_global_stdio_servers(&path, servers)?;
-    if changed {
-        clear_verification(&path)?;
-    }
-    aris_chat::clear_mcp_discovery_cache();
-    mcp_config_get_for(&project_root, &path)
+    off_main_thread(move || {
+        let path = global_mcp_path();
+        write_global_stdio_servers(&path, servers)?;
+        aris_chat::clear_mcp_discovery_cache();
+        mcp_config_get_for(&project_root, &path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -970,7 +965,7 @@ mod tests {
         }];
 
         let (migrated, changed) =
-            migrate_legacy_preset_servers(&path, vec![legacy], &presets).expect("migrate preset");
+            migrate_legacy_preset_servers(&path, &presets).expect("migrate preset");
         assert!(changed);
         assert_eq!(migrated, vec![resolved.clone()]);
         let saved =
@@ -1022,7 +1017,7 @@ mod tests {
         }];
 
         let (servers, changed) =
-            migrate_legacy_preset_servers(&path, vec![legacy], &presets).expect("migrate preset");
+            migrate_legacy_preset_servers(&path, &presets).expect("migrate preset");
 
         assert!(changed);
         assert_eq!(servers, vec![resolved]);
@@ -1092,7 +1087,11 @@ mod tests {
         assert!(saved.result.ok);
         assert_eq!(saved.result.servers[0].tools, vec!["verified__tool"]);
 
-        clear_verification(&path).expect("clear stale verification");
+        write_global_stdio_servers(&path, vec![stdio("verified", "verified-mcp")])
+            .expect("save unchanged settings");
+        assert!(parse_verification(&read_json_object(&path).unwrap()).is_some());
+        write_global_stdio_servers(&path, vec![stdio("verified", "new-command")])
+            .expect("change settings and invalidate verification");
         assert!(
             parse_verification(&read_json_object(&path).expect("read cleared config")).is_none()
         );

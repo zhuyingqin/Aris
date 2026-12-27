@@ -2701,7 +2701,7 @@ export interface ReviewRubricRecord {
 
 export interface IndependentReviewEvent {
   sessionId: string;
-  phase: "reviewing" | "result" | "revising" | "complete" | "cleared";
+  phase: "reviewing" | "result" | "revising" | "complete" | "paused" | "cleared";
   attempt: number;
   /** Local automatic-revision index for the current reviewed turn. */
   revision?: number;
@@ -2762,11 +2762,11 @@ export interface ChatContextUserMessage {
   images?: ChatImageInput[];
 }
 
-export type ChatContextSyncMode = "replace" | "append";
+export type ChatContextSyncMode = "replace" | "append" | "recover";
 
 export const chatSend = (sessionId: string, message: string | ChatSendRequest) => {
   const request = typeof message === "string" ? { text: message } : message;
-  return invoke<string>("chat_send_rich", { sessionId, request });
+  return invoke<string | { text: string; outcome: ChatOutcome }>("chat_send_rich", { sessionId, request, includeOutcome: true });
 };
 
 export const chatSetContext = (
@@ -2927,7 +2927,11 @@ export interface TokenReport {
   }>;
 }
 
+export type ChatOutcome = "completed" | "needs_continuation" | "budget_limited" | "blocked";
+
 export interface ChatDoneEvent {
+  /** A settled transport is not necessarily a completed task. */
+  outcome?: ChatOutcome;
   tokenReport?: TokenReport | null;
   sessionId: string;
   turnId?: string;

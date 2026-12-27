@@ -27,6 +27,7 @@ use crate::retrieval_guard::{
 };
 use crate::session::{ContentBlock, ConversationMessage, MessageRole, Session};
 use crate::task_plan::{is_plan_continuation_request, TaskPlanCompletion};
+use crate::turn_progress::TurnProgress;
 use crate::usage::{TokenUsage, UsageTracker};
 use sha2::{Digest, Sha256};
 
@@ -35,15 +36,9 @@ const AUTO_COMPACTION_THRESHOLD_ENV_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_INPUT_
 const DEFAULT_CONTEXT_COMPACTION_ESTIMATED_TOKENS_THRESHOLD: usize = 150_000;
 const CONTEXT_COMPACTION_THRESHOLD_ENV_VAR: &str = "ARIS_CONTEXT_COMPACT_TOKENS";
 const MAIN_LINE_CHECK_ENV_VAR: &str = "ARIS_MAIN_LINE_CHECK";
-/// Ordinary interactive Chat should deliver before an autonomous work-task
-/// budget would be appropriate. The desktop explicitly restores the larger
-/// autonomous limits for Work Tasks and controller-driven workflow turns.
-const DEFAULT_MAX_TURN_ITERATIONS: usize = 40;
+// Interactive hard limits are opt-in. Elapsed time and useful steps are
+// progress observations, not a reason to withdraw tools from a working turn.
 const MAX_TURN_ITERATIONS_ENV_VAR: &str = "ARIS_MAX_TURN_ITERATIONS";
-/// Wall-clock a turn may occupy. Iteration count alone does not bound this: a
-/// handful of long tool calls can hold a turn open for hours, and the model has
-/// no sense of elapsed time at all. `0` in either env var disables that budget.
-const DEFAULT_MAX_TURN_SECONDS: u64 = 20 * 60;
 const MAX_TURN_SECONDS_ENV_VAR: &str = "ARIS_MAX_TURN_SECONDS";
 const DEFAULT_AUTONOMOUS_MAX_TURN_ITERATIONS: usize = 300;
 const AUTONOMOUS_MAX_TURN_ITERATIONS_ENV_VAR: &str = "ARIS_AUTONOMOUS_MAX_TURN_ITERATIONS";
@@ -61,6 +56,8 @@ const MAX_DELIVERY_SAVE_CALLS: usize = 3;
 /// once, to stop opening new work and save what it has.
 const DELIVERY_NOTICE_RATIO: f64 = 0.8;
 pub(crate) const DELIVERY_CHECKPOINT_PROMPT_PREFIX: &str = "Runtime delivery checkpoint reached.";
+const BUDGET_NOTICE_PREFIX: &str = "Runtime budget notice: this turn has ";
+const BUDGET_NOTICE_SUFFIX: &str = " left before its delivery checkpoint. Do not open new lines of work. Save the results you have already verified now (write or edit files, record data through plugin tools, update TodoWrite); after the checkpoint only a few saving calls are allowed. Unfinished work can continue in a later turn.";
 const DELIVERY_CHECKPOINT_TOOL_RESULT: &str =
     "Runtime delivery checkpoint reached. Do not start new work: searching, fetching, shell commands, sub-agents and questions are refused. You may make up to 3 more tool calls only to save results you already have (write or edit a file, record data through a plugin tool, update TodoWrite). Then deliver the current result, clearly separating completed verification from remaining or unverified work.";
 const DELIVERY_CHECKPOINT_NEW_WORK_REFUSED: &str =
@@ -534,6 +531,11 @@ pub trait TurnInputSource: Send {
     /// Commit delivered inputs together with the canonical conversation before
     /// a provider request. Durable mailbox sources acknowledge only after this.
     fn checkpoint(&mut self, _session: &Session) -> Result<(), RuntimeError> { Ok(()) }
+
+    /// In-turn append-only checkpoints, invalidated by compaction or turn end.
+    fn checkpoint_step(&mut self, session: &Session) -> Result<(), RuntimeError> {
+        self.checkpoint(session)
+    }
 }
 
 /// The model-visible form of one delivered input. It is a `User`-role message,
@@ -741,9 +743,14 @@ pub struct TurnSummary {
     /// stopped here may have work left, so an unattended run can be resumed
     /// rather than treated as finished.
     pub delivery_checkpoint: Option<String>,
+    /// Settlement of the work, not just success of the transport.
+    pub outcome: TurnOutcome,
+    /// First fragment when the closing answer spans a provider length stop.
+    /// None means only the closing message is a delivery, not earlier drafts.
+    pub answer_start: Option<usize>,
 }
 
-/// The visible text of a finished turn: each iteration's answer text, in order.
+/// Only the closing answer, including explicit output-limit continuations.
 ///
 /// Reasoning is used only for the turn's closing message, and only when that
 /// message has no text and requests no tool — the provider that streamed its
@@ -758,7 +765,11 @@ pub fn assistant_text_from_turn_summary(summary: &TurnSummary) -> String {
         .assistant_messages
         .iter()
         .enumerate()
+        .skip(summary.answer_start.unwrap_or(last_index))
         .filter_map(|(index, message)| {
+            if message.blocks.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. })) {
+                return None;
+            }
             let text = message
                 .blocks
                 .iter()
@@ -838,6 +849,7 @@ pub struct ConversationRuntime<C, T> {
     /// Mail from other agents, folded into the turn between provider requests.
     /// See [`TurnInputSource`]. `None` leaves the loop exactly as it was.
     turn_input_source: Option<Box<dyn TurnInputSource>>,
+    usage_listener: Option<Box<dyn FnMut(TokenUsage, Duration) + Send>>,
     /// Optional cheap-model client used to produce a real LLM summary when the
     /// session is compacted. Same concrete type as `api_client` (in practice a
     /// second `ExecutorClient` pointed at a small model). `None` falls back to
@@ -1098,10 +1110,9 @@ where
             // Constants, not an environment read: this constructor runs on
             // every turn, and `std::env::var` racing another thread's
             // `set_var` is undefined behaviour. Surfaces that expose the
-            // override apply it with the builder methods below; every other
-            // caller still gets a bounded turn by default.
-            max_iterations: DEFAULT_MAX_TURN_ITERATIONS,
-            max_turn_duration: Some(std::time::Duration::from_secs(DEFAULT_MAX_TURN_SECONDS)),
+            // override apply it with the builder methods below.
+            max_iterations: usize::MAX,
+            max_turn_duration: None,
             usage_tracker,
             hook_runner: HookRunner::from_feature_config(&feature_config),
             auto_compaction_input_tokens_threshold: auto_compaction_threshold_from_env(),
@@ -1114,6 +1125,7 @@ where
             schema_budget: None,
             event_sink: Box::new(NoopEventSink),
             turn_input_source: None,
+            usage_listener: None,
             summarizer: None,
             summarizer_circuit_open: false,
             summarizer_failure_event_pending: false,
@@ -1324,6 +1336,14 @@ where
         self
     }
 
+    /// One callback per provider response, before parsing, cancellation,
+    /// tool execution or any later request can fail. Independent of tracing.
+    #[must_use]
+    pub fn with_usage_listener(mut self, listener: impl FnMut(TokenUsage, Duration) + Send + 'static) -> Self {
+        self.usage_listener = Some(Box::new(listener));
+        self
+    }
+
     /// Receive each canonical tool result after retrieval guards and hooks
     /// have completed their transformations.
     #[must_use]
@@ -1344,6 +1364,16 @@ where
     pub fn with_max_iterations(mut self, max_iterations: usize) -> Self {
         self.max_iterations = max_iterations;
         self
+    }
+
+    /// Charge a review revision against its parent task instead of starting
+    /// a fresh allowance. A zero remainder must not start another revision.
+    pub fn charge_revision_budget(&mut self, iterations: usize, elapsed: Duration) -> bool {
+        if self.max_iterations != usize::MAX {
+            self.max_iterations = self.max_iterations.saturating_sub(iterations);
+        }
+        self.max_turn_duration = self.max_turn_duration.map(|limit| limit.saturating_sub(elapsed));
+        self.max_iterations > 0 && !self.max_turn_duration.is_some_and(|limit| limit.is_zero())
     }
 
     /// Override the per-turn wall-clock budget. `None` disables it.
@@ -1454,7 +1484,7 @@ where
         self.turn_context = None;
         self.turn_context_anchor = None;
         let (outcome, last_message) = match &result {
-            Ok(summary) => (TurnOutcome::Completed, last_assistant_text(summary)),
+            Ok(summary) => (summary.outcome.clone(), last_assistant_text(summary)),
             Err(error) if error.is_interrupted() => (TurnOutcome::Interrupted, None),
             Err(error) => (
                 TurnOutcome::Failed {
@@ -1498,7 +1528,7 @@ where
         // is this turn's plan until the executor writes a new one. Read the
         // history before this message joins it.
         let carried_plan = if is_plan_continuation_request(&user_message) {
-            TaskPlanCompletion::carried_from(&self.session.messages)
+            TaskPlanCompletion::resume(&self.session)
         } else {
             TaskPlanCompletion::default()
         };
@@ -1551,11 +1581,15 @@ where
         let soft_checkpoint_context_ratio = soft_checkpoint_context_ratio_from_env();
         let soft_checkpoint_token_growth_ratio = soft_checkpoint_token_growth_ratio_from_env();
         let turn_started = std::time::Instant::now();
+        let mut progress = TurnProgress::default();
+        let mut request_reminder: Option<String> = None;
         let mut delivery_checkpoint_active = false;
         let mut delivery_checkpoint_attempts = 0_usize;
         let mut delivery_save_calls = 0_usize;
         let mut delivery_notice_sent = false;
         let mut delivery_checkpoint_reason = None;
+        let mut outcome = TurnOutcome::Completed;
+        let mut answer_start = None;
         // Whether this turn is still working and may take delivered mail. It
         // closes once the model has produced visible answer text and reopens
         // only if the same turn then does more work (a tool call).
@@ -1569,6 +1603,7 @@ where
             if delivery_checkpoint_active
                 && delivery_checkpoint_attempts >= MAX_DELIVERY_CHECKPOINT_ATTEMPTS
             {
+                answer_start = None;
                 let placeholder = ConversationMessage::assistant(vec![ContentBlock::Text {
                     text: DELIVERY_CHECKPOINT_PLACEHOLDER.to_string(),
                 }]);
@@ -1603,14 +1638,15 @@ where
                         removed_messages: 0,
                     },
                 });
-                self.session.messages.push(ConversationMessage::user_text(
-                    DELIVERY_CHECKPOINT_TOOL_RESULT,
-                ));
                 delivery_checkpoint_active = true;
                 delivery_checkpoint_reason = Some(reason.to_string());
+                outcome = TurnOutcome::BudgetLimited;
+                answer_start = None;
             }
             if delivery_checkpoint_active {
                 delivery_checkpoint_attempts += 1;
+            } else if let Some(audit) = progress.audit(turn_started.elapsed(), turn_tool_calls) {
+                self.emit_event(audit);
             }
 
             // A delivery checkpoint is the turn wrapping up, so it takes no new
@@ -1681,15 +1717,32 @@ where
             }
 
             let mut messages = self.session.messages.clone();
+            project_legacy_delivery_controls(&mut messages);
             limit_request_images(&mut messages, request_image_limit);
             // Request copy only: the session keeps the full change echoes the
             // UI renders diffs from.
             crate::tool_result_projection::project_tool_results_for_model(&mut messages);
             self.attach_turn_context(&mut messages);
+            // Runtime instructions are not user history. Apply them only to
+            // this request copy, including retries, never to the next turn.
+            if delivery_checkpoint_active {
+                messages.push(ConversationMessage::user_text(DELIVERY_CHECKPOINT_TOOL_RESULT));
+            } else if let Some(note) = &request_reminder {
+                if let Some(ContentBlock::ToolResult { output, .. }) = messages
+                    .iter_mut()
+                    .rev()
+                    .take_while(|message| message.role != MessageRole::Assistant)
+                    .flat_map(|message| message.blocks.iter_mut().rev())
+                    .find(|block| matches!(block, ContentBlock::ToolResult { .. }))
+                {
+                    *output = append_tool_result_note(std::mem::take(output), note);
+                }
+            }
             let request = ApiRequest {
                 system_prompt: self.system_prompt.clone(),
                 messages,
             };
+            let request_started = std::time::Instant::now();
             let events = match self.api_client.stream(request) {
                 Ok(events) => events,
                 // Safety limit: the provider rejected the request because the
@@ -1753,7 +1806,18 @@ where
                 Err(error) => return Err(error),
             };
             transient_request_retries = 0;
+            if let Some(listener) = self.usage_listener.as_mut() {
+                // A stream may contain several cumulative usage updates.
+                if let Some(usage) = events.iter().rev().find_map(|event| match event {
+                    AssistantEvent::Usage(usage) => Some(*usage),
+                    _ => None,
+                }) {
+                    listener(usage, request_started.elapsed());
+                }
+            }
             let (assistant_message, usage, stop_reason) = build_assistant_message(events)?;
+            progress.model_step();
+            request_reminder = None;
             if let Some(usage) = usage {
                 self.usage_tracker.record(usage);
             }
@@ -1789,6 +1853,7 @@ where
                     .as_deref()
                     .is_some_and(is_recoverable_stop_reason)
                 {
+                    answer_start.get_or_insert(assistant_messages.len() - 1);
                     output_limit_continuations += 1;
                     if output_limit_continuations > MAX_OUTPUT_LIMIT_CONTINUATIONS {
                         return Err(RuntimeError::new(format!(
@@ -1814,6 +1879,8 @@ where
                 {
                     blank_response_continuations += 1;
                     if blank_response_continuations > MAX_BLANK_RESPONSE_CONTINUATIONS {
+                        answer_start = None;
+                        if !delivery_checkpoint_active { outcome = TurnOutcome::Blocked; }
                         let placeholder =
                             ConversationMessage::assistant(vec![ContentBlock::Text {
                                 text: BLANK_RESPONSE_PLACEHOLDER.to_string(),
@@ -1829,12 +1896,17 @@ where
                 }
                 if !delivery_checkpoint_active {
                     if let Some(check) = task_plan_completion.next_check() {
+                        answer_start = None;
+                        output_limit_continuations = 0;
                         self.session.messages.push(ConversationMessage::user_text(format!(
                             "{CONTINUATION_PROMPT_PREFIX} (incomplete_task_plan).\n{check}",
                         )));
                         accepts_turn_input = true;
                         continue;
                     }
+                }
+                if !delivery_checkpoint_active && task_plan_completion.has_pending() {
+                    outcome = TurnOutcome::NeedsContinuation;
                 }
                 let answer_text = assistant_message_text(
                     assistant_messages
@@ -1866,6 +1938,13 @@ where
                 break;
             }
 
+            // A tool step supersedes any partial prose before it. IDs need
+            // only be unique inside one batch, not over a multi-hour turn.
+            answer_start = None;
+            output_limit_continuations = 0;
+            blank_response_continuations = 0;
+            self.evidence_observed_tool_uses.clear();
+            self.evidence_new_tool_uses.clear();
             // After the checkpoint the model may save what it has, but not
             // restart work: calls that start new work, and any beyond the save
             // allowance, are answered with a refusal so provider history stays
@@ -1927,9 +2006,10 @@ where
             // Persist tool intents before execution. A crash can then be
             // distinguished from an unstarted task without replaying effects.
             if let Some(source) = self.turn_input_source.as_mut() {
-                source.checkpoint(&self.session)?;
+                source.checkpoint_step(&self.session)?;
             }
             let mut turn_tool_results = checkpoint_refusals;
+            let mut all_evidence_refusals = !delivery_checkpoint_active;
             // How many of `turn_tool_results` the listener has already seen.
             // Results are announced as each group finishes, not once the whole
             // message is done: a slow call further down must not keep a
@@ -1994,13 +2074,21 @@ where
                         &mut prompter,
                         &mut browser_timeout_loop_stop,
                     ) {
-                        Ok(hook) => executable.push((index, invocation, hook)),
-                        Err(output) => ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                            tool_use_id: invocation.tool_use_id,
-                            tool_name: invocation.tool_name,
-                            output,
-                            is_error: true,
-                        }]),
+                        Ok(hook) => {
+                            all_evidence_refusals = false;
+                            executable.push((index, invocation, hook));
+                        }
+                        Err(output) => {
+                            // Only our own preflight can count as a refusal;
+                            // never infer one from an executed tool's output.
+                            all_evidence_refusals &= is_evidence_refusal(&output);
+                            ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
+                                tool_use_id: invocation.tool_use_id,
+                                tool_name: invocation.tool_name,
+                                output,
+                                is_error: true,
+                            }]);
+                        }
                     }
                 }
 
@@ -2089,11 +2177,15 @@ where
                     }
                     turn_tool_results.extend(blocks);
                 }
-                announce_tool_results(
-                    &mut self.tool_result_listener,
-                    &turn_tool_results,
-                    &mut announced_tool_results,
-                );
+                // Publish earlier groups promptly; the final group is exposed
+                // only after the matching tool results are checkpointed.
+                if pending_iter.peek().is_some() {
+                    announce_tool_results(
+                        &mut self.tool_result_listener,
+                        &turn_tool_results[announced_tool_results..],
+                    );
+                    announced_tool_results = turn_tool_results.len();
+                }
                 if group_interrupted || self.cancellation_requested() {
                     for (tool_use_id, tool_name, _input) in pending_iter.by_ref() {
                         turn_tool_results
@@ -2104,10 +2196,19 @@ where
                 }
             }
             if !turn_tool_results.is_empty() {
+                let mut advanced = false;
                 for block in &turn_tool_results {
-                    let progress = self.counts_as_progress(block);
-                    task_plan_completion.observe(block, progress);
+                    let novel = self.counts_as_progress(block);
+                    if let ContentBlock::ToolResult { tool_name, output, is_error, .. } = block {
+                        let refused = *is_error && is_evidence_refusal(output);
+                        progress.observe_job(tool_name, if *is_error { "" } else { output }, refused);
+                    }
+                    task_plan_completion.observe(block, novel);
+                    advanced |= novel && matches!(block,
+                        ContentBlock::ToolResult { tool_name, is_error: false, .. }
+                        if !matches!(tool_name.as_str(), "TodoWrite" | "ToolSearch"));
                 }
+                progress.observe_tools(advanced, all_evidence_refusals);
                 let budget_notice = if delivery_checkpoint_active || delivery_notice_sent {
                     None
                 } else {
@@ -2115,6 +2216,9 @@ where
                 };
                 if budget_notice.is_some() {
                     delivery_notice_sent = true;
+                    request_reminder = budget_notice;
+                } else if !delivery_checkpoint_active {
+                    request_reminder = progress.take_reminder().map(str::to_owned);
                 }
                 // Carried on the last tool result rather than as its own
                 // message: a `Tool` message converts to an Anthropic `user`
@@ -2128,12 +2232,14 @@ where
                         .then(|| self.evidence_ledger.take_nudge())
                         .flatten(),
                     self.maybe_focus_nudge(),
-                    budget_notice,
                 ]
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>()
                 .join("\n\n");
+                // Keep runtime reminders out of user-facing tool receipts.
+                let original_results = (!nudge.is_empty() && self.tool_result_listener.is_some())
+                    .then(|| turn_tool_results[announced_tool_results..].to_vec());
                 if !nudge.is_empty() {
                     if let Some(ContentBlock::ToolResult { output, .. }) = turn_tool_results
                         .iter_mut()
@@ -2143,20 +2249,26 @@ where
                         *output = append_tool_result_note(std::mem::take(output), &nudge);
                     }
                 }
-                // Results already announced per group are not sent again; the
-                // nudge appended above is model guidance, not something the
-                // user's card needs.
-                announce_tool_results(
-                    &mut self.tool_result_listener,
-                    &turn_tool_results,
-                    &mut announced_tool_results,
-                );
                 let result_message = ConversationMessage {
                     role: MessageRole::Tool,
                     blocks: turn_tool_results,
                     usage: None,
                 };
                 self.session.messages.push(result_message.clone());
+                // Do not wait for the next model iteration: Stop can arrive
+                // as soon as the renderer sees a completed write. A cancelled
+                // owner can still save via the controller's guarded error path.
+                if let Some(source) = self.turn_input_source.as_mut() {
+                    if let Err(error) = source.checkpoint_step(&self.session) {
+                        if !interrupted && !self.cancellation_requested() {
+                            return Err(error);
+                        }
+                        interrupted = true;
+                    }
+                }
+                let receipts = original_results.as_deref()
+                    .unwrap_or(&result_message.blocks[announced_tool_results..]);
+                announce_tool_results(&mut self.tool_result_listener, receipts);
                 tool_results.push(result_message);
             }
             if let Some(message) = browser_timeout_loop_stop {
@@ -2167,6 +2279,23 @@ where
             // interrupt to the caller.
             if interrupted {
                 return Err(Self::interrupted_error());
+            }
+            if !delivery_checkpoint_active && (progress.stuck_on_refusals() || progress.stalled()) {
+                outcome = TurnOutcome::Blocked;
+                let explanation = if progress.waiting_on_job() {
+                    outcome = TurnOutcome::NeedsContinuation;
+                    "Paused polling: the last JobStatus reported a running job. Check its progress on the Tasks page before resuming."
+                } else if progress.stuck_on_refusals() {
+                    "Paused: repeated tool requests were all refused. Change approach before resuming."
+                } else {
+                    "Paused: repeated tool steps produced no new successful evidence. Check outstanding work, permissions or background jobs before resuming."
+                };
+                let message = ConversationMessage::assistant(vec![ContentBlock::Text {
+                    text: explanation.into(),
+                }]);
+                self.session.messages.push(message.clone());
+                assistant_messages.push(message);
+                break;
             }
         }
 
@@ -2181,6 +2310,8 @@ where
             usage: self.usage_tracker.cumulative_usage(),
             auto_compaction,
             delivery_checkpoint: delivery_checkpoint_reason,
+            outcome,
+            answer_start,
         })
     }
 
@@ -2371,7 +2502,7 @@ where
         };
         let inputs = source.take_ready();
         if inputs.is_empty() {
-            return source.checkpoint(&self.session);
+            return source.checkpoint_step(&self.session);
         }
         let mut message = ConversationMessage {
             role: MessageRole::User,
@@ -2387,7 +2518,7 @@ where
         // user-typed message is.
         bound_incoming_user_message(&mut message);
         self.session.messages.push(message);
-        source.checkpoint(&self.session)
+        source.checkpoint_step(&self.session)
     }
 
     fn interrupted_error() -> RuntimeError {
@@ -2914,8 +3045,7 @@ where
         Some(nudge)
     }
 
-    /// Record a tool result in the evidence ledger; `None` when the ledger is
-    /// off or the result is the ledger's own refusal.
+    /// Novelty is also used for stall detection when preflight blocking is off.
     fn observe_tool_evidence(
         &mut self,
         tool_name: &str,
@@ -2923,10 +3053,7 @@ where
         output: &str,
         is_error: bool,
     ) -> Option<EvidenceNovelty> {
-        if self.evidence_guard_mode == EvidenceGuardMode::Off {
-            return None;
-        }
-        if output.contains("\"reason\": \"no_new_evidence_loop\"") {
+        if is_error && is_evidence_refusal(output) {
             // The refusal describes the ledger; it is not evidence gathered
             // from the requested tool and must not reset the stalled streak.
             return None;
@@ -2934,6 +3061,9 @@ where
         let observation = self
             .evidence_ledger
             .observe(tool_name, input, output, is_error);
+        if self.evidence_guard_mode == EvidenceGuardMode::Off {
+            return Some(observation.novelty);
+        }
         self.event_sink.emit(&RuntimeEvent {
             timestamp: now_iso8601(),
             session_id: String::new(),
@@ -2952,13 +3082,11 @@ where
     /// Whether a tool result moved the work forward, for the unfinished-plan
     /// check: a result whose evidence this turn had not seen. Re-reading a
     /// file or repeating a search that returns the same thing is not progress.
-    /// With the evidence ledger switched off, any successful result counts.
     fn counts_as_progress(&self, block: &ContentBlock) -> bool {
         let ContentBlock::ToolResult { tool_use_id, .. } = block else {
             return false;
         };
-        self.evidence_guard_mode == EvidenceGuardMode::Off
-            || self.evidence_new_tool_uses.contains(tool_use_id)
+        self.evidence_new_tool_uses.contains(tool_use_id)
     }
 
     /// Told once when a turn has used most of its iteration or time budget, so
@@ -2982,9 +3110,8 @@ where
         } else {
             format!("{} model request(s)", self.max_iterations.saturating_sub(iterations))
         };
-        Some(format!(
-            "Runtime budget notice: this turn has {requests}{remaining} left before its delivery checkpoint. Do not open new lines of work. Save the results you have already verified now (write or edit files, record data through plugin tools, update TodoWrite); after the checkpoint only a few saving calls are allowed. Unfinished work can continue in a later turn."
-        ).replace("has , about", "has about"))
+        Some(format!("{BUDGET_NOTICE_PREFIX}{requests}{remaining}{BUDGET_NOTICE_SUFFIX}")
+            .replace("has , about", "has about"))
     }
 
     fn tool_output_artifact_threshold_chars(&self) -> usize {
@@ -3886,6 +4013,9 @@ fn build_summary_request(
 fn build_transcript_segments(removed: &[ConversationMessage]) -> Vec<String> {
     let mut segments = Vec::with_capacity(removed.len());
     for message in removed {
+        if is_legacy_delivery_control(message) {
+            continue;
+        }
         if message.role == MessageRole::User {
             let canonical_prior = message.blocks.iter().find_map(|block| match block {
                 ContentBlock::Text { text } => extract_prior_compaction_summary(text),
@@ -3933,7 +4063,7 @@ fn build_transcript_segments(removed: &[ConversationMessage]) -> Vec<String> {
                 } => format!(
                     "[tool_result {tool_name}{}] {}",
                     if *is_error { " error" } else { "" },
-                    bound_tool_block_for_summary(output, MAX_SUMMARY_TOOL_RESULT_CHARS)
+                    bound_tool_block_for_summary(historical_tool_output(output), MAX_SUMMARY_TOOL_RESULT_CHARS)
                 ),
                 ContentBlock::Image { media_type, .. } => format!("[image {media_type}]"),
             };
@@ -4153,40 +4283,27 @@ pub fn focus_nudge_enabled_from_env() -> bool {
         })
 }
 
-/// Per-turn iteration ceiling. `0` disables it, for the rare operator who
-/// genuinely wants an unbounded run.
-///
-/// Read by the interactive surfaces when they build their runtime, not by the
-/// constructor — see the note there about environment reads on a per-turn path.
+/// Interactive hard ceilings are optional. Absent or zero means no ceiling.
+/// Read once by the interactive surfaces, not by the per-turn constructor.
 #[must_use]
 pub fn max_turn_iterations_from_env() -> usize {
-    match std::env::var(MAX_TURN_ITERATIONS_ENV_VAR)
+    std::env::var(MAX_TURN_ITERATIONS_ENV_VAR)
         .ok()
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-    {
-        Some(0) => usize::MAX,
-        Some(limit) => limit,
-        None => DEFAULT_MAX_TURN_ITERATIONS,
-    }
+        .and_then(|raw| raw.trim().parse().ok())
+        .filter(|&limit| limit > 0)
+        .unwrap_or(usize::MAX)
 }
 
-/// Per-turn wall-clock ceiling. `0` disables it.
 #[must_use]
-pub fn max_turn_duration_from_env() -> Option<std::time::Duration> {
-    let seconds = match std::env::var(MAX_TURN_SECONDS_ENV_VAR)
+pub fn max_turn_duration_from_env() -> Option<Duration> {
+    std::env::var(MAX_TURN_SECONDS_ENV_VAR)
         .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-    {
-        Some(0) => return None,
-        Some(seconds) => seconds,
-        None => DEFAULT_MAX_TURN_SECONDS,
-    };
-    Some(std::time::Duration::from_secs(seconds))
+        .and_then(|raw| raw.trim().parse().ok())
+        .filter(|&seconds| seconds > 0)
+        .map(Duration::from_secs)
 }
 
-/// Autonomous work retains the former high budget while ordinary Chat uses a
-/// delivery checkpoint. Separate environment variables keep the policies
-/// independently configurable.
+/// Autonomous work has independent, finite defaults.
 #[must_use]
 pub fn autonomous_max_turn_iterations_from_env() -> usize {
     match std::env::var(AUTONOMOUS_MAX_TURN_ITERATIONS_ENV_VAR)
@@ -4431,13 +4548,8 @@ fn assistant_message_has_answer_text(message: &ConversationMessage) -> bool {
 /// The last assistant text of a finished turn: the answer a supervising agent
 /// receives as the turn's result.
 fn last_assistant_text(summary: &TurnSummary) -> Option<String> {
-    summary
-        .assistant_messages
-        .iter()
-        .rev()
-        .map(assistant_message_text)
-        .map(|text| text.trim().to_string())
-        .find(|text| !text.is_empty())
+    let text = assistant_text_from_turn_summary(summary);
+    (!text.is_empty()).then_some(text)
 }
 
 fn assistant_message_text(message: &ConversationMessage) -> String {
@@ -4869,16 +4981,70 @@ fn format_hook_message(result: &HookRunResult, fallback: &str) -> String {
 fn announce_tool_results(
     listener: &mut Option<Box<dyn FnMut(&ContentBlock) + Send>>,
     results: &[ContentBlock],
-    announced: &mut usize,
 ) {
     if let Some(listener) = listener.as_mut() {
-        for block in results.iter().skip(*announced) {
+        for block in results {
             if matches!(block, ContentBlock::ToolResult { .. }) {
                 listener(block);
             }
         }
     }
-    *announced = results.len();
+}
+
+// Older builds persisted delivery controls as user messages and appended
+// notices to tool results. Keep the audit log intact. Match only the exact
+// generated forms, never user prose that quotes or mentions a checkpoint.
+fn is_legacy_delivery_control(message: &ConversationMessage) -> bool {
+    message.role == MessageRole::User
+        && matches!(message.blocks.as_slice(), [ContentBlock::Text { text }]
+            if text == DELIVERY_CHECKPOINT_TOOL_RESULT)
+}
+
+pub(crate) fn historical_tool_output(output: &str) -> &str {
+    if matches!(output, DELIVERY_CHECKPOINT_NEW_WORK_REFUSED | DELIVERY_CHECKPOINT_SAVES_USED) {
+        return "This tool did not run because a previous turn had reached its limit.";
+    }
+    if let Some(prefix) = output.strip_suffix(BUDGET_NOTICE_SUFFIX) {
+        let (body, note) = prefix.rsplit_once("\n\n").unwrap_or(("", prefix));
+        if note.starts_with(BUDGET_NOTICE_PREFIX) {
+            return body;
+        }
+    }
+    output
+}
+
+fn project_legacy_delivery_controls(messages: &mut Vec<ConversationMessage>) {
+    let Some(turn_start) = messages.iter().rposition(|message| {
+        message.role == MessageRole::User && !crate::compact::is_internal_user_message(message)
+    }) else {
+        return;
+    };
+    let mut previous_was_tool = false;
+    let mut index = 0;
+    messages.retain_mut(|message| {
+        index += 1;
+        if index > turn_start {
+            return true;
+        }
+        let expired = previous_was_tool && is_legacy_delivery_control(message);
+        previous_was_tool = message.role == MessageRole::Tool;
+        if previous_was_tool {
+            for block in &mut message.blocks {
+                if let ContentBlock::ToolResult { output, .. } = block {
+                    let projected = historical_tool_output(output);
+                    if projected != output {
+                        *output = projected.to_owned();
+                    }
+                }
+            }
+        }
+        !expired
+    });
+}
+
+fn is_evidence_refusal(output: &str) -> bool {
+    output.contains("no_new_evidence_loop") && serde_json::from_str::<serde_json::Value>(output)
+        .is_ok_and(|v| v["status"] == "blocked" && v["reason"] == "no_new_evidence_loop")
 }
 
 fn append_tool_result_note(output: String, note: &str) -> String {

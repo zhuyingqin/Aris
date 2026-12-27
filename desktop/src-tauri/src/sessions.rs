@@ -2096,6 +2096,9 @@ fn chat_ui_session_review_checkpoint(session: &Value) -> (Option<String>, bool) 
     let assistant_complete = turns.last().is_some_and(|turn| {
         turn.get("role").and_then(Value::as_str) == Some("assistant")
             && turn.get("streaming").and_then(Value::as_bool) != Some(true)
+            && turn.get("stopped").and_then(Value::as_bool) != Some(true)
+            && turn.get("error").and_then(Value::as_str).is_none_or(str::is_empty)
+            && turn.get("outcome").and_then(Value::as_str).is_none_or(|s| s == "completed")
     });
     (latest_user_turn_id, assistant_complete)
 }
