@@ -20,7 +20,9 @@ import {
 import type { ChatSession } from "../chat/types";
 import { useStore, type Language } from "../store";
 import { tr } from "../language";
+import { isMacOS } from "../platform";
 import { SvgIcon } from "../SvgIcon";
+import { confirmDialog } from "../ui/appDialog";
 import type {
   ChatModelOption,
   MailAccount,
@@ -908,7 +910,7 @@ export default function ScheduledTasks({
   };
 
   const handleDelete = async () => {
-    if (!selectedTask || !window.confirm(copy.deleteConfirm(selectedTask.title || selectedTask.id))) return;
+    if (!selectedTask || !(await confirmDialog({ message: copy.deleteConfirm(selectedTask.title || selectedTask.id), tone: "danger" }))) return;
     setBusy(true);
     try {
       await scheduledTaskDelete(selectedTask.id);
@@ -1075,11 +1077,12 @@ export default function ScheduledTasks({
                   <SvgIcon name="notebook" size={28} />
                 </div>
                 <div className="sched-empty-title">{query ? copy.filterEmpty : copy.emptyTasksTitle}</div>
-                <p className="sched-empty-sub">{copy.emptyTasksSubtitle}</p>
+                {/* Creating a task is already offered by the toolbar and the
+                    editor's empty state; offer the other way in instead. */}
                 {!query && (
-                  <button className="sched-empty-btn" disabled={!canCreate} onClick={selectNew} type="button">
-                    <SvgIcon name="plus" size={13} />
-                    <span>{copy.createTask}</span>
+                  <button className="sched-empty-btn" disabled={!canCreate} onClick={() => setPane("templates")} type="button">
+                    <SvgIcon name="lightning" size={13} />
+                    <span>{copy.tabTemplates}</span>
                   </button>
                 )}
               </div>
@@ -1149,7 +1152,7 @@ export default function ScheduledTasks({
                 <div className="sched-no-sel-icon">
                   <SvgIcon name="lightning" size={36} />
                 </div>
-                <h3>{copy.selectOrCreate}</h3>
+                <h3>{tasks.length === 0 ? copy.emptyTasksTitle : copy.selectOrCreate}</h3>
                 <p>{canCreate ? copy.emptyTasksSubtitle : copy.needSavedChat}</p>
                 {canCreate && (
                   <button className="sched-btn primary" onClick={selectNew} type="button">
@@ -1704,7 +1707,7 @@ export default function ScheduledTasks({
                       <>
                         <SvgIcon name="check" size={14} />
                         <span>{selectedTask ? copy.saveChangesButton : copy.createTaskButton}</span>
-                        <span className="sched-btn-shortcut">Ctrl+S</span>
+                        <span className="sched-btn-shortcut">{isMacOS() ? "⌘S" : "Ctrl+S"}</span>
                       </>
                     )}
                   </button>

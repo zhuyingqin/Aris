@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiteratureLibrary, LiteraturePaper } from "../literatureTypes";
 
 const mocks = vi.hoisted(() => ({
+  literaturePreferences: vi.fn(),
+  literatureSetPreferences: vi.fn(),
+  literatureRenameAttachments: vi.fn(),
   literatureLoad: vi.fn(),
   literatureLibraryModel: vi.fn(),
   literatureStorageStatus: vi.fn(),
@@ -21,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   literatureImportPdfAsRecord: vi.fn(),
   literatureOcrCancel: vi.fn(),
   literatureApplyDelta: vi.fn(),
+  literatureTrashItems: vi.fn(),
   literatureRestoreItems: vi.fn(),
   literatureUpdateCollections: vi.fn(),
   literatureUpdateItem: vi.fn(),
@@ -35,8 +39,6 @@ const mocks = vi.hoisted(() => ({
   literatureAttachmentReadText: vi.fn(),
   literatureExportBibliography: vi.fn(),
   literatureWriteBibliographyExport: vi.fn(),
-  literatureReadAnnotationExport: vi.fn(),
-  literatureWriteAnnotationExport: vi.fn(),
   literatureLlm: vi.fn(),
   literatureReviewLlm: vi.fn(),
   literatureLlmVision: vi.fn(),
@@ -48,7 +50,6 @@ const mocks = vi.hoisted(() => ({
   literatureRagIndexLibrary: vi.fn(),
   literatureRagStatus: vi.fn(),
   literatureRagCards: vi.fn(),
-  literatureRagSearch: vi.fn(),
   knowledgeRetrievalCardsBuild: vi.fn(),
   projectRagSearch: vi.fn(),
   projectRagAnswer: vi.fn(),
@@ -61,6 +62,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../api/tauri", () => ({
   isTauri: () => true,
+  literaturePreferences: mocks.literaturePreferences,
+  literatureSetPreferences: mocks.literatureSetPreferences,
+  literatureRenameAttachments: mocks.literatureRenameAttachments,
   literatureLoad: mocks.literatureLoad,
   literatureLibraryModel: mocks.literatureLibraryModel,
   literatureStorageStatus: mocks.literatureStorageStatus,
@@ -76,6 +80,7 @@ vi.mock("../../api/tauri", () => ({
   literatureImportPdfAsRecord: mocks.literatureImportPdfAsRecord,
   literatureOcrCancel: mocks.literatureOcrCancel,
   literatureApplyDelta: mocks.literatureApplyDelta,
+  literatureTrashItems: mocks.literatureTrashItems,
   literatureRestoreItems: mocks.literatureRestoreItems,
   literatureUpdateCollections: mocks.literatureUpdateCollections,
   literatureUpdateItem: mocks.literatureUpdateItem,
@@ -90,8 +95,6 @@ vi.mock("../../api/tauri", () => ({
   literatureAttachmentReadText: mocks.literatureAttachmentReadText,
   literatureExportBibliography: mocks.literatureExportBibliography,
   literatureWriteBibliographyExport: mocks.literatureWriteBibliographyExport,
-  literatureReadAnnotationExport: mocks.literatureReadAnnotationExport,
-  literatureWriteAnnotationExport: mocks.literatureWriteAnnotationExport,
   literatureLlm: mocks.literatureLlm,
   literatureReviewLlm: mocks.literatureReviewLlm,
   literatureLlmVision: mocks.literatureLlmVision,
@@ -101,7 +104,6 @@ vi.mock("../../api/tauri", () => ({
   literatureRagIndexLibrary: mocks.literatureRagIndexLibrary,
   literatureRagStatus: mocks.literatureRagStatus,
   literatureRagCards: mocks.literatureRagCards,
-  literatureRagSearch: mocks.literatureRagSearch,
   knowledgeRetrievalCardsBuild: mocks.knowledgeRetrievalCardsBuild,
   projectRagSearch: mocks.projectRagSearch,
   projectRagAnswer: mocks.projectRagAnswer,
@@ -364,6 +366,9 @@ beforeEach(() => {
   mocks.literatureDuplicateCandidates.mockReset().mockResolvedValue([]);
   mocks.literatureMergeDuplicates.mockReset().mockResolvedValue({ primaryRecordId: "arxiv:1111.00001" });
   mocks.literatureImportPdfAsRecord.mockReset().mockResolvedValue({ record: { recordId: "arxiv:1111.00001" } });
+  mocks.literatureTrashItems.mockReset().mockResolvedValue({
+    projection: { ...fixtureLibrary(), papers: [], trash: fixtureLibrary().papers },
+  });
   mocks.literatureRestoreItems.mockReset().mockResolvedValue({
     projection: fixtureLibrary(),
   });
@@ -424,8 +429,6 @@ beforeEach(() => {
     mimeType: "text/csv",
   });
   mocks.literatureAttachmentOpen.mockReset().mockResolvedValue(undefined);
-  mocks.literatureReadAnnotationExport.mockReset().mockResolvedValue({ annotations: [], notes: [] });
-  mocks.literatureWriteAnnotationExport.mockReset().mockResolvedValue(undefined);
   // Default: no executor configured, so screening/brief fall back to the
   // offline heuristic. Individual tests opt into the LLM path.
   mocks.literatureLlm.mockReset().mockRejectedValue(new Error("no executor configured"));
@@ -519,7 +522,6 @@ beforeEach(() => {
       },
     }],
   });
-  mocks.literatureRagSearch.mockReset().mockResolvedValue({ query: "", results: [] });
   mocks.knowledgeRetrievalCardsBuild.mockReset().mockResolvedValue({
     attempted: 2,
     generated: 2,
@@ -566,6 +568,74 @@ async function generateBriefForTest(paperId: string) {
 }
 
 describe("Literature library", () => {
+  describe("in-place settings", () => {
+    beforeEach(() => {
+      // jsdom has the dialog element, but not the native top layer.
+      HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+      HTMLDialogElement.prototype.close ??= function () { this.open = false; };
+      mocks.literaturePreferences.mockReset().mockResolvedValue({ attachmentNameTemplate: "{title}", renameAttachmentsOnImport: false });
+      mocks.literatureSetPreferences.mockReset().mockImplementation(async (prefs) => prefs);
+      mocks.literatureRenameAttachments.mockReset();
+    });
+
+    it("keeps the library filter and discards unsaved edits from either launcher", async () => {
+      const user = userEvent.setup();
+      render(<Literature />);
+      const search = await screen.findByRole("textbox", { name: "筛选论文" });
+      fireEvent.change(search, { target: { value: "Grounded" } });
+      const launchers = screen.getAllByRole("button", { name: "文献库设置" });
+      expect(launchers).toHaveLength(2);
+      for (const launcher of launchers) {
+        await user.click(launcher);
+        const panel = within(await screen.findByRole("dialog", { name: "文献库设置" }));
+        const template = await panel.findByLabelText("命名模板") as HTMLInputElement;
+        expect(template.value).toBe("{title}");
+        template.setSelectionRange(0, 7);
+        await user.click(panel.getByRole("button", { name: "作者" }));
+        expect(template.value).toBe("{creator}");
+        expect(panel.getByText("Sutton.pdf")).toBeTruthy();
+        await user.click(panel.getByRole("button", { name: "取消" }));
+        expect(document.activeElement).toBe(launcher);
+        expect(useStore.getState().tab).toBe("literature");
+        expect(search).toHaveProperty("value", "Grounded");
+      }
+      expect(mocks.literatureSetPreferences).not.toHaveBeenCalled();
+    });
+
+    it("saves a single draft before preview and only renames after confirmation", async () => {
+      const user = userEvent.setup();
+      mocks.literatureRenameAttachments.mockImplementation(async (_, dryRun) => ({ dryRun, skipped: [],
+        renamed: [{ recordId: "record-1", attachmentId: "1", from: "old.pdf", to: "1998.pdf" }] }));
+      render(<Literature />);
+      await user.click(screen.getAllByRole("button", { name: "文献库设置" })[0]);
+      const panel = within(screen.getByRole("dialog"));
+      fireEvent.change(await panel.findByLabelText("命名模板"), { target: { value: "{year}" } });
+      await user.click(panel.getByRole("switch"));
+      await user.click(panel.getByRole("button", { name: "保存并预览重命名" }));
+      expect(mocks.literatureSetPreferences.mock.calls[0][0]).toEqual({ attachmentNameTemplate: "{year}", renameAttachmentsOnImport: true });
+      expect(await panel.findByText("old.pdf")).toBeTruthy();
+      expect(mocks.literatureRenameAttachments.mock.calls.map((args) => args[1])).toEqual([true]);
+      await user.click(panel.getByRole("button", { name: "确认重命名" }));
+      expect(await panel.findByText("已重命名 1 个附件。")).toBeTruthy();
+      expect(mocks.literatureRenameAttachments.mock.calls[1].slice(0, 2)).toEqual([["record-1"], false]);
+    });
+
+    it("keeps a failed draft editable without previewing stale settings", async () => {
+      const user = userEvent.setup();
+      mocks.literatureSetPreferences.mockRejectedValueOnce(new Error("Save failed"));
+      render(<Literature />);
+      await user.click(screen.getAllByRole("button", { name: "文献库设置" })[0]);
+      const panel = within(screen.getByRole("dialog"));
+      fireEvent.change(await panel.findByLabelText("命名模板"), { target: { value: "{year}" } });
+      await user.click(panel.getByRole("button", { name: "保存并预览重命名" }));
+      expect(await panel.findByRole("alert")).toBeTruthy();
+      expect(panel.getByLabelText("命名模板")).toHaveProperty("value", "{year}");
+      expect(mocks.literatureRenameAttachments).not.toHaveBeenCalled();
+      await user.click(panel.getByRole("button", { name: "保存设置" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
   it("opens a workflow-owned corpus as a bounded library view", async () => {
     const user = userEvent.setup();
     const outsidePaper: LiteraturePaper = {
@@ -1120,7 +1190,7 @@ describe("Literature library", () => {
     expect(mocks.literatureLoad).toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "状态" }));
     expect(screen.getByRole("button", { name: "收件箱 1" })).toBeTruthy();
-    expect(screen.getByText("1 paper · 0 PDFs")).toBeTruthy();
+    expect(screen.getByText("1 篇论文 · 0 份 PDF")).toBeTruthy();
   });
 
   it("shows a PDF import while it runs and cancels it as canceled, not failed", async () => {
@@ -1154,9 +1224,10 @@ describe("Literature library", () => {
 
     await user.click(screen.getByRole("button", { name: "添加文献" }));
     const addMenu = screen.getByRole("menu", { name: "添加文献" });
-    expect(within(addMenu).getAllByRole("menuitem")).toHaveLength(4);
+    expect(within(addMenu).getAllByRole("menuitem")).toHaveLength(5);
     expect(within(addMenu).getByRole("menuitem", { name: /导入 PDF/ })).toBeTruthy();
     expect(within(addMenu).getByRole("menuitem", { name: /导入文献库/ })).toBeTruthy();
+    expect(within(addMenu).getByRole("menuitem", { name: /从 Zotero 导入/ })).toBeTruthy();
     expect(within(addMenu).getByRole("menuitem", { name: /添加 DOI/ })).toBeTruthy();
     await user.click(within(addMenu).getByRole("menuitem", { name: /新建条目/ }));
     const dialog = screen.getByRole("dialog", { name: "新建文献条目" });
@@ -1170,7 +1241,7 @@ describe("Literature library", () => {
       title: "Manual local reference",
       creators: [{ name: "Ada Lovelace" }],
       tags: [],
-    }));
+    }, null));
   });
 
   it("clears the paper filter immediately from the list toolbar", async () => {
@@ -1266,6 +1337,7 @@ describe("Literature library", () => {
       expect.objectContaining({
         fields: expect.objectContaining({ rating: "4" }),
       }),
+      null,
     ));
     await user.click(screen.getByRole("button", { name: "清除评分" }));
     await user.selectOptions(
@@ -1279,6 +1351,7 @@ describe("Literature library", () => {
           expect.objectContaining({ tag: "reading", color: "#ef4444" }),
         ]),
       }),
+      null,
     ));
 
     await user.click(screen.getByRole("tab", { name: "相关" }));
@@ -1349,7 +1422,7 @@ describe("Literature library", () => {
     await user.click(within(screen.getByRole("region", { name: "文献详情" })).getByRole("button", { name: "更多操作" }));
     await user.click(screen.getByRole("menuitem", { name: "清除选择" }));
 
-    expect(screen.getByText("Select a paper to open it here.")).toBeTruthy();
+    expect(screen.getByText("选择一篇论文以在此处打开。")).toBeTruthy();
   });
 
   it("assigns and removes a paper from a collection in the Files tab", async () => {
@@ -1477,8 +1550,9 @@ describe("Literature library", () => {
     expect(mocks.literatureDownloadPdf).toHaveBeenCalledWith(
       "https://arxiv.org/pdf/1111.00001.pdf",
       "1111.00001.pdf",
+      null,
     );
-    expect(screen.getByText("1 paper · 1 PDF")).toBeTruthy();
+    expect(screen.getByText("1 篇论文 · 1 份 PDF")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "状态" }));
     expect(screen.getByRole("button", { name: "已下载 1" })).toBeTruthy();
   });
@@ -1496,6 +1570,7 @@ describe("Literature library", () => {
     expect(mocks.literatureImportPdf).toHaveBeenCalledWith(
       "C:/Users/researcher/selected.pdf",
       "1111.00001.pdf",
+      null,
     );
     expect(useLiteratureStore.getState().library.papers[0].pdf).toMatchObject({
       status: "downloaded",
@@ -1762,7 +1837,7 @@ describe("Literature library", () => {
         "supplement",
       );
     });
-    expect(mocks.literatureImportAttachment).toHaveBeenCalledWith("C:/Users/researcher/supplement.csv");
+    expect(mocks.literatureImportAttachment).toHaveBeenCalledWith("C:/Users/researcher/supplement.csv", null);
     expect(useLiteratureStore.getState().library.papers[0].attachments).toEqual([
       expect.objectContaining({ kind: "supplement", path: "papers/attachments/123-supplement.csv" }),
     ]);
@@ -1827,6 +1902,7 @@ describe("Literature library", () => {
     expect(mocks.literatureUpdateRelations).toHaveBeenCalledWith(
       library.papers[0].id,
       expect.objectContaining({ pdf: expect.objectContaining({ path: "papers/relinked.pdf" }) }),
+      null,
     );
   });
 
@@ -2163,13 +2239,10 @@ describe("Literature library", () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(screen.getByRole("status").textContent).toContain("已将 1 篇移入回收站");
     expect(screen.getByText("从第一篇文献开始")).toBeTruthy();
-    await waitFor(() => expect(mocks.literatureApplyDelta).toHaveBeenCalled(), {
+    await waitFor(() => expect(mocks.literatureTrashItems).toHaveBeenCalledWith(["arxiv:1111.00001"], null), {
       timeout: 2000,
     });
-    const saved = mocks.literatureApplyDelta.mock.calls[
-      mocks.literatureApplyDelta.mock.calls.length - 1
-    ]?.[0] as { hidePaperIds: string[] };
-    expect(saved.hidePaperIds).toEqual(["arxiv:1111.00001"]);
+    expect(mocks.literatureApplyDelta).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "状态" }));
     await user.click(screen.getByRole("button", { name: "回收站 1" }));
@@ -2177,7 +2250,7 @@ describe("Literature library", () => {
     await user.click(screen.getByRole("checkbox", { name: "选择 Persisted Paper on Grounded Reading" }));
     await user.click(within(screen.getByRole("toolbar", { name: "批量操作" })).getByRole("button", { name: "恢复" }));
     await waitFor(() =>
-      expect(mocks.literatureRestoreItems).toHaveBeenCalledWith(["arxiv:1111.00001"]),
+      expect(mocks.literatureRestoreItems).toHaveBeenCalledWith(["arxiv:1111.00001"], null),
     );
     expect(confirm).not.toHaveBeenCalled();
   });
@@ -2246,6 +2319,26 @@ describe("Literature library", () => {
     };
     expect(saved.hidePaperIds).toEqual([fixturePaper.id]);
     expect(saved.projectionMetadata?.hiddenSearchRunIds).toEqual(["run-grounded"]);
+  });
+
+  it("filters long saved search lists by name or query without changing the library", async () => {
+    const library = fixtureLibrary();
+    library.searches = Array.from({ length: 8 }, (_, index) => ({
+      id: `saved-${index}`, name: `Topic ${index}`, query: `Catalyst ${index}`,
+      sources: ["scopus"], ranAt: "2026-06-03T00:00:00.000Z", resultCount: 1, newCount: 1,
+    }));
+    mocks.literatureLoad.mockResolvedValue(library);
+    render(<Literature />);
+    const filter = await screen.findByLabelText("筛选已保存的搜索…");
+    fireEvent.change(filter, { target: { value: "catalyst 3" } });
+    expect(screen.getByText("Topic 3")).toBeTruthy();
+    expect(screen.queryByText("Topic 2")).toBeNull();
+    fireEvent.change(filter, { target: { value: "topic 2" } });
+    expect(screen.getByText("Topic 2")).toBeTruthy();
+    fireEvent.change(filter, { target: { value: "missing" } });
+    expect(screen.getByText("没有匹配的搜索")).toBeTruthy();
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(document.querySelectorAll(".lit-search-row")).toHaveLength(8);
   });
 
   it("deletes a saved search from the inline action and reports the result", async () => {
@@ -2402,6 +2495,24 @@ describe("Literature library", () => {
       '/research-lit "Persisted Paper on Grounded Reading"',
     );
     expect(useStore.getState().tab).toBe("chat");
+  });
+
+  it("refreshes on an approved Agent trash before chat ends but not on preview", async () => {
+    render(<Literature />);
+    await screen.findAllByText("Persisted Paper on Grounded Reading");
+    const result = (applied: boolean) => chatToolResultHandler?.({
+      name: "LiteratureLibraryManage",
+      output: JSON.stringify({ action: "trash", count: 1, applied }),
+      isError: false,
+    });
+    await act(async () => { result(false); });
+    expect(mocks.literatureLoad).toHaveBeenCalledTimes(1);
+    const library = fixtureLibrary();
+    mocks.literatureLoad.mockResolvedValue({ ...library, papers: [], trash: library.papers });
+    await act(async () => { result(true); });
+    await waitFor(() => expect(useLiteratureStore.getState().library.papers).toHaveLength(0));
+    expect(useLiteratureStore.getState().library.trash?.[0].id).toBe(library.papers[0].id);
+    expect(useLiteratureStore.getState().loaded).toBe(true);
   });
 
   it("reloads the library after a chat turn ends (skill upserts land)", async () => {
@@ -3302,7 +3413,7 @@ describe("Literature library", () => {
       expect(notice.textContent).toContain("已将 1 篇移入回收站");
 
       await user.click(within(notice).getByRole("button", { name: "撤销" }));
-      await waitFor(() => expect(mocks.literatureRestoreItems).toHaveBeenCalledWith([expect.any(String)]));
+      await waitFor(() => expect(mocks.literatureRestoreItems).toHaveBeenCalledWith([expect.any(String)], null));
       expect(screen.queryByText("已将 1 篇移入回收站")).toBeNull();
     });
 

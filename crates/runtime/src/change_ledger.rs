@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::event_sink::now_iso8601;
 use crate::file_ops::StructuredPatchHunk;
+use crate::patch::{self, PatchBounds};
 use crate::paths::workspace_root_from_env;
 
 const CHANGE_LEDGER_DIR_NAME: &str = "changes";
@@ -17,6 +18,11 @@ const DEFAULT_SESSION_ID: &str = "local";
 pub(crate) const MAX_REVERT_BLOB_BYTES: usize = 2_000_000;
 const MAX_LEDGER_PATCH_LINES: usize = 400;
 const MAX_LEDGER_PATCH_LINE_CHARS: usize = 1_000;
+const LEDGER_PATCH_BOUNDS: PatchBounds = PatchBounds {
+    max_lines: MAX_LEDGER_PATCH_LINES,
+    max_line_chars: MAX_LEDGER_PATCH_LINE_CHARS,
+    omitted_note: ledger_patch_omitted_note,
+};
 const MAX_LEDGER_DIFF_CHARS: usize = 64_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1125,139 +1131,15 @@ fn compact_ledger_diff(diff: &str) -> String {
 }
 
 fn make_patch(original: &str, updated: &str) -> Vec<StructuredPatchHunk> {
-    if original == updated {
-        return Vec::new();
-    }
-
-    let original_lines = original.lines().collect::<Vec<_>>();
-    let updated_lines = updated.lines().collect::<Vec<_>>();
-    let mut start = 0usize;
-    while start < original_lines.len()
-        && start < updated_lines.len()
-        && original_lines[start] == updated_lines[start]
-    {
-        start += 1;
-    }
-
-    let mut old_end = original_lines.len();
-    let mut new_end = updated_lines.len();
-    while old_end > start
-        && new_end > start
-        && original_lines[old_end - 1] == updated_lines[new_end - 1]
-    {
-        old_end -= 1;
-        new_end -= 1;
-    }
-
-    let lines = bounded_ledger_patch_lines(
-        &original_lines[start..old_end],
-        &updated_lines[start..new_end],
-    );
-
-    vec![StructuredPatchHunk {
-        old_start: start + 1,
-        old_lines: old_end.saturating_sub(start),
-        new_start: start + 1,
-        new_lines: new_end.saturating_sub(start),
-        lines,
-    }]
-}
-
-fn bounded_ledger_patch_lines(removed: &[&str], added: &[&str]) -> Vec<String> {
-    let total = removed.len().saturating_add(added.len());
-    if total <= MAX_LEDGER_PATCH_LINES {
-        return removed
-            .iter()
-            .map(|line| compact_ledger_patch_line('-', line))
-            .chain(
-                added
-                    .iter()
-                    .map(|line| compact_ledger_patch_line('+', line)),
-            )
-            .collect();
-    }
-    let head = MAX_LEDGER_PATCH_LINES / 4;
-    let tail = MAX_LEDGER_PATCH_LINES / 4;
-    let captured_removed = removed.len().min(head + tail);
-    let captured_added = added.len().min(head + tail);
-    let mut lines = Vec::with_capacity(captured_removed + captured_added + 1);
-    extend_ledger_patch_side(&mut lines, '-', removed, head, tail);
-    lines.push(format!(
-        " [SomniQ omitted {} changed lines; exact before/after hashes remain recorded.]",
-        total.saturating_sub(captured_removed + captured_added)
-    ));
-    extend_ledger_patch_side(&mut lines, '+', added, head, tail);
-    lines
-}
-
-fn extend_ledger_patch_side(
-    output: &mut Vec<String>,
-    prefix: char,
-    lines: &[&str],
-    head: usize,
-    tail: usize,
-) {
-    if lines.len() <= head + tail {
-        output.extend(
-            lines
-                .iter()
-                .map(|line| compact_ledger_patch_line(prefix, line)),
-        );
-        return;
-    }
-    output.extend(
-        lines
-            .iter()
-            .take(head)
-            .map(|line| compact_ledger_patch_line(prefix, line)),
-    );
-    output.extend(
-        lines[lines.len() - tail..]
-            .iter()
-            .map(|line| compact_ledger_patch_line(prefix, line)),
-    );
-}
-
-fn compact_ledger_patch_line(prefix: char, line: &str) -> String {
-    let total = line.chars().count();
-    if total <= MAX_LEDGER_PATCH_LINE_CHARS {
-        return format!("{prefix}{line}");
-    }
-    let preview = line
-        .chars()
-        .take(MAX_LEDGER_PATCH_LINE_CHARS)
-        .collect::<String>();
-    format!("{prefix}{preview}… [line compacted from {total} chars]")
+    patch::make_patch(original, updated, &LEDGER_PATCH_BOUNDS)
 }
 
 fn make_unified_diff(file_path: &str, original: &str, updated: &str) -> String {
-    let hunks = make_patch(original, updated);
-    if hunks.is_empty() {
-        return String::new();
-    }
-
-    let mut diff = format!("--- {file_path}\n+++ {file_path}");
-    for hunk in hunks {
-        diff.push('\n');
-        diff.push_str(&format!(
-            "@@ -{} +{} @@",
-            unified_range(hunk.old_start, hunk.old_lines),
-            unified_range(hunk.new_start, hunk.new_lines),
-        ));
-        for line in hunk.lines {
-            diff.push('\n');
-            diff.push_str(&line);
-        }
-    }
-    diff
+    patch::make_unified_diff(file_path, original, updated, &LEDGER_PATCH_BOUNDS)
 }
 
-fn unified_range(start: usize, lines: usize) -> String {
-    if lines == 1 {
-        start.to_string()
-    } else {
-        format!("{start},{lines}")
-    }
+fn ledger_patch_omitted_note(omitted: usize) -> String {
+    format!(" [SomniQ omitted {omitted} changed lines; exact before/after hashes remain recorded.]")
 }
 
 #[cfg(test)]

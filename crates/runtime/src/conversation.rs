@@ -1,3 +1,4 @@
+use crate::data_script::{Outcome as ScriptOutcome, Scratch, ScriptCall, ScriptTool};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use std::sync::{
@@ -14,9 +15,11 @@ use crate::compact::{
 };
 use crate::config::RuntimeFeatureConfig;
 use crate::event_sink::{
-    now_iso8601, EventSink, EventType, NoopEventSink, RuntimeEvent, TurnOutcome,
+    now_iso8601, CompactionPhase, EventSink, EventType, NoopEventSink, RuntimeEvent, TurnOutcome,
 };
-use crate::evidence_ledger::{evidence_guard_mode, EvidenceGuardMode, EvidenceLedger};
+use crate::evidence_ledger::{
+    evidence_guard_mode, EvidenceGuardMode, EvidenceLedger, EvidenceNovelty,
+};
 use crate::file_ops::ReadImageOutput;
 use crate::hooks::{HookRunResult, HookRunner};
 use crate::permissions::{PermissionOutcome, PermissionPolicy, PermissionPrompter};
@@ -25,6 +28,7 @@ use crate::retrieval_guard::{
 };
 use crate::session::{ContentBlock, ConversationMessage, MessageRole, Session};
 use crate::task_plan::{is_plan_continuation_request, TaskPlanCompletion};
+use crate::turn_progress::TurnProgress;
 use crate::usage::{TokenUsage, UsageTracker};
 use sha2::{Digest, Sha256};
 
@@ -33,24 +37,34 @@ const AUTO_COMPACTION_THRESHOLD_ENV_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_INPUT_
 const DEFAULT_CONTEXT_COMPACTION_ESTIMATED_TOKENS_THRESHOLD: usize = 150_000;
 const CONTEXT_COMPACTION_THRESHOLD_ENV_VAR: &str = "ARIS_CONTEXT_COMPACT_TOKENS";
 const MAIN_LINE_CHECK_ENV_VAR: &str = "ARIS_MAIN_LINE_CHECK";
-/// Ordinary interactive Chat should deliver before an autonomous work-task
-/// budget would be appropriate. The desktop explicitly restores the larger
-/// autonomous limits for Work Tasks and controller-driven workflow turns.
-const DEFAULT_MAX_TURN_ITERATIONS: usize = 40;
+// Interactive hard limits are opt-in. Elapsed time and useful steps are
+// progress observations, not a reason to withdraw tools from a working turn.
 const MAX_TURN_ITERATIONS_ENV_VAR: &str = "ARIS_MAX_TURN_ITERATIONS";
-/// Wall-clock a turn may occupy. Iteration count alone does not bound this: a
-/// handful of long tool calls can hold a turn open for hours, and the model has
-/// no sense of elapsed time at all. `0` in either env var disables that budget.
-const DEFAULT_MAX_TURN_SECONDS: u64 = 20 * 60;
 const MAX_TURN_SECONDS_ENV_VAR: &str = "ARIS_MAX_TURN_SECONDS";
 const DEFAULT_AUTONOMOUS_MAX_TURN_ITERATIONS: usize = 300;
 const AUTONOMOUS_MAX_TURN_ITERATIONS_ENV_VAR: &str = "ARIS_AUTONOMOUS_MAX_TURN_ITERATIONS";
 const DEFAULT_AUTONOMOUS_MAX_TURN_SECONDS: u64 = 2 * 60 * 60;
 const AUTONOMOUS_MAX_TURN_SECONDS_ENV_VAR: &str = "ARIS_AUTONOMOUS_MAX_TURN_SECONDS";
-const MAX_DELIVERY_CHECKPOINT_ATTEMPTS: usize = 2;
+/// Model requests a turn may still make after its delivery checkpoint: one to
+/// save what it has, one more if a save needs a second step, one to deliver.
+const MAX_DELIVERY_CHECKPOINT_ATTEMPTS: usize = 3;
+/// Tool calls allowed after the checkpoint, only to save work the turn already
+/// has (write a file, record data through a plugin, update the plan). A
+/// checkpoint that refused every tool once landed between verifying results
+/// and writing them, and the verified results were lost (debug export 134).
+const MAX_DELIVERY_SAVE_CALLS: usize = 3;
+/// Share of a turn's iteration or time budget after which the model is told,
+/// once, to stop opening new work and save what it has.
+const DELIVERY_NOTICE_RATIO: f64 = 0.8;
 pub(crate) const DELIVERY_CHECKPOINT_PROMPT_PREFIX: &str = "Runtime delivery checkpoint reached.";
+const BUDGET_NOTICE_PREFIX: &str = "Runtime budget notice: this turn has ";
+const BUDGET_NOTICE_SUFFIX: &str = " left before its delivery checkpoint. Do not open new lines of work. Save the results you have already verified now (write or edit files, record data through plugin tools, update TodoWrite); after the checkpoint only a few saving calls are allowed. Unfinished work can continue in a later turn.";
 const DELIVERY_CHECKPOINT_TOOL_RESULT: &str =
-    "Runtime delivery checkpoint reached. Do not call more tools. Deliver the current result, clearly separating completed verification from remaining or unverified work.";
+    "Runtime delivery checkpoint reached. Do not start new work: searching, fetching, shell commands, sub-agents and questions are refused. You may make up to 3 more tool calls only to save results you already have (write or edit a file, record data through a plugin tool, update TodoWrite). Then deliver the current result, clearly separating completed verification from remaining or unverified work.";
+const DELIVERY_CHECKPOINT_NEW_WORK_REFUSED: &str =
+    "Runtime delivery checkpoint: this tool starts new work and is refused. Save the results you already have, then deliver.";
+const DELIVERY_CHECKPOINT_SAVES_USED: &str =
+    "Runtime delivery checkpoint: the allowance for saving is used up. Deliver the current result now.";
 const DELIVERY_CHECKPOINT_PLACEHOLDER: &str =
     "This turn reached its delivery checkpoint. Work completed so far is preserved, but some requested work or verification may remain unfinished.";
 /// Opens the attribution header of a message another agent delivered into a
@@ -148,6 +162,10 @@ struct CompactionFlightKey {
 enum CompactionFlightState {
     Running,
     Finished(SharedCompactionSummary),
+    /// The leader was cancelled before it had an answer. Its "no summary" is
+    /// not one, so waiters try again (one of them as the new leader) instead
+    /// of degrading to the deterministic summary.
+    Abandoned,
 }
 
 #[derive(Debug)]
@@ -180,19 +198,24 @@ struct CompactionFlightLeader {
 
 impl CompactionFlightLeader {
     fn finish(mut self, result: SharedCompactionSummary) -> SharedCompactionSummary {
-        self.publish(result.clone());
+        self.publish(CompactionFlightState::Finished(result.clone()));
         self.published = true;
         result
     }
 
-    fn publish(&self, result: SharedCompactionSummary) {
+    fn abandon(mut self) {
+        self.publish(CompactionFlightState::Abandoned);
+        self.published = true;
+    }
+
+    fn publish(&self, outcome: CompactionFlightState) {
         {
             let mut state = self
                 .flight
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *state = CompactionFlightState::Finished(result);
+            *state = outcome;
             self.flight.ready.notify_all();
         }
         let mut flights = in_flight_compactions()
@@ -210,50 +233,65 @@ impl CompactionFlightLeader {
 impl Drop for CompactionFlightLeader {
     fn drop(&mut self) {
         if !self.published {
-            self.publish(None);
+            self.publish(CompactionFlightState::Finished(None));
         }
     }
 }
 
+/// Run `run` for `key` unless another runtime is already summarizing the same
+/// slice, in which case wait for and share its answer.
+///
+/// `run` returns `None` when it was cancelled; that caller gets `None` back and
+/// anyone waiting on it runs the summary itself.
 fn run_compaction_singleflight(
     key: CompactionFlightKey,
-    run: impl FnOnce() -> SharedCompactionSummary,
-) -> SharedCompactionSummary {
-    let (flight, is_leader) = {
-        let mut flights = in_flight_compactions()
+    run: impl FnOnce() -> Option<SharedCompactionSummary>,
+) -> Option<SharedCompactionSummary> {
+    loop {
+        let (flight, is_leader) = {
+            let mut flights = in_flight_compactions()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(flight) = flights.get(&key) {
+                (Arc::clone(flight), false)
+            } else {
+                let flight = Arc::new(CompactionFlight::new());
+                flights.insert(key.clone(), Arc::clone(&flight));
+                (flight, true)
+            }
+        };
+
+        if is_leader {
+            let leader = CompactionFlightLeader {
+                key,
+                flight,
+                published: false,
+            };
+            return match run() {
+                Some(result) => Some(leader.finish(result)),
+                None => {
+                    leader.abandon();
+                    None
+                }
+            };
+        }
+
+        let mut state = flight
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(flight) = flights.get(&key) {
-            (Arc::clone(flight), false)
-        } else {
-            let flight = Arc::new(CompactionFlight::new());
-            flights.insert(key.clone(), Arc::clone(&flight));
-            (flight, true)
-        }
-    };
-
-    if is_leader {
-        return CompactionFlightLeader {
-            key,
-            flight,
-            published: false,
-        }
-        .finish(run());
-    }
-
-    let mut state = flight
-        .state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    loop {
-        match &*state {
-            CompactionFlightState::Running => {
-                state = flight
-                    .ready
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match &*state {
+                CompactionFlightState::Running => {
+                    state = flight
+                        .ready
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                CompactionFlightState::Finished(result) => return Some(result.clone()),
+                // The abandoned flight is already out of the table.
+                CompactionFlightState::Abandoned => break,
             }
-            CompactionFlightState::Finished(result) => return result.clone(),
         }
     }
 }
@@ -296,6 +334,10 @@ pub trait ApiClient {
     /// default keeps providers without session-aware transport unchanged.
     fn set_session_id(&mut self, _session_id: &str) {}
 
+    /// Opaque per-window affinity hint for adapters whose default cache key
+    /// depends on the first user message. Never changes the request content.
+    fn set_prompt_cache_scope(&mut self, _scope: u128) {}
+
     /// Ask providers that only cache up to explicitly marked blocks to mark
     /// the stable part of the final user message: its first block (a shared
     /// preamble) and every block except the last (reusable evidence). Used by
@@ -313,6 +355,13 @@ pub trait ApiClient {
     /// Default no-op for stateless clients (Anthropic uses thinking blocks
     /// in the session itself; no out-of-band cache).
     fn on_session_compacted(&mut self, _removed_count: usize) {}
+
+    /// Optional lightweight clone for parallel read-only side requests such as
+    /// Map-phase compaction chunks. Implementations that cannot safely run
+    /// concurrently return `None` and callers fall back to serial execution.
+    fn clone_for_parallel(&self) -> Option<Box<dyn ApiClient + Send>> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,6 +411,29 @@ pub enum ToolMedia {
 }
 
 pub trait ToolExecutor {
+    /// Opt in only in hosts whose entry point handles the isolated worker.
+    fn begin_data_script(&mut self, _id: &str) -> Result<(), ToolError> {
+        Err(ToolError::new("DataScript unavailable in this session"))
+    }
+
+    /// An opted-in local host must explicitly bind file reads to a project.
+    fn script_workspace(&self) -> Option<&std::path::Path> {
+        None
+    }
+
+    fn execute_script_batch(&mut self, calls: &[ScriptCall]) -> Vec<Result<ToolOutput, ToolError>> {
+        calls.iter().map(|call| call.execute(self)).collect()
+    }
+
+    fn execute_script_child(
+        &mut self,
+        id: &str,
+        tool: ScriptTool,
+        input: &str,
+    ) -> Result<ToolOutput, ToolError> {
+        self.execute_output_with_id(id, tool.name(), input)
+    }
+
     fn execute(&mut self, tool_name: &str, input: &str) -> Result<String, ToolError>;
 
     fn execute_output(&mut self, tool_name: &str, input: &str) -> Result<ToolOutput, ToolError> {
@@ -472,6 +544,11 @@ pub trait TurnInputSource: Send {
     /// Commit delivered inputs together with the canonical conversation before
     /// a provider request. Durable mailbox sources acknowledge only after this.
     fn checkpoint(&mut self, _session: &Session) -> Result<(), RuntimeError> { Ok(()) }
+
+    /// In-turn append-only checkpoints, invalidated by compaction or turn end.
+    fn checkpoint_step(&mut self, session: &Session) -> Result<(), RuntimeError> {
+        self.checkpoint(session)
+    }
 }
 
 /// The model-visible form of one delivered input. It is a `User`-role message,
@@ -596,8 +673,8 @@ impl std::error::Error for ToolError {}
 pub struct RuntimeError {
     message: String,
     /// Set when the failure was specifically "model not available on this
-    /// account" (Anthropic 404 `not_found_error`). The CLI reads this to
-    /// fall back from the default Opus 4.8 to 4.7. `new()` leaves it false.
+    /// account" (Anthropic 404 `not_found_error`). The compaction summarizer
+    /// treats it as permanent instead of retrying. `new()` leaves it false.
     model_unavailable: bool,
     /// Set when the provider rejected the request because the prompt exceeds
     /// the model's context window (e.g. a 400 "context window exceeds limit").
@@ -616,8 +693,8 @@ impl RuntimeError {
         }
     }
 
-    /// Construct an error flagged as "model unavailable" so the CLI can
-    /// drive the default-model fallback (Opus 4.8 to 4.7).
+    /// Construct an error flagged as "model unavailable": retrying the same
+    /// model cannot succeed.
     #[must_use]
     pub fn model_unavailable(message: impl Into<String>) -> Self {
         Self {
@@ -674,9 +751,19 @@ pub struct TurnSummary {
     pub iterations: usize,
     pub usage: TokenUsage,
     pub auto_compaction: Option<AutoCompactionEvent>,
+    /// Why the turn reached its delivery checkpoint (`iteration_budget` or
+    /// `duration_budget`), or `None` when it finished on its own. A turn that
+    /// stopped here may have work left, so an unattended run can be resumed
+    /// rather than treated as finished.
+    pub delivery_checkpoint: Option<String>,
+    /// Settlement of the work, not just success of the transport.
+    pub outcome: TurnOutcome,
+    /// First fragment when the closing answer spans a provider length stop.
+    /// None means only the closing message is a delivery, not earlier drafts.
+    pub answer_start: Option<usize>,
 }
 
-/// The visible text of a finished turn: each iteration's answer text, in order.
+/// Only the closing answer, including explicit output-limit continuations.
 ///
 /// Reasoning is used only for the turn's closing message, and only when that
 /// message has no text and requests no tool — the provider that streamed its
@@ -691,7 +778,11 @@ pub fn assistant_text_from_turn_summary(summary: &TurnSummary) -> String {
         .assistant_messages
         .iter()
         .enumerate()
+        .skip(summary.answer_start.unwrap_or(last_index))
         .filter_map(|(index, message)| {
+            if message.blocks.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. })) {
+                return None;
+            }
             let text = message
                 .blocks
                 .iter()
@@ -750,16 +841,28 @@ pub struct ConversationRuntime<C, T> {
     usage_tracker: UsageTracker,
     hook_runner: HookRunner,
     auto_compaction_input_tokens_threshold: u32,
+    early_compaction: bool,
     context_compaction_estimated_tokens_threshold: usize,
     /// Prompt text and tool schemas are sent on every request but are not part
     /// of the persisted session. Include their estimated size in proactive
     /// compaction decisions so the local estimate tracks provider input more
     /// closely.
     context_overhead_estimated_tokens: usize,
+    /// Non-tool-schema portion of `context_overhead_estimated_tokens` (system
+    /// prompt plus any fixed additional overhead).
+    base_context_overhead_estimated_tokens: usize,
+    /// Per-tool serialized schema token estimates keyed by tool name. When
+    /// dynamic tool routing is active, only the currently active tool subset is
+    /// summed into `context_overhead_estimated_tokens`.
+    tool_schema_tokens_by_name: BTreeMap<String, usize>,
+    /// Fixed provider wrapper overhead when at least one tool schema is sent.
+    tool_schema_wrapper_overhead_tokens: usize,
+    schema_budget: Option<usize>,
     event_sink: Box<dyn EventSink>,
     /// Mail from other agents, folded into the turn between provider requests.
     /// See [`TurnInputSource`]. `None` leaves the loop exactly as it was.
     turn_input_source: Option<Box<dyn TurnInputSource>>,
+    usage_listener: Option<Box<dyn FnMut(TokenUsage, Duration) + Send>>,
     /// Optional cheap-model client used to produce a real LLM summary when the
     /// session is compacted. Same concrete type as `api_client` (in practice a
     /// second `ExecutorClient` pointed at a small model). `None` falls back to
@@ -769,6 +872,11 @@ pub struct ConversationRuntime<C, T> {
     /// this runtime. The desktop also remembers it for the rest of the session.
     summarizer_circuit_open: bool,
     summarizer_failure_event_pending: bool,
+    /// A summary request in this turn saw the turn cancelled. The compaction
+    /// is abandoned with the session untouched, and the turn loop treats the
+    /// flag as the Stop it was: the executor clears the process-wide interrupt
+    /// when it reports one, so that flag alone may already read false.
+    compaction_cancelled: bool,
     /// Stable identity used to coalesce concurrent attempts to summarize the
     /// same archived slice. Desktop supplies its real chat/session id; direct
     /// runtimes receive a process-unique fallback to avoid cross-session reuse.
@@ -810,6 +918,10 @@ pub struct ConversationRuntime<C, T> {
     evidence_ledger: EvidenceLedger,
     evidence_guard_mode: EvidenceGuardMode,
     evidence_observed_tool_uses: HashSet<String>,
+    /// Tool results this turn whose evidence the ledger had not seen before:
+    /// what counts as progress for the unfinished-plan check.
+    evidence_new_tool_uses: HashSet<String>,
+    request_context: crate::request_context::RequestContext,
 }
 
 /// A turn's model-visible tool projection, as the caller computes it.
@@ -831,12 +943,17 @@ struct DynamicToolRoutingState {
     active: BTreeSet<String>,
     pinned: BTreeSet<String>,
     max_active: usize,
+    // Only initially visible tools can tie for "never used": activation
+    // touches every new name. A larger position is cheaper to evict.
+    initial_positions: BTreeMap<String, usize>,
     /// Monotonic use counter per tool; absent means "not used yet this turn".
     last_used: BTreeMap<String, u64>,
     tick: u64,
-    /// Exact tools that executed this turn. Only these cross the next turn
-    /// boundary; an unused browser family therefore expires after one turn.
+    /// Executed tools and deferred discoveries carry forward separately.
     used_this_turn: BTreeSet<String>,
+    pending_next_turn: BTreeSet<String>,
+    /// Only a targeted search that actually changes visibility spends this.
+    search_expanded: bool,
 }
 
 impl DynamicToolRoutingState {
@@ -845,36 +962,69 @@ impl DynamicToolRoutingState {
         self.last_used.insert(name.to_string(), self.tick);
     }
 
-    /// Add names to the active set and evict back down to the ceiling.
-    ///
-    /// Returns `(activated, evicted)`. Eviction never touches a pinned tool or
-    /// one activated in this same call, and prefers tools this turn has not
-    /// used; an evicted tool loses only its schema, never its authorization, so
-    /// a later call to it still runs and re-activates it.
+    #[cfg(test)]
     fn activate(&mut self, names: Vec<String>) -> (Vec<String>, Vec<String>) {
+        self.activate_budgeted(names, &BTreeMap::new(), None)
+    }
+
+    /// Admit in request order up to the hard count cap. Pins and admitted
+    /// names survive the soft token budget; evict only optional schemas.
+    fn activate_budgeted(
+        &mut self,
+        names: Vec<String>,
+        costs: &BTreeMap<String, usize>,
+        budget: Option<usize>,
+    ) -> (Vec<String>, Vec<String>) {
+        let mut requested = self.pinned.clone();
         let mut activated = Vec::new();
-        for name in names {
-            if !self.catalog.contains(&name) {
+        let mut expanded = names;
+        if expanded.iter().any(|name| {
+            matches!(name.as_str(), "spawn_agent" | "Agent") && self.catalog.contains(name)
+        }) {
+            expanded.extend(["followup_task", "wait_agent", "list_agents"].map(str::to_owned));
+        }
+        for name in expanded {
+            if !self.catalog.contains(&name) || requested.contains(&name) {
                 continue;
             }
+            if self.max_active > 0 && requested.len() >= self.max_active {
+                break;
+            }
+            requested.insert(name.clone());
             if self.active.insert(name.clone()) {
+                self.pending_next_turn.remove(&name);
                 activated.push(name.clone());
             }
             self.touch(&name);
         }
-        let just_activated = activated.iter().cloned().collect::<BTreeSet<_>>();
+        if activated.is_empty() {
+            return (activated, Vec::new());
+        }
         let mut evicted = Vec::new();
-        while self.max_active > 0 && self.active.len() > self.max_active {
+        while (self.max_active > 0 && self.active.len() > self.max_active)
+            || budget.is_some_and(|cap| {
+                self.active
+                    .iter()
+                    .filter_map(|n| costs.get(n))
+                    .sum::<usize>()
+                    > cap
+            })
+        {
             let victim = self
                 .active
                 .iter()
-                .filter(|name| !self.pinned.contains(*name) && !just_activated.contains(*name))
+                .filter(|name| !requested.contains(*name))
                 .min_by(|left, right| {
                     self.last_used
                         .get(*left)
                         .copied()
                         .unwrap_or_default()
                         .cmp(&self.last_used.get(*right).copied().unwrap_or_default())
+                        .then_with(|| {
+                            self.initial_positions
+                                .get(*right)
+                                .cmp(&self.initial_positions.get(*left))
+                        })
                         .then_with(|| left.cmp(right))
                 })
                 .cloned();
@@ -886,6 +1036,59 @@ impl DynamicToolRoutingState {
             evicted.push(victim);
         }
         (activated, evicted)
+    }
+}
+
+struct ScriptHost<'a, 'p, C, T> {
+    runtime: &'a mut ConversationRuntime<C, T>,
+    parent_id: &'a str,
+    prompter: &'a mut Option<&'p mut dyn PermissionPrompter>,
+    tool_calls: &'a mut usize,
+}
+
+impl<C: ApiClient, T: ToolExecutor> crate::data_script::Host for ScriptHost<'_, '_, C, T> {
+    fn cancelled(&self) -> bool {
+        self.runtime.cancellation_requested()
+    }
+
+    fn parent_id(&self) -> &str {
+        self.parent_id
+    }
+
+    fn workspace(&self) -> Option<&std::path::Path> {
+        self.runtime.tool_executor.script_workspace()
+    }
+
+    fn session(&self) -> &str {
+        &self.runtime.compaction_session_id
+    }
+
+    fn allow_scratch(&self) -> bool {
+        self.runtime.permission_policy.active_mode() != crate::PermissionMode::Prompt
+            && self.runtime.hook_runner == HookRunner::default()
+    }
+
+    fn invoke(&mut self, calls: &[ScriptCall]) -> Vec<ScriptOutcome> {
+        self.runtime.execute_script_wave(calls, self.prompter)
+    }
+
+    fn record(
+        &mut self,
+        tool: ScriptTool,
+        index: usize,
+        input: &str,
+        table: Option<&str>,
+        failed: bool,
+    ) {
+        *self.tool_calls = self.tool_calls.saturating_add(1);
+        self.runtime.emit_event(EventType::DataScriptQuery {
+            tool_name: tool.name().into(),
+            parent_id: self.parent_id.to_owned(),
+            child_id: tool.id(self.parent_id, index),
+            input_hash: crate::content_revision(input.as_bytes()),
+            is_error: failed,
+            table_id: table.map(str::to_owned),
+        });
     }
 }
 
@@ -934,20 +1137,26 @@ where
             // Constants, not an environment read: this constructor runs on
             // every turn, and `std::env::var` racing another thread's
             // `set_var` is undefined behaviour. Surfaces that expose the
-            // override apply it with the builder methods below; every other
-            // caller still gets a bounded turn by default.
-            max_iterations: DEFAULT_MAX_TURN_ITERATIONS,
-            max_turn_duration: Some(std::time::Duration::from_secs(DEFAULT_MAX_TURN_SECONDS)),
+            // override apply it with the builder methods below.
+            max_iterations: usize::MAX,
+            max_turn_duration: None,
             usage_tracker,
             hook_runner: HookRunner::from_feature_config(&feature_config),
             auto_compaction_input_tokens_threshold: auto_compaction_threshold_from_env(),
+            early_compaction: true,
             context_compaction_estimated_tokens_threshold: context_compaction_threshold_from_env(),
             context_overhead_estimated_tokens,
+            base_context_overhead_estimated_tokens: context_overhead_estimated_tokens,
+            tool_schema_tokens_by_name: BTreeMap::new(),
+            tool_schema_wrapper_overhead_tokens: 0,
+            schema_budget: None,
             event_sink: Box::new(NoopEventSink),
             turn_input_source: None,
+            usage_listener: None,
             summarizer: None,
             summarizer_circuit_open: false,
             summarizer_failure_event_pending: false,
+            compaction_cancelled: false,
             compaction_session_id,
             focus_nudge_enabled: focus_nudge_enabled_from_env(),
             last_focus_nudge_tool_calls: None,
@@ -962,6 +1171,8 @@ where
             evidence_ledger: EvidenceLedger::default(),
             evidence_guard_mode: evidence_guard_mode(),
             evidence_observed_tool_uses: HashSet::new(),
+            evidence_new_tool_uses: HashSet::new(),
+            request_context: Default::default(),
         }
     }
 
@@ -984,10 +1195,14 @@ where
             active,
             pinned,
             max_active,
+            initial_positions: BTreeMap::new(),
             last_used: BTreeMap::new(),
             tick: 0,
             used_this_turn: BTreeSet::new(),
+            pending_next_turn: BTreeSet::new(),
+            search_expanded: false,
         });
+        self.refresh_context_overhead();
         self
     }
 
@@ -995,6 +1210,23 @@ where
     pub fn with_evidence_guard_mode(mut self, mode: EvidenceGuardMode) -> Self {
         self.evidence_guard_mode = mode;
         self
+    }
+
+    /// Ephemeral recall and task-specific cues belong only to this turn.
+    pub fn set_turn_context(&mut self, text: Option<String>) {
+        self.request_context.turn = text.filter(|text| !text.trim().is_empty());
+    }
+
+    /// Reuse the original position only for an identical, freshly rendered
+    /// catalog. Never put memory, task instructions or permissions here.
+    pub fn set_catalog_context(&mut self, text: Option<String>, prior: Option<crate::CatalogAnchor>) {
+        self.request_context.catalog = text.filter(|text| !text.trim().is_empty());
+        self.request_context.anchor = prior;
+    }
+
+    #[must_use]
+    pub fn catalog_anchor(&self) -> Option<crate::CatalogAnchor> {
+        self.request_context.anchor
     }
 
     /// Turn off the retrieval guard for a runtime that has no retrieval tools.
@@ -1048,6 +1280,14 @@ where
     #[must_use]
     pub fn with_prompt_cache_prefix(mut self, enabled: bool) -> Self {
         self.api_client.set_prompt_cache_prefix(enabled);
+        self
+    }
+
+    /// Scope only the main client. A summarizer has its own prompt and must
+    /// never inherit the conversation's cache bucket, even on the same model.
+    #[must_use]
+    pub fn with_prompt_cache_scope(mut self, scope: u128) -> Self {
+        self.api_client.set_prompt_cache_scope(scope);
         self
     }
 
@@ -1127,6 +1367,14 @@ where
         self
     }
 
+    /// One callback per provider response, before parsing, cancellation,
+    /// tool execution or any later request can fail. Independent of tracing.
+    #[must_use]
+    pub fn with_usage_listener(mut self, listener: impl FnMut(TokenUsage, Duration) + Send + 'static) -> Self {
+        self.usage_listener = Some(Box::new(listener));
+        self
+    }
+
     /// Receive each canonical tool result after retrieval guards and hooks
     /// have completed their transformations.
     #[must_use]
@@ -1149,6 +1397,16 @@ where
         self
     }
 
+    /// Charge a review revision against its parent task instead of starting
+    /// a fresh allowance. A zero remainder must not start another revision.
+    pub fn charge_revision_budget(&mut self, iterations: usize, elapsed: Duration) -> bool {
+        if self.max_iterations != usize::MAX {
+            self.max_iterations = self.max_iterations.saturating_sub(iterations);
+        }
+        self.max_turn_duration = self.max_turn_duration.map(|limit| limit.saturating_sub(elapsed));
+        self.max_iterations > 0 && !self.max_turn_duration.is_some_and(|limit| limit.is_zero())
+    }
+
     /// Override the per-turn wall-clock budget. `None` disables it.
     #[must_use]
     pub fn with_max_turn_duration(mut self, duration: Option<std::time::Duration>) -> Self {
@@ -1168,15 +1426,85 @@ where
         self
     }
 
-    /// Add the token estimate for provider request material that lives outside
-    /// [`Session`], such as serialized tool schemas. System-prompt overhead is
-    /// counted automatically by the constructor.
+    /// Keep the API prompt signal and the request estimate on one budget.
     #[must_use]
-    pub fn with_additional_context_overhead_estimated_tokens(mut self, tokens: usize) -> Self {
-        self.context_overhead_estimated_tokens = self
-            .context_overhead_estimated_tokens
-            .saturating_add(tokens);
+    pub fn with_compaction_budget(self, tokens: usize) -> Self {
+        let tokens = tokens.max(1);
+        self.with_context_compaction_estimated_tokens_threshold(tokens)
+            .with_auto_compaction_input_tokens_threshold(u32::try_from(tokens).unwrap_or(u32::MAX))
+    }
+
+    /// Wait until the budget itself before summarizing during a tool loop.
+    /// Provider rejection recovery remains independent of this preference.
+    #[must_use]
+    pub fn without_early_compaction(mut self) -> Self {
+        self.early_compaction = false;
         self
+    }
+
+    /// Supply per-tool serialized schema token estimates so overhead tracking
+    /// matches the actual active tool subset whenever dynamic tool routing is
+    /// enabled, rather than counting every deferred tool in the full catalog.
+    #[must_use]
+    pub fn with_tool_schema_overhead_tokens(
+        mut self,
+        per_tool_tokens: BTreeMap<String, usize>,
+        wrapper_overhead_tokens: usize,
+    ) -> Self {
+        self.tool_schema_tokens_by_name = per_tool_tokens;
+        self.tool_schema_wrapper_overhead_tokens = wrapper_overhead_tokens;
+        self.refresh_context_overhead();
+        self
+    }
+
+    /// Break LRU ties from the tail of the first request's schema array.
+    /// The caller supplies only the order, not visibility or permissions.
+    #[must_use]
+    pub fn with_initial_schema_order(mut self, order: Vec<String>) -> Self {
+        if let Some(routing) = &mut self.dynamic_tool_routing {
+            routing.initial_positions = order
+                .into_iter()
+                .filter(|name| routing.active.contains(name))
+                .enumerate()
+                .map(|(i, name)| (name, i))
+                .collect();
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_schema_budget(mut self, budget: Option<usize>) -> Self {
+        self.schema_budget = budget.map(|b| b.saturating_sub(self.tool_schema_wrapper_overhead_tokens));
+        self
+    }
+
+    pub fn active_schema_names(&self) -> Option<&BTreeSet<String>> {
+        self.dynamic_tool_routing.as_ref().map(|routing| &routing.active)
+    }
+
+    fn refresh_context_overhead(&mut self) {
+        let tool_tokens = if self.tool_schema_tokens_by_name.is_empty() {
+            0
+        } else if let Some(routing) = &self.dynamic_tool_routing {
+            let active_sum: usize = routing
+                .active
+                .iter()
+                .filter_map(|name| self.tool_schema_tokens_by_name.get(name))
+                .copied()
+                .sum();
+            let wrapper = if routing.active.is_empty() {
+                0
+            } else {
+                self.tool_schema_wrapper_overhead_tokens
+            };
+            active_sum.saturating_add(wrapper)
+        } else {
+            let full_sum: usize = self.tool_schema_tokens_by_name.values().copied().sum();
+            full_sum.saturating_add(self.tool_schema_wrapper_overhead_tokens)
+        };
+        self.context_overhead_estimated_tokens = self
+            .base_context_overhead_estimated_tokens
+            .saturating_add(tool_tokens);
     }
 
     pub fn run_turn(
@@ -1193,13 +1521,15 @@ where
         user_message: ConversationMessage,
         prompter: Option<&mut dyn PermissionPrompter>,
     ) -> Result<TurnSummary, RuntimeError> {
+        self.compaction_cancelled = false;
         self.emit_event(EventType::TurnStarted);
         let result = self.run_turn_message_inner(user_message, prompter).and_then(|summary| {
             if let Some(source) = self.turn_input_source.as_mut() { source.checkpoint(&self.session)?; }
             Ok(summary)
         });
+        self.request_context.finish(&self.session, result.is_ok());
         let (outcome, last_message) = match &result {
-            Ok(summary) => (TurnOutcome::Completed, last_assistant_text(summary)),
+            Ok(summary) => (summary.outcome.clone(), last_assistant_text(summary)),
             Err(error) if error.is_interrupted() => (TurnOutcome::Interrupted, None),
             Err(error) => (
                 TurnOutcome::Failed {
@@ -1243,10 +1573,11 @@ where
         // is this turn's plan until the executor writes a new one. Read the
         // history before this message joins it.
         let carried_plan = if is_plan_continuation_request(&user_message) {
-            TaskPlanCompletion::carried_from(&self.session.messages)
+            TaskPlanCompletion::resume(&self.session)
         } else {
             TaskPlanCompletion::default()
         };
+        self.request_context.begin(&self.session);
         self.session.messages.push(user_message);
 
         if self.resume_retrieval_on_next_user_message {
@@ -1273,8 +1604,15 @@ where
         self.browser_timeout_requests.clear();
         self.evidence_ledger = EvidenceLedger::default();
         self.evidence_observed_tool_uses.clear();
+        self.evidence_new_tool_uses.clear();
         if let Some(routing) = self.dynamic_tool_routing.as_mut() {
+            // A non-desktop host may reuse a runtime across user turns.
             routing.used_this_turn.clear();
+            routing.search_expanded = false;
+            let pending = std::mem::take(&mut routing.pending_next_turn);
+            if !pending.is_empty() {
+                self.activate_tools(pending.into_iter().collect());
+            }
         }
 
         let mut assistant_messages = Vec::new();
@@ -1288,18 +1626,32 @@ where
         let mut task_plan_completion = carried_plan;
         let mut auto_compaction = None;
         let mut turn_tool_calls = 0_usize;
+        let mut script_scratch = Scratch::default();
         let mut last_soft_checkpoint_tool_calls = 0_usize;
         let mut last_soft_checkpoint_tokens = 0_usize;
         let soft_checkpoint_tool_call_interval = soft_checkpoint_tool_call_interval_from_env();
         let soft_checkpoint_context_ratio = soft_checkpoint_context_ratio_from_env();
         let soft_checkpoint_token_growth_ratio = soft_checkpoint_token_growth_ratio_from_env();
         let turn_started = std::time::Instant::now();
+        let mut progress = TurnProgress::default();
+        let mut request_reminder: Option<String> = None;
         let mut delivery_checkpoint_active = false;
         let mut delivery_checkpoint_attempts = 0_usize;
+        let mut delivery_save_calls = 0_usize;
+        let mut delivery_notice_sent = false;
+        let mut delivery_checkpoint_reason = None;
+        let mut outcome = TurnOutcome::Completed;
+        let mut answer_start = None;
         // Whether this turn is still working and may take delivered mail. It
         // closes once the model has produced visible answer text and reopens
         // only if the same turn then does more work (a tool call).
         let mut accepts_turn_input = true;
+        // The model-facing view of old tool results is frozen for this turn.
+        // New results are appended and may receive only deterministic local
+        // projection; they never cause an older result to be folded later in
+        // the same turn.
+        let mut frozen_tool_result_views = BTreeMap::new();
+        let mut tool_result_projection_frozen = false;
 
         loop {
             // Check for Ctrl+C or caller-provided cancellation between iterations.
@@ -1309,6 +1661,7 @@ where
             if delivery_checkpoint_active
                 && delivery_checkpoint_attempts >= MAX_DELIVERY_CHECKPOINT_ATTEMPTS
             {
+                answer_start = None;
                 let placeholder = ConversationMessage::assistant(vec![ContentBlock::Text {
                     text: DELIVERY_CHECKPOINT_PLACEHOLDER.to_string(),
                 }]);
@@ -1343,13 +1696,15 @@ where
                         removed_messages: 0,
                     },
                 });
-                self.session.messages.push(ConversationMessage::user_text(
-                    DELIVERY_CHECKPOINT_TOOL_RESULT,
-                ));
                 delivery_checkpoint_active = true;
+                delivery_checkpoint_reason = Some(reason.to_string());
+                outcome = TurnOutcome::BudgetLimited;
+                answer_start = None;
             }
             if delivery_checkpoint_active {
                 delivery_checkpoint_attempts += 1;
+            } else if let Some(audit) = progress.audit(turn_started.elapsed(), turn_tool_calls) {
+                self.emit_event(audit);
             }
 
             // A delivery checkpoint is the turn wrapping up, so it takes no new
@@ -1359,56 +1714,113 @@ where
                 self.take_turn_inputs()?;
             }
 
-            let estimated_tokens = self.estimated_request_tokens();
-            let token_threshold = ((self.context_compaction_estimated_tokens_threshold as f64)
-                * soft_checkpoint_context_ratio)
-                .round() as usize;
-            let token_growth = ((self.context_compaction_estimated_tokens_threshold as f64)
-                * soft_checkpoint_token_growth_ratio)
-                .round() as usize;
-            // Both triggers need real context pressure. A tool-call count alone
-            // says nothing about how full the window is: forty small calls on a
-            // 1M-token model used to compact the whole session at a few percent
-            // of its budget, discarding verbatim history for no gain.
-            let under_pressure = estimated_tokens >= token_threshold.max(1);
-            let calls_due = under_pressure
-                && turn_tool_calls.saturating_sub(last_soft_checkpoint_tool_calls)
-                    >= soft_checkpoint_tool_call_interval;
-            let tokens_due = turn_tool_calls > 0
-                && under_pressure
-                && (last_soft_checkpoint_tokens == 0
-                    || estimated_tokens.saturating_sub(last_soft_checkpoint_tokens)
-                        >= token_growth.max(1));
-            if !delivery_checkpoint_active && (calls_due || tokens_due) {
-                let reason = if calls_due {
-                    "tool_call_interval"
-                } else {
-                    "context_growth"
-                };
-                if let Some(event) = self.soft_checkpoint(iterations, turn_tool_calls, reason) {
-                    merge_auto_compaction_event(&mut auto_compaction, event);
+            let mut estimated_tokens = self.estimated_request_tokens();
+            if !self.early_compaction {
+                // Try normal turn-aware preservation at the selected threshold
+                // before the overflow path shortens tool history more aggressively.
+                if estimated_tokens >= self.context_compaction_estimated_tokens_threshold {
+                    if let Some(event) =
+                        self.soft_checkpoint(iterations, turn_tool_calls, "context_budget")
+                    {
+                        estimated_tokens = event.tokens_after;
+                        merge_auto_compaction_event(&mut auto_compaction, event);
+                    }
                 }
-                last_soft_checkpoint_tool_calls = turn_tool_calls;
-                last_soft_checkpoint_tokens = self.estimated_request_tokens();
+            } else if !delivery_checkpoint_active {
+                let token_threshold = ((self.context_compaction_estimated_tokens_threshold as f64)
+                    * soft_checkpoint_context_ratio)
+                    .round() as usize;
+                let token_growth = ((self.context_compaction_estimated_tokens_threshold as f64)
+                    * soft_checkpoint_token_growth_ratio)
+                    .round() as usize;
+                // Both triggers need real context pressure. A tool-call count alone
+                // says nothing about how full the window is: forty small calls on a
+                // 1M-token model used to compact the whole session at a few percent
+                // of its budget, discarding verbatim history for no gain.
+                let under_pressure = estimated_tokens >= token_threshold.max(1);
+                let calls_due = under_pressure
+                    && turn_tool_calls.saturating_sub(last_soft_checkpoint_tool_calls)
+                        >= soft_checkpoint_tool_call_interval;
+                let tokens_due = turn_tool_calls > 0
+                    && under_pressure
+                    && (last_soft_checkpoint_tokens == 0
+                        || estimated_tokens.saturating_sub(last_soft_checkpoint_tokens)
+                            >= token_growth.max(1));
+                if calls_due || tokens_due {
+                    let reason = if calls_due {
+                        "tool_call_interval"
+                    } else {
+                        "context_growth"
+                    };
+                    if let Some(event) = self.soft_checkpoint(iterations, turn_tool_calls, reason) {
+                        estimated_tokens = event.tokens_after;
+                        merge_auto_compaction_event(&mut auto_compaction, event);
+                    }
+                    last_soft_checkpoint_tool_calls = turn_tool_calls;
+                    last_soft_checkpoint_tokens = estimated_tokens;
+                }
             }
 
-            if let Some(event) = self.prepare_context_for_request() {
-                merge_auto_compaction_event(&mut auto_compaction, event);
+            if !self.compaction_cancelled
+                && estimated_tokens >= self.context_compaction_estimated_tokens_threshold
+            {
+                if let Some(event) = self.shrink_over_budget_request() {
+                    merge_auto_compaction_event(&mut auto_compaction, event);
+                }
+            }
+            // A Stop that landed while a compaction above was summarizing ends
+            // the turn here, not after a request for the uncompacted history.
+            if self.compaction_cancelled {
+                return Err(Self::interrupted_error());
             }
 
             let mut messages = self.session.messages.clone();
+            // Use canonical indices before any request-only filtering.
+            self.request_context.attach(&mut messages);
+            project_legacy_delivery_controls(&mut messages);
             limit_request_images(&mut messages, request_image_limit);
+            // Request copy only: the session keeps the full change echoes the
+            // UI renders diffs from. Freeze the old model view once per turn;
+            // recomputing folding on every provider iteration would rewrite an
+            // already-sent prefix when a new batch of tool results arrives.
+            if !tool_result_projection_frozen {
+                frozen_tool_result_views =
+                    crate::tool_result_projection::freeze_tool_result_views(&mut messages);
+                tool_result_projection_frozen = true;
+            } else {
+                crate::tool_result_projection::apply_frozen_tool_result_views(
+                    &mut messages,
+                    &mut frozen_tool_result_views,
+                );
+            }
+            crate::visible_reads::project(&mut messages);
+            // Runtime instructions are not user history. Apply them only to
+            // this request copy, including retries, never to the next turn.
+            if delivery_checkpoint_active {
+                messages.push(ConversationMessage::user_text(DELIVERY_CHECKPOINT_TOOL_RESULT));
+            } else if let Some(note) = &request_reminder {
+                if let Some(ContentBlock::ToolResult { output, .. }) = messages
+                    .iter_mut()
+                    .rev()
+                    .take_while(|message| message.role != MessageRole::Assistant)
+                    .flat_map(|message| message.blocks.iter_mut().rev())
+                    .find(|block| matches!(block, ContentBlock::ToolResult { .. }))
+                {
+                    *output = append_tool_result_note(std::mem::take(output), note);
+                }
+            }
             let request = ApiRequest {
                 system_prompt: self.system_prompt.clone(),
                 messages,
             };
+            let request_started = std::time::Instant::now();
             let events = match self.api_client.stream(request) {
                 Ok(events) => events,
                 // Safety limit: the provider rejected the request because the
                 // prompt exceeds the model's context window. Our local token
                 // estimate can sit well under the budget while the real window
                 // is much smaller (small-context proxies/models), so the
-                // proactive `prepare_context_for_request` pass never fires.
+                // proactive `shrink_over_budget_request` pass never fires.
                 // Force-compact and retry instead of failing the whole turn.
                 // Bounded so an irreducible single oversized turn still
                 // surfaces the original error rather than looping forever.
@@ -1465,7 +1877,18 @@ where
                 Err(error) => return Err(error),
             };
             transient_request_retries = 0;
+            if let Some(listener) = self.usage_listener.as_mut() {
+                // A stream may contain several cumulative usage updates.
+                if let Some(usage) = events.iter().rev().find_map(|event| match event {
+                    AssistantEvent::Usage(usage) => Some(*usage),
+                    _ => None,
+                }) {
+                    listener(usage, request_started.elapsed());
+                }
+            }
             let (assistant_message, usage, stop_reason) = build_assistant_message(events)?;
+            progress.model_step();
+            request_reminder = None;
             if let Some(usage) = usage {
                 self.usage_tracker.record(usage);
             }
@@ -1501,6 +1924,7 @@ where
                     .as_deref()
                     .is_some_and(is_recoverable_stop_reason)
                 {
+                    answer_start.get_or_insert(assistant_messages.len() - 1);
                     output_limit_continuations += 1;
                     if output_limit_continuations > MAX_OUTPUT_LIMIT_CONTINUATIONS {
                         return Err(RuntimeError::new(format!(
@@ -1526,6 +1950,8 @@ where
                 {
                     blank_response_continuations += 1;
                     if blank_response_continuations > MAX_BLANK_RESPONSE_CONTINUATIONS {
+                        answer_start = None;
+                        if !delivery_checkpoint_active { outcome = TurnOutcome::Blocked; }
                         let placeholder =
                             ConversationMessage::assistant(vec![ContentBlock::Text {
                                 text: BLANK_RESPONSE_PLACEHOLDER.to_string(),
@@ -1541,12 +1967,17 @@ where
                 }
                 if !delivery_checkpoint_active {
                     if let Some(check) = task_plan_completion.next_check() {
+                        answer_start = None;
+                        output_limit_continuations = 0;
                         self.session.messages.push(ConversationMessage::user_text(format!(
                             "{CONTINUATION_PROMPT_PREFIX} (incomplete_task_plan).\n{check}",
                         )));
                         accepts_turn_input = true;
                         continue;
                     }
+                }
+                if !delivery_checkpoint_active && task_plan_completion.has_pending() {
+                    outcome = TurnOutcome::NeedsContinuation;
                 }
                 let answer_text = assistant_message_text(
                     assistant_messages
@@ -1578,21 +2009,49 @@ where
                 break;
             }
 
-            // The finalization allowance is delivery-only. Answer every
-            // requested tool_use so provider history remains valid, but do not
-            // let the model restart work after the checkpoint.
-            if delivery_checkpoint_active {
-                let result_message = ConversationMessage {
-                    role: MessageRole::Tool,
-                    blocks: pending_tool_uses
-                        .into_iter()
-                        .map(|(tool_use_id, tool_name, _)| ContentBlock::ToolResult {
+            // A tool step supersedes any partial prose before it. IDs need
+            // only be unique inside one batch, not over a multi-hour turn.
+            answer_start = None;
+            output_limit_continuations = 0;
+            blank_response_continuations = 0;
+            self.evidence_observed_tool_uses.clear();
+            self.evidence_new_tool_uses.clear();
+            // After the checkpoint the model may save what it has, but not
+            // restart work: calls that start new work, and any beyond the save
+            // allowance, are answered with a refusal so provider history stays
+            // valid. The saves themselves run through the ordinary path below.
+            let mut checkpoint_refusals = Vec::new();
+            let pending_tool_uses = if delivery_checkpoint_active {
+                let mut allowed = Vec::new();
+                for (tool_use_id, tool_name, input) in pending_tool_uses {
+                    let refusal = if starts_new_work(&tool_name, &input) {
+                        Some(DELIVERY_CHECKPOINT_NEW_WORK_REFUSED)
+                    } else if delivery_save_calls >= MAX_DELIVERY_SAVE_CALLS {
+                        Some(DELIVERY_CHECKPOINT_SAVES_USED)
+                    } else {
+                        None
+                    };
+                    match refusal {
+                        Some(output) => checkpoint_refusals.push(ContentBlock::ToolResult {
                             tool_use_id,
                             tool_name,
-                            output: DELIVERY_CHECKPOINT_TOOL_RESULT.to_string(),
+                            output: output.to_string(),
                             is_error: true,
-                        })
-                        .collect(),
+                        }),
+                        None => {
+                            delivery_save_calls += 1;
+                            allowed.push((tool_use_id, tool_name, input));
+                        }
+                    }
+                }
+                allowed
+            } else {
+                pending_tool_uses
+            };
+            if pending_tool_uses.is_empty() && !checkpoint_refusals.is_empty() {
+                let result_message = ConversationMessage {
+                    role: MessageRole::Tool,
+                    blocks: std::mem::take(&mut checkpoint_refusals),
                     usage: None,
                 };
                 if let Some(listener) = self.tool_result_listener.as_mut() {
@@ -1618,9 +2077,15 @@ where
             // Persist tool intents before execution. A crash can then be
             // distinguished from an unstarted task without replaying effects.
             if let Some(source) = self.turn_input_source.as_mut() {
-                source.checkpoint(&self.session)?;
+                source.checkpoint_step(&self.session)?;
             }
-            let mut turn_tool_results = Vec::new();
+            let mut turn_tool_results = checkpoint_refusals;
+            let mut all_evidence_refusals = !delivery_checkpoint_active;
+            // How many of `turn_tool_results` the listener has already seen.
+            // Results are announced as each group finishes, not once the whole
+            // message is done: a slow call further down must not keep a
+            // finished one looking "running" in the UI.
+            let mut announced_tool_results = 0usize;
             let mut pending_iter = pending_tool_uses.into_iter().peekable();
             let mut interrupted = false;
             let mut browser_timeout_loop_stop = None;
@@ -1640,9 +2105,8 @@ where
                     tool_name,
                     input,
                 };
-                let execution = if self
-                    .retrieval_guard
-                    .requires_serial_tool_execution(&first.tool_name, &first.input)
+                let execution = if first.tool_name == "DataScript"
+                    || self.retrieval_guard.requires_serial_tool_execution(&first.tool_name, &first.input)
                 {
                     ToolExecution::Serial
                 } else {
@@ -1652,7 +2116,8 @@ where
                 if execution == ToolExecution::Parallel {
                     while group.len() < MAX_PARALLEL_TOOL_BATCH
                         && pending_iter.peek().is_some_and(|(_, name, input)| {
-                            self.tool_executor.execution(name) == ToolExecution::Parallel
+                            name != "DataScript"
+                                && self.tool_executor.execution(name) == ToolExecution::Parallel
                                 && !self
                                     .retrieval_guard
                                     .requires_serial_tool_execution(name, input)
@@ -1675,130 +2140,25 @@ where
                     .collect::<HashMap<_, _>>();
                 let mut executable = Vec::new();
                 for (index, mut invocation) in group.into_iter().enumerate() {
-                    if self
-                        .browser_timeout_requests
-                        .contains(&browser_timeout_request_key(
-                            &invocation.tool_name,
-                            &invocation.input,
-                        ))
-                    {
-                        let message = browser_timeout_loop_message(&invocation.tool_name);
-                        browser_timeout_loop_stop = Some(message.clone());
-                        ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                            tool_use_id: invocation.tool_use_id,
-                            tool_name: invocation.tool_name,
-                            output: message,
-                            is_error: true,
-                        }]);
-                        continue;
-                    }
-                    if let Some(blocked) = (self.evidence_guard_mode == EvidenceGuardMode::Block)
-                        .then(|| {
-                            self.evidence_ledger
-                                .block_repeated_invocation(&invocation.tool_name, &invocation.input)
-                        })
-                        .flatten()
-                    {
-                        ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                            tool_use_id: invocation.tool_use_id,
-                            tool_name: invocation.tool_name,
-                            output: serde_json::to_string_pretty(&serde_json::json!({
-                                "status": "blocked",
-                                "reason": "no_new_evidence_loop",
-                                "message": blocked.message,
-                                "consecutiveNoNewEvidence": blocked.consecutive_no_new,
-                                "identicalInvocations": blocked.identical_invocations,
-                                "identicalOutcomes": blocked.identical_outcomes,
-                            }))
-                            .unwrap_or_else(|_| blocked.message),
-                            is_error: true,
-                        }]);
-                        continue;
-                    }
-                    // Read the compiled provider identity before borrowing the
-                    // guard mutably; only the executor knows the compiler.
-                    let provider_fingerprint = self
-                        .tool_executor
-                        .provider_request_fingerprint(&invocation.tool_name, &invocation.input);
-                    match self.retrieval_guard.before_tool_with_fingerprint(
-                        &invocation.tool_name,
-                        &invocation.input,
-                        provider_fingerprint.as_deref(),
+                    match self.prepare_tool_invocation(
+                        &mut invocation,
+                        &mut prompter,
+                        &mut browser_timeout_loop_stop,
                     ) {
-                        RetrievalPreflight::Execute { input } => invocation.input = input,
-                        RetrievalPreflight::Block { output } => {
-                            // A refused call is not a successful one. Reported
-                            // as success it reached the model, the transcript
-                            // and the UI wearing a green check, so a turn could
-                            // lose seven downloads to one unmet precondition
-                            // with nothing anywhere marking it. `is_error` is
-                            // the only flag every consumer reads — the repeat
-                            // counter, the compaction dead-end pin, the desktop
-                            // badge — and the payload's `status: "blocked"`
-                            // still distinguishes a refusal from a real failure
-                            // for surfaces that want to say which it was.
-                            self.retrieval_guard.observe_blocked_tool();
+                        Ok(hook) => {
+                            all_evidence_refusals = false;
+                            executable.push((index, invocation, hook));
+                        }
+                        Err(output) => {
+                            // Only our own preflight can count as a refusal;
+                            // never infer one from an executed tool's output.
+                            all_evidence_refusals &= is_evidence_refusal(&output);
                             ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
                                 tool_use_id: invocation.tool_use_id,
                                 tool_name: invocation.tool_name,
                                 output,
                                 is_error: true,
                             }]);
-                            continue;
-                        }
-                    }
-                    if let Some(output) = self
-                        .tool_recovery
-                        .before_tool(&invocation.tool_name, &invocation.input)
-                    {
-                        ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                            tool_use_id: invocation.tool_use_id,
-                            tool_name: invocation.tool_name,
-                            output,
-                            is_error: true,
-                        }]);
-                        continue;
-                    }
-                    let permission_outcome = if let Some(prompt) = prompter.as_mut() {
-                        self.permission_policy.authorize(
-                            &invocation.tool_name,
-                            &invocation.input,
-                            Some(*prompt),
-                        )
-                    } else {
-                        self.permission_policy.authorize(
-                            &invocation.tool_name,
-                            &invocation.input,
-                            None,
-                        )
-                    };
-                    match permission_outcome {
-                        PermissionOutcome::Deny { reason } => {
-                            ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                                tool_use_id: invocation.tool_use_id,
-                                tool_name: invocation.tool_name,
-                                output: reason,
-                                is_error: true,
-                            }]);
-                        }
-                        PermissionOutcome::Allow => {
-                            let pre_hook_result = self
-                                .hook_runner
-                                .run_pre_tool_use(&invocation.tool_name, &invocation.input);
-                            if pre_hook_result.is_denied() {
-                                let deny_message = format!(
-                                    "PreToolUse hook denied tool `{}`",
-                                    invocation.tool_name
-                                );
-                                ordered_blocks[index] = Some(vec![ContentBlock::ToolResult {
-                                    tool_use_id: invocation.tool_use_id,
-                                    tool_name: invocation.tool_name,
-                                    output: format_hook_message(&pre_hook_result, &deny_message),
-                                    is_error: true,
-                                }]);
-                            } else {
-                                executable.push((index, invocation, pre_hook_result));
-                            }
                         }
                     }
                 }
@@ -1824,10 +2184,25 @@ where
                     interrupted = true;
                     break;
                 }
-                let mut results = self
-                    .tool_executor
-                    .execute_output_batch(&invocations)
-                    .into_iter();
+                // Publish scratch writes only after the parent post-hook succeeds.
+                let mut staged_scratch = None;
+                let mut results = match invocations.as_slice() {
+                    [script] if script.tool_name == "DataScript" => {
+                        let mut staged = script_scratch.clone();
+                        let result = self.execute_data_script(
+                            script, &mut prompter, &mut turn_tool_calls, &mut staged,
+                        );
+                        staged_scratch = Some(staged);
+                        vec![result]
+                    }
+                    _ => {
+                        if !invocations.is_empty() {
+                            script_scratch = Scratch::default();
+                        }
+                        self.tool_executor.execute_output_batch(&invocations)
+                    }
+                }
+                .into_iter();
                 let mut group_interrupted = false;
                 for (index, invocation, pre_hook_result) in executable {
                     let execution_result = results.next().unwrap_or_else(|| {
@@ -1842,7 +2217,17 @@ where
                         &pre_hook_result,
                         execution_result,
                     ) {
-                        Ok(blocks) => ordered_blocks[index] = Some(blocks),
+                        Ok(blocks) => {
+                            if let Some(staged) = staged_scratch.take() {
+                                if matches!(
+                                    blocks.first(),
+                                    Some(ContentBlock::ToolResult { is_error: false, .. })
+                                ) {
+                                    script_scratch = staged;
+                                }
+                            }
+                            ordered_blocks[index] = Some(blocks);
+                        }
                         Err(error) if error.is_interrupted() => {
                             ordered_blocks[index] = Some(vec![Self::interrupted_tool_result(
                                 interrupt_id,
@@ -1876,10 +2261,23 @@ where
                                 .get(tool_use_id)
                                 .map(String::as_str)
                                 .unwrap_or("{}");
-                            self.observe_tool_evidence(tool_name, input, output, *is_error);
+                            if self.observe_tool_evidence(tool_name, input, output, *is_error)
+                                == Some(EvidenceNovelty::New)
+                            {
+                                self.evidence_new_tool_uses.insert(tool_use_id.clone());
+                            }
                         }
                     }
                     turn_tool_results.extend(blocks);
+                }
+                // Publish earlier groups promptly; the final group is exposed
+                // only after the matching tool results are checkpointed.
+                if pending_iter.peek().is_some() {
+                    announce_tool_results(
+                        &mut self.tool_result_listener,
+                        &turn_tool_results[announced_tool_results..],
+                    );
+                    announced_tool_results = turn_tool_results.len();
                 }
                 if group_interrupted || self.cancellation_requested() {
                     for (tool_use_id, tool_name, _input) in pending_iter.by_ref() {
@@ -1891,8 +2289,29 @@ where
                 }
             }
             if !turn_tool_results.is_empty() {
+                let mut advanced = false;
                 for block in &turn_tool_results {
-                    task_plan_completion.observe(block);
+                    let novel = self.counts_as_progress(block);
+                    if let ContentBlock::ToolResult { tool_name, output, is_error, .. } = block {
+                        let refused = *is_error && is_evidence_refusal(output);
+                        progress.observe_job(tool_name, if *is_error { "" } else { output }, refused);
+                    }
+                    task_plan_completion.observe(block, novel);
+                    advanced |= novel && matches!(block,
+                        ContentBlock::ToolResult { tool_name, is_error: false, .. }
+                        if !matches!(tool_name.as_str(), "TodoWrite" | "ToolSearch"));
+                }
+                progress.observe_tools(advanced, all_evidence_refusals);
+                let budget_notice = if delivery_checkpoint_active || delivery_notice_sent {
+                    None
+                } else {
+                    self.delivery_notice(iterations, turn_started.elapsed())
+                };
+                if budget_notice.is_some() {
+                    delivery_notice_sent = true;
+                    request_reminder = budget_notice;
+                } else if !delivery_checkpoint_active {
+                    request_reminder = progress.take_reminder().map(str::to_owned);
                 }
                 // Carried on the last tool result rather than as its own
                 // message: a `Tool` message converts to an Anthropic `user`
@@ -1911,6 +2330,9 @@ where
                 .flatten()
                 .collect::<Vec<_>>()
                 .join("\n\n");
+                // Keep runtime reminders out of user-facing tool receipts.
+                let original_results = (!nudge.is_empty() && self.tool_result_listener.is_some())
+                    .then(|| turn_tool_results[announced_tool_results..].to_vec());
                 if !nudge.is_empty() {
                     if let Some(ContentBlock::ToolResult { output, .. }) = turn_tool_results
                         .iter_mut()
@@ -1925,14 +2347,21 @@ where
                     blocks: turn_tool_results,
                     usage: None,
                 };
-                if let Some(listener) = self.tool_result_listener.as_mut() {
-                    for block in &result_message.blocks {
-                        if matches!(block, ContentBlock::ToolResult { .. }) {
-                            listener(block);
+                self.session.messages.push(result_message.clone());
+                // Do not wait for the next model iteration: Stop can arrive
+                // as soon as the renderer sees a completed write. A cancelled
+                // owner can still save via the controller's guarded error path.
+                if let Some(source) = self.turn_input_source.as_mut() {
+                    if let Err(error) = source.checkpoint_step(&self.session) {
+                        if !interrupted && !self.cancellation_requested() {
+                            return Err(error);
                         }
+                        interrupted = true;
                     }
                 }
-                self.session.messages.push(result_message.clone());
+                let receipts = original_results.as_deref()
+                    .unwrap_or(&result_message.blocks[announced_tool_results..]);
+                announce_tool_results(&mut self.tool_result_listener, receipts);
                 tool_results.push(result_message);
             }
             if let Some(message) = browser_timeout_loop_stop {
@@ -1943,6 +2372,23 @@ where
             // interrupt to the caller.
             if interrupted {
                 return Err(Self::interrupted_error());
+            }
+            if !delivery_checkpoint_active && (progress.stuck_on_refusals() || progress.stalled()) {
+                outcome = TurnOutcome::Blocked;
+                let explanation = if progress.waiting_on_job() {
+                    outcome = TurnOutcome::NeedsContinuation;
+                    "Paused polling: the last JobStatus reported a running job. Check its progress on the Tasks page before resuming."
+                } else if progress.stuck_on_refusals() {
+                    "Paused: repeated tool requests were all refused. Change approach before resuming."
+                } else {
+                    "Paused: repeated tool steps produced no new successful evidence. Check outstanding work, permissions or background jobs before resuming."
+                };
+                let message = ConversationMessage::assistant(vec![ContentBlock::Text {
+                    text: explanation.into(),
+                }]);
+                self.session.messages.push(message.clone());
+                assistant_messages.push(message);
+                break;
             }
         }
 
@@ -1956,6 +2402,9 @@ where
             iterations,
             usage: self.usage_tracker.cumulative_usage(),
             auto_compaction,
+            delivery_checkpoint: delivery_checkpoint_reason,
+            outcome,
+            answer_start,
         })
     }
 
@@ -1969,21 +2418,23 @@ where
         {
             config.preserve_target_tokens = Some(self.compaction_preserve_target_tokens());
         }
+        if self.compaction_cancelled {
+            return self.uncompacted_result();
+        }
         let Some(plan) = plan_compaction(&self.session, &config) else {
-            let tokens = estimate_session_tokens(&self.session);
-            return CompactionResult {
-                summary: String::new(),
-                formatted_summary: String::new(),
-                compacted_session: self.session.clone(),
-                removed_message_count: 0,
-                preserved_message_count: self.session.messages.len(),
-                tokens_before: tokens,
-                tokens_after: tokens,
-                summary_source: CompactionSummarySource::Skipped,
-                summary_output_tokens: None,
-                token_estimate_source: CompactionTokenEstimateSource::Heuristic,
-            };
+            return self.uncompacted_result();
         };
+        let require_shrink = config.source == crate::compact::CompactionSource::Auto
+            && !self.early_compaction;
+        self.compact_planned(config, plan, require_shrink)
+    }
+
+    fn compact_planned(
+        &mut self,
+        config: CompactionConfig,
+        plan: crate::compact::CompactionPlan,
+        require_shrink: bool,
+    ) -> CompactionResult {
         let overflow = config.source == crate::compact::CompactionSource::Overflow;
         // A minimal pinned block for the overflow path — bounded to a share of
         // the shrink budget (never more than half when the budget is comfortable,
@@ -1997,8 +2448,31 @@ where
             None
         };
 
+        let summarizing = self.summarizer.is_some();
+        if summarizing {
+            self.emit_event(EventType::CompactionProgress {
+                phase: CompactionPhase::Started,
+            });
+        }
+        let llm_summary = self.llm_summarize(
+            &plan.removed,
+            config.instruction.as_deref(),
+            overflow_pinned.as_deref(),
+            overflow,
+        );
+        if summarizing {
+            self.emit_event(EventType::CompactionProgress {
+                phase: CompactionPhase::Finished,
+            });
+        }
+        // Stopped mid-summary: keep the session exactly as it was. A
+        // deterministic summary here would replace history that the next turn
+        // can still summarize properly.
+        if self.compaction_cancelled {
+            return self.uncompacted_result();
+        }
         let (mut summary, summary_source, summary_output_tokens) = if let Some((summary, usage)) =
-            self.llm_summarize(&plan.removed, config.instruction.as_deref())
+            llm_summary
         {
             (summary, CompactionSummarySource::Llm, usage)
         } else {
@@ -2061,10 +2535,33 @@ where
             extra_summary_tokens,
             &plan,
         );
+        // Compare like-for-like estimates before touching the session, its
+        // archive or the provider cache. Provider usage omits some injected text.
+        if require_shrink && estimate_session_tokens(&result.compacted_session) >= plan.tokens_before {
+            return self.uncompacted_result();
+        }
+        self.request_context.compacted(result.removed_message_count);
         self.session = result.compacted_session.clone();
         self.api_client
             .on_session_compacted(result.removed_message_count);
         result
+    }
+
+    /// The result of a compaction that removed nothing.
+    fn uncompacted_result(&self) -> CompactionResult {
+        let tokens = estimate_session_tokens(&self.session);
+        CompactionResult {
+            summary: String::new(),
+            formatted_summary: String::new(),
+            compacted_session: self.session.clone(),
+            removed_message_count: 0,
+            preserved_message_count: self.session.messages.len(),
+            tokens_before: tokens,
+            tokens_after: tokens,
+            summary_source: CompactionSummarySource::Skipped,
+            summary_output_tokens: None,
+            token_estimate_source: CompactionTokenEstimateSource::Heuristic,
+        }
     }
 
     #[must_use]
@@ -2088,7 +2585,7 @@ where
     }
 
     fn cancellation_requested(&self) -> bool {
-        crate::is_interrupted() || self.tool_executor.is_cancelled()
+        crate::is_interrupted() || self.compaction_cancelled || self.tool_executor.is_cancelled()
     }
 
     /// Fold everything the source has ready into the session as one message,
@@ -2099,7 +2596,7 @@ where
         };
         let inputs = source.take_ready();
         if inputs.is_empty() {
-            return source.checkpoint(&self.session);
+            return source.checkpoint_step(&self.session);
         }
         let mut message = ConversationMessage {
             role: MessageRole::User,
@@ -2115,7 +2612,7 @@ where
         // user-typed message is.
         bound_incoming_user_message(&mut message);
         self.session.messages.push(message);
-        source.checkpoint(&self.session)
+        source.checkpoint_step(&self.session)
     }
 
     fn interrupted_error() -> RuntimeError {
@@ -2123,6 +2620,215 @@ where
             crate::clear_interrupt();
         }
         RuntimeError::new(INTERRUPTED_MESSAGE)
+    }
+
+    // Both model calls and DataScript queries must pass the same guards in
+    // the same order. No child gets its own provider message or UI card.
+    fn prepare_tool_invocation(
+        &mut self,
+        invocation: &mut ToolInvocation,
+        prompter: &mut Option<&mut dyn PermissionPrompter>,
+        browser_timeout_loop_stop: &mut Option<String>,
+    ) -> Result<HookRunResult, String> {
+        if self
+            .browser_timeout_requests
+            .contains(&browser_timeout_request_key(
+                &invocation.tool_name,
+                &invocation.input,
+            ))
+        {
+            let message = browser_timeout_loop_message(&invocation.tool_name);
+            *browser_timeout_loop_stop = Some(message.clone());
+            return Err(message);
+        }
+        if let Some(blocked) = (self.evidence_guard_mode == EvidenceGuardMode::Block)
+            .then(|| {
+                self.evidence_ledger
+                    .block_repeated_invocation(&invocation.tool_name, &invocation.input)
+            })
+            .flatten()
+        {
+            return Err(serde_json::to_string_pretty(&serde_json::json!({
+                "status": "blocked",
+                "reason": "no_new_evidence_loop",
+                "message": blocked.message,
+                "consecutiveNoNewEvidence": blocked.consecutive_no_new,
+                "identicalInvocations": blocked.identical_invocations,
+                "identicalOutcomes": blocked.identical_outcomes,
+            }))
+            .unwrap_or_else(|_| blocked.message));
+        }
+        // Read the compiled provider identity before borrowing the
+        // guard mutably; only the executor knows the compiler.
+        let provider_fingerprint = self
+            .tool_executor
+            .provider_request_fingerprint(&invocation.tool_name, &invocation.input);
+        match self.retrieval_guard.before_tool_with_fingerprint(
+            &invocation.tool_name,
+            &invocation.input,
+            provider_fingerprint.as_deref(),
+        ) {
+            RetrievalPreflight::Execute { input } => invocation.input = input,
+            RetrievalPreflight::Block { output } => {
+                self.retrieval_guard.observe_blocked_tool();
+                return Err(output);
+            }
+        }
+        if let Some(output) = self
+            .tool_recovery
+            .before_tool(&invocation.tool_name, &invocation.input)
+        {
+            return Err(output);
+        }
+        let permission_outcome = if let Some(prompt) = prompter.as_mut() {
+            self.permission_policy.authorize(
+                &invocation.tool_name,
+                &invocation.input,
+                Some(*prompt),
+            )
+        } else {
+            self.permission_policy
+                .authorize(&invocation.tool_name, &invocation.input, None)
+        };
+        if let PermissionOutcome::Deny { reason } = permission_outcome {
+            return Err(reason);
+        }
+        let hook = self
+            .hook_runner
+            .run_pre_tool_use(&invocation.tool_name, &invocation.input);
+        if hook.is_denied() {
+            let message = format!("PreToolUse hook denied tool `{}`", invocation.tool_name);
+            return Err(format_hook_message(&hook, &message));
+        }
+        Ok(hook)
+    }
+
+    fn execute_data_script(
+        &mut self,
+        parent: &ToolInvocation,
+        prompter: &mut Option<&mut dyn PermissionPrompter>,
+        tool_calls: &mut usize,
+        scratch: &mut Scratch,
+    ) -> Result<ToolOutput, ToolError> {
+        // Even Allow/DangerFullAccess cannot enable a script in another
+        // surface (Reviewer, plugin, computer, autonomous workflow, etc.).
+        if !self.permission_policy.registered("DataScript")
+            || !ScriptTool::ALL.iter().any(|tool| {
+                self.permission_policy.required_mode_for(tool.name()) == crate::PermissionMode::ReadOnly
+            })
+        {
+            return Err(ToolError::new(
+                "DataScript and a read-only child must both be enabled",
+            ));
+        }
+        self.tool_executor.begin_data_script(&parent.tool_use_id)?;
+        crate::data_script::run(
+            &parent.input,
+            &mut ScriptHost {
+                runtime: self,
+                parent_id: &parent.tool_use_id,
+                prompter,
+                tool_calls,
+            },
+            scratch,
+        )
+    }
+
+    fn execute_script_wave(
+        &mut self,
+        calls: &[ScriptCall],
+        prompter: &mut Option<&mut dyn PermissionPrompter>,
+    ) -> Vec<ScriptOutcome> {
+        // Authorize every logical call, including duplicates. Only identical
+        // post-preflight requests in this wave can share a native execution.
+        let mut unique = Vec::new();
+        let mut slots = HashMap::new();
+        let mut prepared = Vec::new();
+        for original in calls {
+            let mut call = original.clone();
+            let tool = call.tool;
+            let input = &original.invocation.input;
+            let hook = original.scoped(|| {
+                let allowed = |name: &str| {
+                    self.permission_policy.required_mode_for(name)
+                        == crate::PermissionMode::ReadOnly
+                };
+                if !allowed(tool.name()) || !tool.permitted_children(input, allowed) {
+                    return Err(ToolError::new("script child not registered as read-only"));
+                }
+                if self.cancellation_requested() {
+                    return Err(ToolError::interrupted_by_user());
+                }
+                if crate::data_script::deadline_reached() {
+                    return Err(ToolError::timed_out("DataScript deadline"));
+                }
+                let hook = self
+                    .prepare_tool_invocation(&mut call.invocation, prompter, &mut None)
+                    .map_err(|reason| {
+                        self.observe_tool_evidence(tool.name(), input, &reason, true);
+                        ToolError::new(reason)
+                    })?;
+                if call.invocation.input != *input {
+                    return Err(ToolError::new("script input changed after validation"));
+                }
+                let key = (tool.name(), input.as_str());
+                if call.mergeable() {
+                    if let Some(&slot) = slots.get(&key) {
+                        return Ok((hook, slot, true));
+                    }
+                    slots.insert(key, unique.len());
+                }
+                unique.push(call.clone());
+                Ok((hook, unique.len() - 1, false))
+            });
+            prepared.push((call, hook));
+        }
+        let outputs = self.tool_executor.execute_script_batch(&unique);
+        prepared
+            .into_iter()
+            .map(|(call, admission)| match admission {
+                Err(error) => ScriptOutcome {
+                    result: Err(error),
+                    executed: false,
+                    shared: false,
+                },
+                Ok((hook, slot, shared)) => {
+                    let result = outputs
+                        .get(slot)
+                        .cloned()
+                        .unwrap_or_else(|| Err(ToolError::new("missing script result")));
+                    let result = call.scoped(|| {
+                        self.finish_script_child(call.invocation.clone(), &hook, result)
+                    });
+                    ScriptOutcome {
+                        result,
+                        executed: !shared,
+                        shared,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn finish_script_child(
+        &mut self,
+        call: ToolInvocation,
+        hook: &HookRunResult,
+        result: Result<ToolOutput, ToolError>,
+    ) -> Result<String, ToolError> {
+        // Pass only the validated JSON page to JS. Hook annotations belong
+        // to the host. In particular never give it the payload of a denial.
+        let page = result.as_ref().ok().map(|out| out.text.clone());
+        let blocks = self.finish_tool_invocation(call, hook, result)?;
+        match blocks.first() {
+            Some(ContentBlock::ToolResult {
+                is_error: false, ..
+            }) => page.ok_or_else(|| ToolError::new("missing script result")),
+            Some(ContentBlock::ToolResult { output, .. }) if page.is_none() => {
+                Err(ToolError::new(output))
+            }
+            _ => Err(ToolError::new("script child failed or was blocked by a hook")),
+        }
     }
 
     fn finish_tool_invocation(
@@ -2215,20 +2921,27 @@ where
             post_hook_result.is_denied(),
         );
         if tool_name == "ToolSearch" && !is_error {
-            output = self.activate_tool_search_matches(output);
+            output = self.activate_tool_search_matches(&input, output);
         }
         // A PDF whose text layer is missing or damaged names `read_pdf_pages`
-        // as the way forward; publish that tool's schema now so the model can
-        // follow the hint instead of improvising with the shell.
+        // as the way forward. Defer its schema to the next user turn instead
+        // of cutting the provider's schema head in the middle of this turn.
         if !is_error
             && matches!(tool_name.as_str(), "read_file" | "read_files")
             && crate::pdf_text::output_needs_page_view(&output)
         {
-            self.activate_tools(vec![crate::pdf_render::READ_PDF_PAGES_TOOL.to_string()]);
+            let deferred = self.defer_tools([crate::pdf_render::READ_PDF_PAGES_TOOL.to_string()]);
+            if !deferred.is_empty() {
+                output.push_str("\n\nRuntime: read_pdf_pages will be available next turn.");
+            }
         }
-        self.observe_tool_evidence(&tool_name, &input, &evidence_output, is_error);
+        if self.observe_tool_evidence(&tool_name, &input, &evidence_output, is_error)
+            == Some(EvidenceNovelty::New)
+        {
+            self.evidence_new_tool_uses.insert(tool_use_id.clone());
+        }
         self.evidence_observed_tool_uses.insert(tool_use_id.clone());
-        if read_file_image.is_none() {
+        if read_file_image.is_none() && !crate::data_script::workspace_active() {
             let artifact_threshold = self.tool_output_artifact_threshold_chars();
             let artifact = crate::tool_output_artifact::ensure_tool_output_artifact(
                 &tool_use_id,
@@ -2285,7 +2998,13 @@ where
             session_id: String::new(),
             event_type: EventType::ToolCall {
                 tool_name: tool_name.clone(),
-                input_summary: input.chars().take(200).collect(),
+                input_summary: if crate::data_script::workspace_active()
+                    || matches!(tool_name.as_str(), "DataScript" | "DataQuery")
+                {
+                    crate::content_revision(input.as_bytes())
+                } else {
+                    input.chars().take(200).collect()
+                },
                 is_error,
             },
         });
@@ -2323,91 +3042,142 @@ where
         let Some(routing) = self.dynamic_tool_routing.as_mut() else {
             return (Vec::new(), Vec::new());
         };
-        let (activated, evicted) = routing.activate(names);
+        let (activated, evicted) =
+            routing.activate_budgeted(names, &self.tool_schema_tokens_by_name, self.schema_budget);
+        if activated.is_empty() && evicted.is_empty() {
+            return (activated, evicted);
+        }
+        // Both provider adapters project their *current* native definitions by
+        // name. Never install a schema supplied by a tool result or prior turn.
         self.api_client.set_active_tools(Some(&routing.active));
         let active_tool_count = routing.active.len();
-        if !activated.is_empty() || !evicted.is_empty() {
+        self.refresh_context_overhead();
+        self.event_sink.emit(&RuntimeEvent {
+            timestamp: now_iso8601(),
+            session_id: String::new(),
+            event_type: EventType::ToolRoutingChanged {
+                activated: activated.clone(),
+                deactivated: evicted.clone(),
+                active_tool_count,
+            },
+        });
+        (activated, evicted)
+    }
+
+    /// A broad ranking is not a request to load every candidate. Publish at
+    /// most one targeted expansion per turn, before the next provider request.
+    fn activate_tool_search_matches(&mut self, input: &str, output: String) -> String {
+        use serde_json::{json, Value};
+        let Some(routing) = self.dynamic_tool_routing.as_ref() else {
+            return output;
+        };
+        // Successful hooks can append feedback after the JSON. Inspect the
+        // receipt only after all policy decisions; preserve the feedback verbatim.
+        let mut records = serde_json::Deserializer::from_str(&output).into_iter::<Value>();
+        let (Ok(input), Some(Ok(mut value))) =
+            (serde_json::from_str::<Value>(input), records.next())
+        else {
+            return output;
+        };
+        let (Some(query), Some(raw)) = (input["query"].as_str(), value["matches"].as_array())
+        else {
+            return output;
+        };
+        let query = query.trim().to_ascii_lowercase();
+        let mut seen = BTreeSet::new();
+        let matches: Vec<_> = raw
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|name| routing.catalog.contains(*name) && seen.insert(*name))
+            .map(str::to_owned)
+            .collect();
+        let requested = if query.starts_with("select:") || matches.len() == 1 {
+            matches.clone()
+        } else {
+            // A bare exact name may also match descriptions of other tools.
+            matches
+                .iter()
+                .filter(|name| {
+                    name.eq_ignore_ascii_case(&query)
+                        || name
+                            .rsplit_once("__")
+                            .is_some_and(|(_, tail)| tail.eq_ignore_ascii_case(&query))
+                })
+                .cloned()
+                .collect()
+        };
+        let expand = !routing.search_expanded
+            && !query.is_empty()
+            && requested.iter().any(|name| !routing.active.contains(name));
+        let (activated, evicted) = if expand {
+            self.activate_tools(requested.clone())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let deferred = self.defer_tools(requested);
+        let routing = self
+            .dynamic_tool_routing
+            .as_mut()
+            .expect("routing is installed");
+        routing.search_expanded |= !activated.is_empty();
+        let available: Vec<_> = matches
+            .iter()
+            .filter(|name| routing.active.contains(*name))
+            .collect();
+        value["next_step"] = json!(if !deferred.is_empty() {
+            "Some schemas could not fit or the turn expansion was used. Do not retry deferred names this turn."
+        } else if available.len() < matches.len() && !routing.search_expanded {
+            "Request missing definitions together with ToolSearch query select:name_a,name_b."
+        } else if available.is_empty() {
+            "No matching definition is visible. Do not guess tool arguments."
+        } else {
+            "Call available tools directly using their native definitions on the next request. Permissions still apply."
+        });
+        value["matches"] = json!(matches);
+        value["available"] = json!(available);
+        value["activated"] = json!(activated);
+        value["deactivated"] = json!(evicted);
+        value["deferred_until_next_turn"] = json!(deferred);
+        value["active_tool_count"] = json!(routing.active.len());
+        let mut receipt = value.to_string();
+        receipt.push_str(&output[records.byte_offset()..]);
+        receipt
+    }
+
+    /// Remember discovered tools for the next turn without changing the
+    /// provider-facing schema in the current turn.
+    fn defer_tools<I>(&mut self, names: I) -> Vec<String>
+    where
+        I: IntoIterator<Item = String>,
+    {
+        let Some(routing) = self.dynamic_tool_routing.as_mut() else {
+            return Vec::new();
+        };
+        let deferred = names
+            .into_iter()
+            .filter(|name| routing.catalog.contains(name) && !routing.active.contains(name))
+            .collect::<Vec<_>>();
+        let newly_deferred: Vec<_> = deferred
+            .iter()
+            .filter(|name| routing.pending_next_turn.insert((*name).clone()))
+            .cloned()
+            .collect();
+        if !newly_deferred.is_empty() {
+            let active_tool_count = routing.active.len();
             self.event_sink.emit(&RuntimeEvent {
                 timestamp: now_iso8601(),
                 session_id: String::new(),
-                event_type: EventType::ToolRoutingChanged {
-                    activated: activated.clone(),
-                    deactivated: evicted.clone(),
+                event_type: EventType::ToolRoutingDeferred {
+                    deferred: newly_deferred,
                     active_tool_count,
                 },
             });
         }
-        (activated, evicted)
+        deferred
     }
 
-    fn activate_tool_search_matches(&mut self, output: String) -> String {
-        if self.dynamic_tool_routing.is_none() {
-            return output;
-        }
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&output) else {
-            return output;
-        };
-        let matches = value
-            .get("matches")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        let (activated, evicted) = self.activate_tools(matches);
-
-        let Some(object) = value.as_object_mut() else {
-            return output;
-        };
-        object.insert(
-            "activated".to_string(),
-            serde_json::Value::Array(
-                activated
-                    .into_iter()
-                    .map(serde_json::Value::String)
-                    .collect(),
-            ),
-        );
-        if !evicted.is_empty() {
-            // Named rather than silent: an evicted tool is still callable and
-            // still authorized, so the model should know it can ask for it back
-            // instead of assuming the capability disappeared.
-            object.insert(
-                "deactivated".to_string(),
-                serde_json::Value::Array(
-                    evicted.into_iter().map(serde_json::Value::String).collect(),
-                ),
-            );
-        }
-        let active_tool_count = self
-            .dynamic_tool_routing
-            .as_ref()
-            .map_or(0, |routing| routing.active.len() as u64);
-        object.insert(
-            "active_tool_count".to_string(),
-            serde_json::Value::Number(active_tool_count.into()),
-        );
-        serde_json::to_string_pretty(&value).unwrap_or(output)
-    }
-
-    /// Record that a tool actually ran, so the LRU evicts what the turn is not
-    /// using, and remember a tool that ran while deferred so the *next* turn
-    /// ships its schema.
-    ///
-    /// This deliberately does not re-activate mid-turn. Tool definitions sit at
-    /// the head of the prompt, so adding one is an insertion before the entire
-    /// conversation, not an append: every provider prefix cache is invalidated
-    /// and the whole transcript is billed again as fresh input. Measured on a
-    /// real session, five such mid-turn additions re-paid 249k of the 364k
-    /// input tokens the session spent — 68% of its input bill to publish five
-    /// schemas worth about 2k.
-    ///
-    /// Deferring costs nothing in capability. Routing governs visibility only:
-    /// the call that triggered this already executed and returned its result,
-    /// and any further call to the same tool executes too. The tool becomes
-    /// visible again at the next turn boundary, where
-    /// [`Self::dynamic_tool_routing_carry_forward`] hands it to the next plan.
+    /// Direct execution and implicit hints never rewrite the provider prefix.
+    /// Only a targeted ToolSearch may pay that cost during the current turn.
     fn note_dynamic_tool_use(&mut self, tool_name: &str) {
         let Some(routing) = self.dynamic_tool_routing.as_mut() else {
             return;
@@ -2419,19 +3189,18 @@ where
         routing.touch(tool_name);
     }
 
-    /// Tools the next turn should start with active: only tools this turn
-    /// actually executed. An unused carried browser schema therefore expires
-    /// after one turn.
-    ///
-    /// Without this, each user turn re-planned from the prompt text alone and
-    /// threw away what the session had already paid to publish — one observed
-    /// turn boundary dropped four tools the previous turn had used and admitted
-    /// two that were never called.
+    /// Only executed tools and still-deferred discoveries carry forward.
     #[must_use]
     pub fn dynamic_tool_routing_carry_forward(&self) -> BTreeSet<String> {
         self.dynamic_tool_routing
             .as_ref()
-            .map(|routing| routing.used_this_turn.clone())
+            .map(|routing| {
+                routing
+                    .used_this_turn
+                    .union(&routing.pending_next_turn)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -2480,24 +3249,25 @@ where
         Some(nudge)
     }
 
+    /// Novelty is also used for stall detection when preflight blocking is off.
     fn observe_tool_evidence(
         &mut self,
         tool_name: &str,
         input: &str,
         output: &str,
         is_error: bool,
-    ) {
-        if self.evidence_guard_mode == EvidenceGuardMode::Off {
-            return;
-        }
-        if output.contains("\"reason\": \"no_new_evidence_loop\"") {
+    ) -> Option<EvidenceNovelty> {
+        if is_error && is_evidence_refusal(output) {
             // The refusal describes the ledger; it is not evidence gathered
             // from the requested tool and must not reset the stalled streak.
-            return;
+            return None;
         }
         let observation = self
             .evidence_ledger
             .observe(tool_name, input, output, is_error);
+        if self.evidence_guard_mode == EvidenceGuardMode::Off {
+            return Some(observation.novelty);
+        }
         self.event_sink.emit(&RuntimeEvent {
             timestamp: now_iso8601(),
             session_id: String::new(),
@@ -2510,6 +3280,42 @@ where
                 total_observations: observation.total_observations,
             },
         });
+        Some(observation.novelty)
+    }
+
+    /// Whether a tool result moved the work forward, for the unfinished-plan
+    /// check: a result whose evidence this turn had not seen. Re-reading a
+    /// file or repeating a search that returns the same thing is not progress.
+    fn counts_as_progress(&self, block: &ContentBlock) -> bool {
+        let ContentBlock::ToolResult { tool_use_id, .. } = block else {
+            return false;
+        };
+        self.evidence_new_tool_uses.contains(tool_use_id)
+    }
+
+    /// Told once when a turn has used most of its iteration or time budget, so
+    /// the model saves what it has before the delivery checkpoint arrives.
+    fn delivery_notice(&self, iterations: usize, elapsed: std::time::Duration) -> Option<String> {
+        #[allow(clippy::cast_precision_loss)]
+        let by_iterations = self.max_iterations != usize::MAX
+            && iterations as f64 >= self.max_iterations as f64 * DELIVERY_NOTICE_RATIO;
+        let by_time = self
+            .max_turn_duration
+            .is_some_and(|budget| elapsed.as_secs_f64() >= budget.as_secs_f64() * DELIVERY_NOTICE_RATIO);
+        if !by_iterations && !by_time {
+            return None;
+        }
+        let remaining = self.max_turn_duration.map_or_else(String::new, |budget| {
+            let left = budget.saturating_sub(elapsed).as_secs().div_ceil(60);
+            format!(", about {left} minute(s)")
+        });
+        let requests = if self.max_iterations == usize::MAX {
+            String::new()
+        } else {
+            format!("{} model request(s)", self.max_iterations.saturating_sub(iterations))
+        };
+        Some(format!("{BUDGET_NOTICE_PREFIX}{requests}{remaining}{BUDGET_NOTICE_SUFFIX}")
+            .replace("has , about", "has about"))
     }
 
     fn tool_output_artifact_threshold_chars(&self) -> usize {
@@ -2554,15 +3360,7 @@ where
         })
     }
 
-    fn prepare_context_for_request(&mut self) -> Option<AutoCompactionEvent> {
-        // While the session is comfortably within budget, touch nothing: full
-        // tool results, inputs, and assistant text stay verbatim. Retroactively
-        // shrinking consumed content on every request (the previous behaviour)
-        // destroyed context the model still needed long before any overflow.
-        if self.estimated_request_tokens() < self.context_compaction_estimated_tokens_threshold {
-            return None;
-        }
-
+    fn shrink_over_budget_request(&mut self) -> Option<AutoCompactionEvent> {
         // Snapshot before the lossy shrink so the archive keeps pristine content
         // (search can then recover full tool I/O even though the live copies are
         // shrunk to fit the window).
@@ -2589,20 +3387,38 @@ where
         tool_calls: usize,
         reason: &str,
     ) -> Option<AutoCompactionEvent> {
-        let tokens_before = self.estimated_request_tokens();
-        // An ordinary compaction, not the overflow one. The window still has
-        // room, so the recent turns stay verbatim (token/turn-aware tail, never
-        // fewer than the last two user turns) and the full pinned context is
-        // carried. The overflow strategy — an eight-message tail, a minimal pin
-        // and lossy tool-history shrinking — is reserved for a request that is
-        // actually at or over the budget. When the recent turns are all there
-        // is, nothing is removed and the budget-time path takes over later.
-        let event = self.compact_now(CompactionConfig {
+        if self.compaction_cancelled {
+            return None;
+        }
+        // Keep recent turns verbatim before considering emergency shortening.
+        let mut config = CompactionConfig {
             max_estimated_tokens: 0,
             source: crate::compact::CompactionSource::Auto,
             instruction: None,
             ..CompactionConfig::default()
-        })?;
+        };
+        config.preserve_target_tokens = Some(self.compaction_preserve_target_tokens());
+        let plan = plan_compaction(&self.session, &config)?;
+        // Require real non-summary content to be removed before paying for a
+        // summarizer call and breaking the provider's prompt prefix cache.
+        let non_summary_removed_tokens: usize = plan
+            .removed
+            .iter()
+            .filter(|message| !crate::compact::is_compaction_continuation_message(message))
+            .map(crate::compact::estimate_message_tokens)
+            .sum();
+        let min_non_summary_tokens =
+            ((self.context_compaction_estimated_tokens_threshold as f64) * 0.03)
+                .round()
+                .min(4_000.0) as usize;
+        if non_summary_removed_tokens < min_non_summary_tokens.max(1) {
+            return None;
+        }
+        let tokens_before = plan.tokens_before.saturating_add(self.context_overhead_estimated_tokens);
+        let result = self.compact_planned(config, plan, true);
+        if result.removed_message_count == 0 {
+            return None;
+        }
         let tokens_after = self.estimated_request_tokens();
         self.event_sink.emit(&RuntimeEvent {
             timestamp: now_iso8601(),
@@ -2614,18 +3430,19 @@ where
                 tokens_before,
                 tokens_after,
                 context_overhead_tokens: self.context_overhead_estimated_tokens,
-                removed_messages: event.removed_message_count,
+                removed_messages: result.removed_message_count,
             },
         });
         Some(AutoCompactionEvent {
             tokens_after,
-            ..event
+            removed_message_count: result.removed_message_count,
+            token_estimate_source: result.token_estimate_source,
         })
     }
 
     /// Aggressively shrink the session after the provider rejected the request
     /// for exceeding the model's context window. Unlike
-    /// `prepare_context_for_request`, this ignores the local token-estimate
+    /// `shrink_over_budget_request`, this ignores the local token-estimate
     /// threshold — the model's real window can be far smaller than our default
     /// budget — and always tries to reduce.
     ///
@@ -2704,6 +3521,7 @@ where
     fn estimated_request_tokens(&self) -> usize {
         estimate_session_tokens(&self.session)
             .saturating_add(self.context_overhead_estimated_tokens)
+            .saturating_add(self.request_context.tokens)
     }
 
     /// Whether the pending request is large enough that an otherwise
@@ -2744,6 +3562,8 @@ where
         &mut self,
         removed: &[ConversationMessage],
         instruction: Option<&str>,
+        overflow_pinned: Option<&str>,
+        overflow: bool,
     ) -> Option<(String, Option<u32>)> {
         if self.summarizer.is_none() {
             return None;
@@ -2757,8 +3577,16 @@ where
             slice_hash: compaction_slice_hash(&segments, instruction),
         };
         run_compaction_singleflight(key, || {
-            self.llm_summarize_segments(removed, &segments, instruction)
+            let summary = self.llm_summarize_segments(
+                removed,
+                &segments,
+                instruction,
+                overflow_pinned,
+                overflow,
+            );
+            (!self.compaction_cancelled).then_some(summary)
         })
+        .flatten()
     }
 
     fn llm_summarize_segments(
@@ -2766,8 +3594,10 @@ where
         removed: &[ConversationMessage],
         segments: &[String],
         instruction: Option<&str>,
+        overflow_pinned: Option<&str>,
+        overflow: bool,
     ) -> Option<(String, Option<u32>)> {
-        let preamble = crate::compact::pinned_preamble(removed);
+        let preamble = crate::compact::pinned_preamble(removed, overflow_pinned, overflow);
         let coverage = crate::compact::coverage_target(removed);
         let mut remaining_calls = MAX_SUMMARY_CALLS;
         self.map_reduce_summarize(
@@ -2833,10 +3663,88 @@ where
             return None;
         }
         let mut partial_summaries = Vec::with_capacity(chunks.len());
-        for chunk in &chunks {
-            let request = build_summary_request("", chunk, None, SummaryPass::Map);
-            let (summary, _) = self.summarize_once(&request, None, false, None, remaining_calls)?;
-            partial_summaries.push(summary);
+        let parallel_workers = self.clone_summarizer_workers(chunks.len());
+        if parallel_workers.len() >= 2 {
+            let mut workers = parallel_workers;
+            for batch in chunks.chunks(workers.len()) {
+                if self.cancellation_requested() {
+                    self.compaction_cancelled = true;
+                    return None;
+                }
+                let budget_per_chunk = (*remaining_calls / batch.len()).min(2);
+                if budget_per_chunk == 0 {
+                    return None;
+                }
+                let requests = batch
+                    .iter()
+                    .map(|chunk| build_summary_request("", chunk, None, SummaryPass::Map))
+                    .collect::<Vec<_>>();
+                let active_workers = &mut workers[..batch.len()];
+                let outcomes = std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(batch.len());
+                    for (worker, request) in active_workers.iter_mut().zip(&requests) {
+                        handles.push(scope.spawn(move || {
+                            summarize_once_with_client(
+                                worker.as_mut(),
+                                request,
+                                None,
+                                false,
+                                None,
+                                budget_per_chunk,
+                                crate::is_interrupted,
+                            )
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            handle
+                                .join()
+                                .unwrap_or(SummarizeOnceOutcome::Failed { attempts: 1 })
+                        })
+                        .collect::<Vec<_>>()
+                });
+                let mut batch_failed = false;
+                for outcome in outcomes {
+                    match outcome {
+                        SummarizeOnceOutcome::Success {
+                            summary, attempts, ..
+                        } => {
+                            *remaining_calls = remaining_calls.saturating_sub(attempts);
+                            partial_summaries.push(summary);
+                        }
+                        SummarizeOnceOutcome::Cancelled { attempts } => {
+                            *remaining_calls = remaining_calls.saturating_sub(attempts);
+                            self.compaction_cancelled = true;
+                            return None;
+                        }
+                        SummarizeOnceOutcome::PermanentError { attempts } => {
+                            *remaining_calls = remaining_calls.saturating_sub(attempts);
+                            self.summarizer = None;
+                            self.summarizer_circuit_open = true;
+                            self.summarizer_failure_event_pending = true;
+                            return None;
+                        }
+                        SummarizeOnceOutcome::Failed { attempts } => {
+                            *remaining_calls = remaining_calls.saturating_sub(attempts);
+                            batch_failed = true;
+                        }
+                    }
+                }
+                if batch_failed || self.cancellation_requested() {
+                    if self.cancellation_requested() {
+                        self.compaction_cancelled = true;
+                    }
+                    return None;
+                }
+            }
+        } else {
+            for chunk in &chunks {
+                let request = build_summary_request("", chunk, None, SummaryPass::Map);
+                let (summary, _) =
+                    self.summarize_once(&request, None, false, None, remaining_calls)?;
+                partial_summaries.push(summary);
+            }
         }
         self.map_reduce_summarize(
             &partial_summaries,
@@ -2846,6 +3754,24 @@ where
             depth + 1,
             remaining_calls,
         )
+    }
+
+    fn clone_summarizer_workers(&self, chunk_count: usize) -> Vec<Box<dyn ApiClient + Send>> {
+        let Some(summarizer) = self.summarizer.as_ref() else {
+            return Vec::new();
+        };
+        let target = chunk_count.min(MAX_PARALLEL_MAP_CHUNKS);
+        if target < 2 {
+            return Vec::new();
+        }
+        let mut workers = Vec::with_capacity(target);
+        for _ in 0..target {
+            let Some(worker) = summarizer.clone_for_parallel() else {
+                return Vec::new();
+            };
+            workers.push(worker);
+        }
+        workers
     }
 
     /// Run one summarizer request with a bounded retry, applying the
@@ -2865,53 +3791,132 @@ where
         if *remaining_calls == 0 {
             return None;
         }
-        let mut current = request;
-        for _attempt in 0..2 {
-            if *remaining_calls == 0 {
-                return None;
-            }
-            *remaining_calls -= 1;
-            let response = self.summarizer.as_mut()?.stream(current.clone());
-            let events = match response {
-                Ok(events) => events,
-                Err(error) if is_permanent_summarizer_error(&error) => {
-                    self.summarizer = None;
-                    self.summarizer_circuit_open = true;
-                    self.summarizer_failure_event_pending = true;
-                    return None;
-                }
-                Err(_) => continue,
-            };
-            let (text, output_tokens, stop_reason) = collect_summary_output(&events);
-            if text.trim().is_empty() {
-                continue;
-            }
-            // A summary cut off by the output-token limit is unsafe to keep: it
-            // loses whatever came after the cut. The events already carry the
-            // stop reason — honor it instead of accepting a partial summary.
-            if stop_reason
-                .as_deref()
-                .is_some_and(is_recoverable_stop_reason)
-            {
-                continue;
-            }
-            let Some(summary) = normalize_summary(text.trim()) else {
-                continue;
-            };
-            if !summary_structurally_ok(&summary, is_final) {
-                continue;
-            }
-            if !summary_covers(&summary, coverage) {
-                // Coverage failure is recoverable: retry once with an escalated
-                // instruction demanding the request be restated, before degrading
-                // to the bulkier deterministic summary.
-                current = escalated.unwrap_or(request);
-                continue;
-            }
-            return Some((summary, output_tokens));
+        if self.cancellation_requested() {
+            self.compaction_cancelled = true;
+            return None;
         }
-        None
+        let max_attempts = (*remaining_calls).min(2);
+        let outcome = {
+            let tool_executor = &self.tool_executor;
+            let cancel_probe = || crate::is_interrupted() || tool_executor.is_cancelled();
+            let Some(summarizer) = self.summarizer.as_mut() else {
+                return None;
+            };
+            summarize_once_with_client(
+                summarizer,
+                request,
+                escalated,
+                is_final,
+                coverage,
+                max_attempts,
+                cancel_probe,
+            )
+        };
+        match outcome {
+            SummarizeOnceOutcome::Success {
+                summary,
+                output_tokens,
+                attempts,
+            } => {
+                *remaining_calls = remaining_calls.saturating_sub(attempts);
+                Some((summary, output_tokens))
+            }
+            SummarizeOnceOutcome::Cancelled { attempts } => {
+                *remaining_calls = remaining_calls.saturating_sub(attempts);
+                self.compaction_cancelled = true;
+                None
+            }
+            SummarizeOnceOutcome::PermanentError { attempts } => {
+                *remaining_calls = remaining_calls.saturating_sub(attempts);
+                self.summarizer = None;
+                self.summarizer_circuit_open = true;
+                self.summarizer_failure_event_pending = true;
+                None
+            }
+            SummarizeOnceOutcome::Failed { attempts } => {
+                *remaining_calls = remaining_calls.saturating_sub(attempts);
+                if self.cancellation_requested() {
+                    self.compaction_cancelled = true;
+                }
+                None
+            }
+        }
     }
+}
+
+enum SummarizeOnceOutcome {
+    Success {
+        summary: String,
+        output_tokens: Option<u32>,
+        attempts: usize,
+    },
+    Cancelled {
+        attempts: usize,
+    },
+    PermanentError {
+        attempts: usize,
+    },
+    Failed {
+        attempts: usize,
+    },
+}
+
+fn summarize_once_with_client<F>(
+    client: &mut dyn ApiClient,
+    request: &ApiRequest,
+    escalated: Option<&ApiRequest>,
+    is_final: bool,
+    coverage: Option<&str>,
+    max_attempts: usize,
+    is_cancelled: F,
+) -> SummarizeOnceOutcome
+where
+    F: Fn() -> bool,
+{
+    let mut current = request;
+    let mut attempts = 0usize;
+    for _ in 0..max_attempts {
+        if is_cancelled() {
+            return SummarizeOnceOutcome::Cancelled { attempts };
+        }
+        attempts += 1;
+        let events = match client.stream(current.clone()) {
+            Ok(events) => events,
+            Err(error) if error.is_interrupted() => {
+                return SummarizeOnceOutcome::Cancelled { attempts };
+            }
+            Err(error) if is_permanent_summarizer_error(&error) => {
+                return SummarizeOnceOutcome::PermanentError { attempts };
+            }
+            Err(_) => continue,
+        };
+        let (text, output_tokens, stop_reason) = collect_summary_output(&events);
+        if text.trim().is_empty() {
+            continue;
+        }
+        if stop_reason
+            .as_deref()
+            .is_some_and(is_recoverable_stop_reason)
+        {
+            continue;
+        }
+        let Some(summary) = normalize_summary(text.trim()) else {
+            continue;
+        };
+        if !summary_structurally_ok(&summary, is_final) {
+            continue;
+        }
+        if !summary_covers(&summary, coverage) {
+            current = escalated.unwrap_or(request);
+            continue;
+        }
+        return SummarizeOnceOutcome::Success {
+            summary,
+            output_tokens,
+            attempts,
+        };
+    }
+    SummarizeOnceOutcome::Failed { attempts }
 }
 
 fn is_permanent_summarizer_error(error: &RuntimeError) -> bool {
@@ -3026,8 +4031,9 @@ If the transcript contains a previous context-compaction continuation or summary
 Ignore Aris-generated continuation prompts such as "Continue the unfinished task..." or "Your latest assistant message is empty" when identifying the user's active goal.
 If a custom compaction instruction is supplied, prioritize it above the default compression priorities while still preserving the active task state and safety constraints.
 If the transcript contains a TodoWrite result, preserve its latest structured task statuses and unfinished items.
-Record what was ruled out, not only what was achieved. An approach that was tried and failed is as expensive to lose as a result: without it the resumed conversation retries it. Never drop a MUST-PRESERVE dead end, and never soften one into a pending issue.
+Record what was ruled out, not only what was achieved: a failed approach is as expensive to lose as a result, because the resumed conversation would retry it. Keep a dead end a dead end; do not soften it into a pending issue.
 Do not judge whether the work served the project's main line — you cannot see it. Report the observable shape of the work and leave the judgement to the resumed conversation, which has the main line in its own context.
+Keep the entire <summary> concise (aim for under 10,000 characters): condense already-completed or superseded earlier sub-tasks to one line each, deduplicate repeated file/hash listings, and reserve detail for the active goal, unresolved issues, dead ends, and concrete state needed for the next step.
 
 Inside <summary>, use this exact structure:
 
@@ -3078,9 +4084,6 @@ Leave this section out when the conversation involves no literature, data, exper
 
 ## Important Context
 - [Facts that would be expensive or risky to lose.]
-
-## All User Messages
-- [Detailed non-tool user messages from the compacted range.]
 "#;
 
 /// Map-phase system prompt: condense ONE slice of a longer conversation into a
@@ -3124,12 +4127,36 @@ const MAX_MAP_REDUCE_DEPTH: usize = 3;
 /// summary.
 const MAX_SUMMARY_CALLS: usize = 24;
 
+/// Maximum number of Map chunks summarized concurrently when the summarizer
+/// client supports parallel clones. Bounded so a large transcript gets a 3–4x
+/// latency speedup without bursting provider rate limits.
+const MAX_PARALLEL_MAP_CHUNKS: usize = 4;
+
 /// How reasoning appears in a summarizer transcript. The summary prompts refer
 /// to this exact text.
 const SUMMARY_REASONING_LABEL: &str = "[reasoning, not shown to the user]";
 
 /// Per-block cap on the reasoning a summarizer sees.
 const MAX_SUMMARY_REASONING_CHARS: usize = 2_000;
+/// Per-block caps on serialized tool inputs and outputs fed into the
+/// summarizer so a handful of large JSON payloads cannot bloat a transcript
+/// into 7–8 Map-Reduce slices. Head and tail are both kept so leading metadata
+/// and trailing errors/totals/artifact paths survive.
+const MAX_SUMMARY_TOOL_USE_CHARS: usize = 3_000;
+const MAX_SUMMARY_TOOL_RESULT_CHARS: usize = 8_000;
+
+fn bound_tool_block_for_summary(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let head_len = (max_chars * 2) / 3;
+    let tail_len = max_chars.saturating_sub(head_len);
+    let head: String = text.chars().take(head_len).collect();
+    let tail: String = text.chars().skip(total.saturating_sub(tail_len)).collect();
+    let omitted = total.saturating_sub(head_len + tail_len);
+    format!("{head}\n...[truncated {omitted} chars for summary]...\n{tail}")
+}
 
 /// The last `max_chars` characters of `text`, marked when anything was cut.
 fn char_tail(text: &str, max_chars: usize) -> String {
@@ -3147,7 +4174,7 @@ fn char_tail(text: &str, max_chars: usize) -> String {
 /// most this much — negligible against the (large) transcript an overflow removes.
 const OVERFLOW_MIN_PIN_CHARS: usize = 450;
 
-/// Build a summarizer request for one pass. `preamble` is the MUST-PRESERVE
+/// Build a summarizer request for one pass. `preamble` is the
 /// pinned-context block (empty for Map chunks); `body` is the transcript slice
 /// (Single/Map) or the concatenated partial summaries (Reduce).
 fn build_summary_request(
@@ -3191,13 +4218,19 @@ fn build_summary_request(
 fn build_transcript_segments(removed: &[ConversationMessage]) -> Vec<String> {
     let mut segments = Vec::with_capacity(removed.len());
     for message in removed {
+        if is_legacy_delivery_control(message) {
+            continue;
+        }
         if message.role == MessageRole::User {
             let canonical_prior = message.blocks.iter().find_map(|block| match block {
                 ContentBlock::Text { text } => extract_prior_compaction_summary(text),
                 _ => None,
             });
             if let Some(summary) = canonical_prior {
-                segments.push(format!("user: {summary}"));
+                let cleaned = crate::compact::strip_pinned_section(&summary);
+                if !cleaned.is_empty() {
+                    segments.push(format!("user: {cleaned}"));
+                }
                 continue;
             }
         }
@@ -3223,15 +4256,19 @@ fn build_transcript_segments(removed: &[ConversationMessage]) -> Vec<String> {
                     )
                 }
                 ContentBlock::Thinking { .. } => String::new(),
-                ContentBlock::ToolUse { name, input, .. } => format!("[tool_use {name}] {input}"),
+                ContentBlock::ToolUse { name, input, .. } => format!(
+                    "[tool_use {name}] {}",
+                    bound_tool_block_for_summary(input, MAX_SUMMARY_TOOL_USE_CHARS)
+                ),
                 ContentBlock::ToolResult {
                     tool_name,
                     output,
                     is_error,
                     ..
                 } => format!(
-                    "[tool_result {tool_name}{}] {output}",
-                    if *is_error { " error" } else { "" }
+                    "[tool_result {tool_name}{}] {}",
+                    if *is_error { " error" } else { "" },
+                    bound_tool_block_for_summary(historical_tool_output(output), MAX_SUMMARY_TOOL_RESULT_CHARS)
                 ),
                 ContentBlock::Image { media_type, .. } => format!("[image {media_type}]"),
             };
@@ -3358,7 +4395,7 @@ fn summary_covers(summary: &str, coverage: Option<&str>) -> bool {
 fn escalated_coverage_preamble(preamble: &str, target: &str) -> String {
     let request = target.chars().take(200).collect::<String>();
     format!(
-        "{preamble}\nCRITICAL: your summary MUST explicitly restate and address the user's most recent request: \"{request}\"\n"
+        "{preamble}\nYour previous summary did not cover the user's most recent request. Restate and address it explicitly in Current Focus: \"{request}\"\n"
     )
 }
 
@@ -3451,40 +4488,27 @@ pub fn focus_nudge_enabled_from_env() -> bool {
         })
 }
 
-/// Per-turn iteration ceiling. `0` disables it, for the rare operator who
-/// genuinely wants an unbounded run.
-///
-/// Read by the interactive surfaces when they build their runtime, not by the
-/// constructor — see the note there about environment reads on a per-turn path.
+/// Interactive hard ceilings are optional. Absent or zero means no ceiling.
+/// Read once by the interactive surfaces, not by the per-turn constructor.
 #[must_use]
 pub fn max_turn_iterations_from_env() -> usize {
-    match std::env::var(MAX_TURN_ITERATIONS_ENV_VAR)
+    std::env::var(MAX_TURN_ITERATIONS_ENV_VAR)
         .ok()
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-    {
-        Some(0) => usize::MAX,
-        Some(limit) => limit,
-        None => DEFAULT_MAX_TURN_ITERATIONS,
-    }
+        .and_then(|raw| raw.trim().parse().ok())
+        .filter(|&limit| limit > 0)
+        .unwrap_or(usize::MAX)
 }
 
-/// Per-turn wall-clock ceiling. `0` disables it.
 #[must_use]
-pub fn max_turn_duration_from_env() -> Option<std::time::Duration> {
-    let seconds = match std::env::var(MAX_TURN_SECONDS_ENV_VAR)
+pub fn max_turn_duration_from_env() -> Option<Duration> {
+    std::env::var(MAX_TURN_SECONDS_ENV_VAR)
         .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-    {
-        Some(0) => return None,
-        Some(seconds) => seconds,
-        None => DEFAULT_MAX_TURN_SECONDS,
-    };
-    Some(std::time::Duration::from_secs(seconds))
+        .and_then(|raw| raw.trim().parse().ok())
+        .filter(|&seconds| seconds > 0)
+        .map(Duration::from_secs)
 }
 
-/// Autonomous work retains the former high budget while ordinary Chat uses a
-/// delivery checkpoint. Separate environment variables keep the policies
-/// independently configurable.
+/// Autonomous work has independent, finite defaults.
 #[must_use]
 pub fn autonomous_max_turn_iterations_from_env() -> usize {
     match std::env::var(AUTONOMOUS_MAX_TURN_ITERATIONS_ENV_VAR)
@@ -3638,6 +4662,50 @@ fn build_assistant_message(
     ))
 }
 
+/// Tools that open new work rather than save what a turn already has: external
+/// retrieval, sub-agents, shells and notebooks, browsers and desktop control,
+/// questions to the user, and loading more tools or skills. After the delivery
+/// checkpoint these are refused; anything else (writing or editing a file,
+/// TodoWrite, a plugin tool that records data, reading back what was saved)
+/// may still run within the save allowance.
+fn starts_new_work(tool_name: &str, input: &str) -> bool {
+    if crate::retrieval_guard::is_retrieval_call(tool_name, input) {
+        return true;
+    }
+    if matches!(
+        tool_name,
+        "spawn_agent"
+            | "Agent"
+            | "followup_task"
+            | "wait_agent"
+            | "send_message"
+            | "bash"
+            | "PowerShell"
+            | "REPL"
+            | "NotebookExecute"
+            | "NotebookRun"
+            | "NotebookSweep"
+            | "LlmReview"
+            | "SomniImage"
+            | "ChatGptWebImage"
+            | "Sleep"
+            | "ScheduleCreate"
+            | "ScheduleEdit"
+            | "AskUserQuestion"
+            | "ToolSearch"
+            | "Skill"
+            | "WebSearch"
+            | "WebFetch"
+    ) {
+        return true;
+    }
+    let mut segments = tool_name.split("__");
+    let browser = segments.next() == Some("mcp")
+        && segments.next().is_some()
+        && segments.next().is_some_and(|raw| raw.starts_with("browser_"));
+    browser || tool_name.starts_with("computer_")
+}
+
 fn is_recoverable_stop_reason(reason: &str) -> bool {
     matches!(
         reason.to_ascii_lowercase().as_str(),
@@ -3685,13 +4753,8 @@ fn assistant_message_has_answer_text(message: &ConversationMessage) -> bool {
 /// The last assistant text of a finished turn: the answer a supervising agent
 /// receives as the turn's result.
 fn last_assistant_text(summary: &TurnSummary) -> Option<String> {
-    summary
-        .assistant_messages
-        .iter()
-        .rev()
-        .map(assistant_message_text)
-        .map(|text| text.trim().to_string())
-        .find(|text| !text.is_empty())
+    let text = assistant_text_from_turn_summary(summary);
+    (!text.is_empty()).then_some(text)
 }
 
 fn assistant_message_text(message: &ConversationMessage) -> String {
@@ -4119,6 +5182,76 @@ fn format_hook_message(result: &HookRunResult, fallback: &str) -> String {
 
 /// Append a runtime-generated note to a tool result. The note carries its own
 /// attribution, so unlike hook feedback it needs no label.
+/// Hand the tool results the listener has not seen yet to it, in order.
+fn announce_tool_results(
+    listener: &mut Option<Box<dyn FnMut(&ContentBlock) + Send>>,
+    results: &[ContentBlock],
+) {
+    if let Some(listener) = listener.as_mut() {
+        for block in results {
+            if matches!(block, ContentBlock::ToolResult { .. }) {
+                listener(block);
+            }
+        }
+    }
+}
+
+// Older builds persisted delivery controls as user messages and appended
+// notices to tool results. Keep the audit log intact. Match only the exact
+// generated forms, never user prose that quotes or mentions a checkpoint.
+fn is_legacy_delivery_control(message: &ConversationMessage) -> bool {
+    message.role == MessageRole::User
+        && matches!(message.blocks.as_slice(), [ContentBlock::Text { text }]
+            if text == DELIVERY_CHECKPOINT_TOOL_RESULT)
+}
+
+pub(crate) fn historical_tool_output(output: &str) -> &str {
+    if matches!(output, DELIVERY_CHECKPOINT_NEW_WORK_REFUSED | DELIVERY_CHECKPOINT_SAVES_USED) {
+        return "This tool did not run because a previous turn had reached its limit.";
+    }
+    if let Some(prefix) = output.strip_suffix(BUDGET_NOTICE_SUFFIX) {
+        let (body, note) = prefix.rsplit_once("\n\n").unwrap_or(("", prefix));
+        if note.starts_with(BUDGET_NOTICE_PREFIX) {
+            return body;
+        }
+    }
+    output
+}
+
+fn project_legacy_delivery_controls(messages: &mut Vec<ConversationMessage>) {
+    let Some(turn_start) = messages.iter().rposition(|message| {
+        message.role == MessageRole::User && !crate::compact::is_internal_user_message(message)
+    }) else {
+        return;
+    };
+    let mut previous_was_tool = false;
+    let mut index = 0;
+    messages.retain_mut(|message| {
+        index += 1;
+        if index > turn_start {
+            return true;
+        }
+        let expired = previous_was_tool && is_legacy_delivery_control(message);
+        previous_was_tool = message.role == MessageRole::Tool;
+        if previous_was_tool {
+            for block in &mut message.blocks {
+                if let ContentBlock::ToolResult { output, .. } = block {
+                    let projected = historical_tool_output(output);
+                    if projected != output {
+                        *output = projected.to_owned();
+                    }
+                }
+            }
+        }
+        !expired
+    });
+}
+
+fn is_evidence_refusal(output: &str) -> bool {
+    output.contains("no_new_evidence_loop") && serde_json::from_str::<serde_json::Value>(output)
+        .is_ok_and(|v| v["status"] == "blocked" && v["reason"] == "no_new_evidence_loop")
+}
+
 fn append_tool_result_note(output: String, note: &str) -> String {
     if output.trim().is_empty() {
         return note.to_string();

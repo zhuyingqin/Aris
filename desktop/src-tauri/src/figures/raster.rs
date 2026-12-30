@@ -136,32 +136,6 @@ pub async fn figures_select_raster(
     Ok(view(&project_id, run))
 }
 
-#[tauri::command]
-pub async fn figures_export_raster(
-    app: AppHandle,
-    project_id: String,
-    id: String,
-    index: usize,
-    destination: Option<String>,
-) -> Result<FigureExport, String> {
-    let workspace = project(&app, &project_id)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let run = ensure_raster(&workspace, &id)?;
-        let image = api::image_as_png(raster_image(&workspace, &run, index)?)?;
-        if let Some(destination) = destination {
-            runtime::write_file_atomically(Path::new(&destination), &image.bytes)
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(FigureExport {
-            filename: format!("figure-{}-image-{index}.png", &id[..8]),
-            mime_type: "image/png".into(),
-            data_base64: base64::engine::general_purpose::STANDARD.encode(&image.bytes),
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EditImageInput {
@@ -254,6 +228,7 @@ pub async fn figures_edit_image(
     let mut prepared = crate::image_api::prepare_figure_edit(
         "Executor prompt pending".into(),
         run.image_identity.as_ref().map(|i| i.model.clone()),
+        run.image_quality.clone(),
     )?;
     if let Some(identity) = &run.image_identity {
         let mut expected = identity.clone();

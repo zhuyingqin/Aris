@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatAttachment, ChatTurn, DesktopProject } from "../../types";
 import {
+  finalReplyFromTurn,
   chatTitleProvenance,
   cleanChatTitle,
   fileChangePathMatches,
@@ -536,4 +537,31 @@ describe("project chat grouping", () => {
     expect(groups.map((group) => group.label)).toEqual(["Alpha", "Beta"]);
     expect(groups[0].sessions[0].projectId).toBe("project-a");
   });
+});
+
+describe("finalReplyFromTurn", () => {
+  it("keeps only the answer after the last tool call", () => {
+    const turn = { id: "a", role: "assistant", blocks: [
+      { kind: "text", text: "I'll check the files." },
+      { kind: "tool", name: "read_file", input: "{}", output: "ok" },
+      { kind: "thinking", thinking: "done" },
+      { kind: "text", text: "Conclusion: A is faster." },
+    ] } as unknown as ChatTurn;
+    expect(finalReplyFromTurn(turn)).toBe("Conclusion: A is faster.");
+    const plain = { id: "b", role: "assistant", blocks: [{ kind: "text", text: "Hi" }, { kind: "text", text: "there" }] } as unknown as ChatTurn;
+    expect(finalReplyFromTurn(plain)).toBe("Hi\nthere");
+  });
+});
+
+it("lists only published WorkspacePatch paths even if other targets failed", () => {
+  const turn = toolTurn("WorkspacePatch", { files: [{ path: "not-attempted.md" }] }, {
+    results: [
+      { filePath: "done.md", published: true, verified: true },
+      { filePath: "conflict.md", published: false },
+      { filePath: "needs-audit.md", published: true, verified: false },
+    ],
+  });
+  const block = turn.blocks[0];
+  if (block.kind === "tool") block.isError = true;
+  expect(latestFileChangesFromTurns([turn]).map(change => change.path).sort()).toEqual(["done.md", "needs-audit.md"]);
 });

@@ -167,12 +167,14 @@ fn a_chat_turn_reports_its_lifecycle_and_the_desktop_sink_still_hears_everything
         chat_runtime(&requests),
         Box::new(RecordingSink(seen.clone())),
     );
-    runtime.run_turn("hello", None).unwrap();
+    let summary = runtime.run_turn("hello", None).unwrap();
+    assert_eq!(agent.control().status("chat-lifecycle"), AgentStatus::Running);
+    agent.settle(summary.outcome.clone(), Some(runtime::assistant_text_from_turn_summary(&summary)));
 
     assert_eq!(
         agent.control().status("chat-lifecycle"),
         AgentStatus::Completed(Some("done".to_string())),
-        "the control learned how the turn ended from the runtime itself"
+        "only the controller settles the reviewed result"
     );
     let heard = seen.all();
     assert!(heard.contains(&"turn_started".to_string()), "{heard:?}");

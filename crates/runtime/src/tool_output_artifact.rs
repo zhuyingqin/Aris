@@ -24,7 +24,7 @@ pub struct ToolOutputArtifact {
 
 #[must_use]
 pub(crate) fn ensure_tool_output_artifact(
-    tool_use_id: &str,
+    _tool_use_id: &str,
     tool_name: &str,
     pristine_output: &str,
     rendered_output: &str,
@@ -41,12 +41,12 @@ pub(crate) fn ensure_tool_output_artifact(
     if let Some(existing) = existing_artifact(rendered_output, pristine_output, &directory) {
         return Some(existing);
     }
-    let file_name = format!(
-        "{}-{}-{}.txt",
-        &digest[..16],
-        safe_component(tool_name),
-        safe_component(tool_use_id)
-    );
+    // The content hash is the identity of the artifact. Do not include the
+    // tool-call id here: the same large result is often observed once by the
+    // retrieval guard and again while a request is folded. A call-scoped file
+    // made those two observations duplicate bytes and left the model with two
+    // different addresses for the same evidence.
+    let file_name = format!("{}-{}.txt", &digest[..16], safe_component(tool_name));
     let path = directory.join(file_name);
     if !path.is_file()
         && crate::atomic_file::write_replace(&path, pristine_output.as_bytes()).is_err()
@@ -82,6 +82,59 @@ pub(crate) fn project_tool_output(
     .unwrap_or(output)
 }
 
+const FOLDED_RETRIEVAL_HINT: &str = "This older tool result was folded to save context; only a preview is shown. The full output is saved at persistedOutputPath: use read_file with a narrow line range or grep_search on it if you need more.";
+
+/// Fold an already-consumed tool result into a short preview plus the address
+/// of its full output, persisting that output first. Used only on request
+/// copies, so the session keeps the original. `None` when nothing is gained or
+/// the output cannot be persisted — the caller then sends it unchanged.
+#[must_use]
+pub(crate) fn fold_consumed_tool_output(
+    tool_use_id: &str,
+    tool_name: &str,
+    output: &str,
+    preview_chars: usize,
+) -> Option<String> {
+    // Already an artifact reference: the file exists, only the preview shrinks.
+    if let Ok(Value::Object(mut object)) = serde_json::from_str::<Value>(output) {
+        if object
+            .get("persistedOutputPath")
+            .and_then(Value::as_str)
+            .is_some()
+        {
+            let preview = object.get("preview").and_then(Value::as_str)?.to_string();
+            if preview.chars().count() <= preview_chars {
+                return None;
+            }
+            object.insert(
+                "preview".to_string(),
+                Value::String(compact_edges(&preview, preview_chars)),
+            );
+            object.insert("status".to_string(), Value::String("folded".to_string()));
+            object.insert(
+                "retrievalHint".to_string(),
+                Value::String(FOLDED_RETRIEVAL_HINT.to_string()),
+            );
+            let rendered = serde_json::to_string_pretty(&Value::Object(object)).ok()?;
+            return (rendered.len() < output.len()).then_some(rendered);
+        }
+    }
+
+    let artifact =
+        ensure_tool_output_artifact(tool_use_id, tool_name, output, output, preview_chars)?;
+    let preview = field_aware_preview(output, preview_chars)
+        .unwrap_or_else(|| compact_edges(output, preview_chars));
+    let rendered = serde_json::to_string_pretty(&serde_json::json!({
+        "status": "folded",
+        "preview": preview,
+        "persistedOutputPath": artifact.path,
+        "originalChars": artifact.chars,
+        "retrievalHint": FOLDED_RETRIEVAL_HINT,
+    }))
+    .ok()?;
+    (rendered.len() < output.len()).then_some(rendered)
+}
+
 fn existing_artifact(
     output: &str,
     pristine_output: &str,
@@ -93,6 +146,13 @@ fn existing_artifact(
     let canonical_path = crate::canonicalize(&path_buf).ok()?;
     let canonical_root = crate::canonicalize(artifact_root).ok()?;
     if !canonical_path.is_file() || !canonical_path.starts_with(canonical_root) {
+        return None;
+    }
+    // A persisted path is only reusable when it still contains the exact
+    // evidence for this result. This prevents a stale or manually replaced
+    // file from being treated as a valid cache hit.
+    let stored = fs::read(&canonical_path).ok()?;
+    if stored != pristine_output.as_bytes() {
         return None;
     }
     let metadata = fs::metadata(&canonical_path).ok();
@@ -247,7 +307,7 @@ fn summarize_changes(changes: &Value) -> Value {
 }
 
 /// `+added/-removed` for one change, counted from whichever body it carries.
-fn change_line_delta(change: &Value) -> String {
+pub(crate) fn change_line_delta(change: &Value) -> String {
     if let Some(diff) = change.get("unified_diff").and_then(Value::as_str) {
         let added = diff
             .lines()

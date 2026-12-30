@@ -20,7 +20,7 @@
 \newcommand{\Recommendation}{TODO: Accept / Minor Revision / Major Revision / Reject}
 \newcommand{\OverallScore}{TODO: score}
 \newcommand{\ReviewConfidence}{TODO: High / Medium / Low}
-\newcommand{\ReviewScope}{TODO: manuscript, supplementary files, code/data, literature search, external review}
+\newcommand{\ReviewScope}{TODO: manuscript, supplementary files, code/data, literature search, independent reviewer}
 
 % -----------------------------------------------------------------------------
 % Packages and typography
@@ -186,7 +186,7 @@ Paper title & \PaperTitle \\
 Venue / journal & \VenueName \\
 Manuscript ID & \ManuscriptId \\
 Reviewed files & TODO: list manuscript, supplement, code, data, rebuttal, or related files. \\
-External review backend & TODO: model/backend/thread id, or "not used". \\
+Independent reviewer & TODO: LlmReview provider/model, or "not used". \\
 Literature search scope & TODO: databases, dates, query families, screening rules. \\
 Known limitations & TODO: missing files, inaccessible data, unavailable code, or unverified citations. \\
 \bottomrule
@@ -279,10 +279,10 @@ TODO: Review paper organization, language clarity, terminology consistency, and 
 TODO: Review figure/table quality, captions, axis labels, reproducibility details, and artifact availability.
 
 % =============================================================================
-\section{外部 LLM 审查摘要}
+\section{独立审稿人审查摘要}
 % =============================================================================
 
-TODO: If external review was used, summarize thread id, model/backend, strongest independent criticisms, disagreements, and influence on this report. If not used, state "Not used".
+TODO: If LlmReview was used, summarize the reviewer provider/model, strongest independent criticisms, disagreements, and influence on this report. If not used, state "Not used".
 
 % =============================================================================
 \section{综合评价与修改清单}
@@ -335,10 +335,10 @@ M1 & TODO & TODO & TODO \\
 \end{longtable}
 
 % =============================================================================
-\section{外部审查追踪摘要}
+\section{独立审查追踪摘要}
 % =============================================================================
 
-TODO: Include trace path(s), thread id(s), and concise summaries or short excerpts within copyright and privacy limits.
+TODO: Include trace path(s), the reviewer model of each round, and concise summaries or short excerpts within copyright and privacy limits.
 
 \vspace{2em}
 \begin{center}

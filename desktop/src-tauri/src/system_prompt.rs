@@ -15,6 +15,33 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::engine::WorkflowSessionBinding;
 
+/// Where "later" and "every morning" go. The tool descriptions carry the rest.
+pub(crate) const SCHEDULING_SECTION: &str = "Scheduling: when the user wants something done later or on a repeating schedule, use ScheduleCreate (if missing, request its definition via ToolSearch); SomniQ runs each occurrence as a task-board run. Do not create an operating-system scheduled task, startup entry or background loop (schtasks, cron, launchd, nohup) unless the user explicitly asks for that OS-level mechanism.";
+
+/// Freeze the same review capability for the tool catalog and cached prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReviewAvailability {
+    NotApplicable,
+    Unset,
+    Off,
+    MissingModel,
+    Ready,
+}
+
+impl ReviewAvailability {
+    pub(crate) fn for_model(model: &str) -> Self {
+        match crate::config::review_preference_readonly() {
+            None => Self::Unset,
+            Some(false) => Self::Off,
+            Some(true) => match crate::engine::configured_reviewer_identity() {
+                Some((provider, reviewer))
+                    if crate::engine::reviewer_is_independent(&provider, &reviewer, "", model) => Self::Ready,
+                _ => Self::MissingModel,
+            },
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SystemPromptCacheKey {
     model: String,
@@ -32,13 +59,14 @@ pub(crate) struct SystemPromptCacheKey {
     include_builtin_memory: bool,
     project_goal: String,
     instruction_fingerprint: String,
-    /// Part of the key because the completion contract's wording depends on it:
-    /// promising a Reviewer that is switched off leaves only the pressure not to
-    /// declare anything finished, with nothing to actually catch a mistake.
-    review_enabled: bool,
+    review: ReviewAvailability,
     /// Official plugins switched off for this turn (`PluginSet::builtin_disabled`).
     /// Their prompt sections leave with their tools; empty keeps every section.
     builtin_disabled: Vec<String>,
+    /// The frozen plugin set of this turn's run. Its packages' skills and
+    /// pack cards are part of the prompt, so a package enabled, disabled or
+    /// upgraded since the last turn must rebuild it.
+    plugin_set: String,
 }
 
 #[derive(Clone)]
@@ -136,6 +164,15 @@ pub(crate) fn build_system_prompt_inner_with_memory(
     full_tool_registry: bool,
     include_builtin_memory: bool,
 ) -> Vec<String> {
+    build_chat_system_prompt(model, full_tool_registry, include_builtin_memory, ReviewAvailability::for_model(model))
+}
+
+pub(crate) fn build_chat_system_prompt(
+    model: &str,
+    full_tool_registry: bool,
+    include_builtin_memory: bool,
+    review: ReviewAvailability,
+) -> Vec<String> {
     let workspace = runtime::workspace_root_from_env();
     runtime::migrate_legacy_knowledge_memory();
     let hot_memory = runtime::render_hot_memory_prompt(&workspace).unwrap_or_default();
@@ -158,8 +195,16 @@ pub(crate) fn build_system_prompt_inner_with_memory(
         include_builtin_memory,
         project_goal,
         instruction_fingerprint,
-        review_enabled: crate::config::review_enabled_readonly(),
+        review,
         builtin_disabled: crate::official_plugins::disabled_in_current_execution(),
+        plugin_set: runtime::execution_current_dir()
+            .ok()
+            .and_then(|cwd| {
+                runtime::plugins::PluginStore::for_execution(cwd)
+                    .frozen_fingerprint()
+                    .map(str::to_string)
+            })
+            .unwrap_or_default(),
     };
 
     if let Ok(cache) = system_prompt_cache().lock() {
@@ -206,32 +251,25 @@ pub(crate) fn build_system_prompt_uncached(key: &SystemPromptCacheKey) -> Vec<St
     // itself — worth stating in the prompt because it fires before the model
     // has any reason to open the tool list — and the one rule the ToolSpec does
     // not carry.
-    let local_evidence_retrieval = "Local literature evidence routing: you MUST call `ProjectEvidenceSearch` before answering any question about what this project's local papers, PDFs, confirmed knowledge, or literature library say, even when the user does not name the tool. Its tool description carries the rest: which requests are covered, what counts as evidence, the `[paperId p.PAGE]` citation format, and what to tell the user when the index is empty. Do not silently substitute web or external metadata search for missing local evidence.".to_string();
-    // The closing sentence is the only part that depends on whether independent
-    // review is on. With it off, describing a Reviewer that will never run both
-    // misstates the runtime and applies one-sided pressure never to stop.
-    let completion_check = if key.review_enabled {
-        "When this turn is review-eligible, the desktop runtime attempts a separately configured independent Reviewer and may return concrete findings for up to two revision rounds. Review eligibility is limited to concrete mutations or artifact production, an explicit request to review, or a consequential request accompanied by an evidence-gathering tool; simple answers and planning-only turns are not automatically reviewed. Address concrete blocking findings within that budget; optional improvements do not block delivery. If review is unavailable or the revision budget is exhausted, deliver the current result with its review status and unresolved blockers; do not claim review passed."
-    } else {
-        "Nothing reviews your result after this turn. Follow the task scope, verification, and completion rules above; report any claims that remain unverified."
+    let local_evidence_retrieval = "Local literature evidence routing: call `ProjectEvidenceSearch` before answering what this project's local papers, PDFs, confirmed knowledge, or literature library say, even when the user does not name the tool; its description covers the rest. Do not silently substitute web or external metadata search for missing local evidence.".to_string();
+    // The closing contract depends on both the preference and whether a separate
+    // Reviewer identity exists. Do not promise a review that cannot run, and do
+    // not apply review pressure to ordinary turns when it is switched off.
+    let completion_check = match key.review {
+        ReviewAvailability::Ready => "After completing the work and your own checks, decide whether an independent Reviewer is needed. Before your final answer, call `RequestIndependentReview` once (if missing, request its definition via ToolSearch) when asked to verify that the finished work meets the user’s requirements, or when risk or uncertainty warrants an independent check. Give the requirements, relevant files and checks: for code/frontend, requested behavior, tests and regressions; for paper revisions, requested changes, evidence, citations, argument, structure and formatting. A file change alone is not a reason. Skip routine low-risk edits, Q&A, planning, questions about previous reviews and requests to skip review. Do not duplicate a targeted LlmReview or request again during revisions. The runtime reviews after your answer; fix blocking findings for up to two revision rounds; optional improvements do not block delivery. A request is not a verdict; do not claim review passed without one.",
+        ReviewAvailability::MissingModel => "Automatic review is enabled but no independent Reviewer model is configured. Only if an independent check is needed, briefly suggest choosing a different model from the Executor in Settings > Models or switching automatic review off in the project summary. Never claim it ran.",
+        ReviewAvailability::Unset => "Automatic independent review is off by default. If independent verification would materially help, briefly mention once that the user can enable it or leave it off in Settings > Models or the project summary. Do not interrupt routine work or repeat the reminder.",
+        ReviewAvailability::Off => "The user turned automatic independent review off. Respect that choice without reminders. If asked for automatic review, explain how to enable it in Settings > Models or the project summary.",
+        ReviewAvailability::NotApplicable => "",
     };
-    let complex_task_contract = format!("Complex task contract: consult project continuity, then classify the turn. Complex means two or more dependent implementation, research, or artifact steps, multiple affected surfaces, or a distinct verification phase; use TodoWrite only then. Do not plan a one-step edit, isolated check, lookup, or explanation. Before complex work, define 1–3 observable completion checks and the minimum verification budget. Once they pass, stop; repeat a passed check only after a failure or conflicting evidence. Keep the plan at phase level and update it only when a phase or plan changes. Batch known replacements in one file with multi_edit. Name affected surfaces and verification. {completion_check}");
+    let complex_task_contract = format!("Complex task contract: consult project continuity, then classify the turn. A task is complex when it has two or more dependent implementation, research, or artifact steps, several affected surfaces, or a distinct verification phase; only then use TodoWrite. Do not plan a one-step edit, isolated check, lookup, or explanation. Before complex work, define 1–3 observable completion checks; once they pass, stop. Batch known replacements in one file with multi_edit. {completion_check}");
     // Keep real-world claims within their evidence while allowing conditional analysis.
-    let claim_ceiling = "Claim ceiling: every substantive claim in a report, paper, or analysis must name the evidence behind it, and the kind of evidence caps what the claim may assert. Measurements, datasets, and published results can support claims about the world; a simulation, derivation, or model whose assumptions you supplied yourself supports claims about that model only, so state those assumptions and keep the conclusion inside them. A model you specified is never evidence that its own premise holds in reality. Distinguish stipulated assumptions from factual claims. Use explicit user-provided assumptions for conditional analysis and state the limits of the conclusion. Verify factual premises when their truth materially affects the requested outcome. Do not expand a conditional task into an investigation of the assumptions unless the user requests it or the task requires a claim about the real world. Producing the requested artifact is required; producing a supportive conclusion is not. A complete report whose finding is that the proposition is unsupported, or is undecidable from the available evidence, is a successful delivery.".to_string();
+    let claim_ceiling = "Claim ceiling: name the evidence behind every substantive claim in a report, paper, or analysis; its kind caps what the claim may assert. Measurements, datasets, and published results support claims about the world; a simulation, derivation, or model built on assumptions you supplied supports claims about that model only, so state the assumptions and keep the conclusion inside them: a model you specified is never evidence that its own premise holds in reality. Use explicit user-provided assumptions for conditional analysis without turning the task into an investigation of them. Verify factual premises when their truth materially affects the requested outcome. Producing the requested artifact is required; producing a supportive conclusion is not. A complete report finding the proposition unsupported, or undecidable from the available evidence, is a successful delivery.".to_string();
     // `.somniq/` is application-owned state, not a user-visible output folder.
     // Saying so in the system prompt matters because this is seen before the
     // model has any reason to call WorkspaceLayout.
-    let artifact_layout = "Project output paths: preserve and edit an existing or user-specified path in place. Put project-owned source, modules, components, stylesheets, tests, build/config files, and project documentation in the visible project tree at their conventional paths. For a new standalone paper, report, slide deck, poster, export, or other user-facing deliverable, use the visible destination the user supplied; in interactive chat, ask where to export it if neither a destination nor a clear project convention exists. Never default user-facing output to `.somniq/`. That hidden directory is reserved for application-owned indexes, library attachments, execution records, caches, and temporary intermediates. A work-task prompt may separately authorize `.somniq/task-output/` as temporary staging that the runtime imports into its managed library. Lab may manage its own notebooks under `.somniq/notebooks/`.".to_string();
-    let existing_artifact_edits = "Existing artifact edits: when the user asks to modify, revise, continue editing, polish, or fix a current/existing report, paper, slide deck, PDF source, or other generated artifact, first identify and reuse the existing source path from the user message, recent file links, tool outputs, or workspace search. Edit that source in place and rebuild derived outputs at the same base path. Do not create sibling version files such as `_v2`, `_v9`, `_new`, `_final`, or timestamped copies unless the user explicitly asks for a new version, backup, archive, or comparison copy. If the target file cannot be identified, ask for the path instead of creating a new artifact.".to_string();
+    let artifact_layout = "Project output paths: edit an existing or user-specified path in place, and put project source, tests, config and documentation in the visible project tree at their conventional paths. For a new standalone deliverable (paper, report, slides, poster, export), use the destination the user gave or a clear project convention; in interactive chat, ask where to export it if there is neither. Never default user-facing output to `.somniq/`, which holds application state; a work-task prompt may separately authorize `.somniq/task-output/` as staging. Existing artifact edits: to revise an existing report, paper, deck or other generated artifact, find its source path (the message, recent file links, tool output, or a search), edit it in place and rebuild derived outputs at the same base path. Do not create sibling version files (`_v2`, `_new`, `_final`, timestamped copies) unless the user asks for a new version or copy; if the target cannot be identified, ask for the path.".to_string();
     let latex_on = !key.builtin_disabled.iter().any(|id| id == runtime::plugins::BUILTIN_LATEX);
-    let diagram_output_full = "Diagram output: for a quick workflow, process, architecture, state machine, dependency graph, or decision tree in a chat answer, prefer a fenced `mermaid` code block over ASCII art. For exact flows, branches and mathematical diagrams embedded in LaTeX papers or Beamer slides, use the `latex-diagrams` skill and native TikZ. For conceptual illustrations, physical scenes or spatial explanations, use existing SomniImage generation when available and appropriate to the request, optionally with native TikZ/LaTeX labels and arrows; the same skill documents this route. Respect explicit pure-TikZ or local-only requests and existing external-action permissions. Preserve generation records and use real data for measured results. Compile the containing document and inspect the actual image and final PDF render. Keep diagrams compact, use semantic node ids, short readable labels, meaningful edge labels, and a layout suited to the explanation. For standalone Mermaid files, use the `mermaid-diagram` skill and verify the rendered output.".to_string();
-    // Without the LaTeX plugin the TikZ route is gone; the rest of the advice
-    // stands. With it on the text is byte-for-byte what it always was.
-    let diagram_output = if latex_on {
-        diagram_output_full
-    } else {
-        "Diagram output: for a quick workflow, process, architecture, state machine, dependency graph, or decision tree in a chat answer, prefer a fenced `mermaid` code block over ASCII art. For conceptual illustrations, physical scenes or spatial explanations, use existing SomniImage generation when available and appropriate to the request. Respect explicit local-only requests and existing external-action permissions. Preserve generation records and use real data for measured results, and inspect the actual generated image. Keep diagrams compact, use semantic node ids, short readable labels, meaningful edge labels, and a layout suited to the explanation. For standalone Mermaid files, use the `mermaid-diagram` skill and verify the rendered output.".to_string()
-    };
     let long_document_reading = "Long document reading: when working with books, chapters, transcripts, logs, or converted documents, do not read multiple large files in full. First get a file list and a read_file outline preview, then read one chapter or section window at a time with explicit offset/limit. Treat tool output as a preview, not as a source file; if full text is needed, keep it on disk and reopen precise windows.".to_string();
     // The chunked-append flow is right for prose artifacts and wrong for code,
     // and the difference is not a matter of taste. A half-appended Beamer
@@ -240,7 +278,7 @@ pub(crate) fn build_system_prompt_uncached(key: &SystemPromptCacheKey) -> Vec<St
     // an interrupted turn leaves a truncated file sitting at the path the build
     // reads — which is worse than no file, because the build now fails for a
     // reason unrelated to the change.
-    let long_file_generation = "File generation: use write_file for one complete file and write_files when several independent complete files are already known. A complete valid payload is accepted up to the file tool's byte safety limit; do not reject it merely because an estimated token count exceeds 9000. When model or proxy output limits prevent one complete call, the atomic staged protocol is available for estimated final UTF-8 sizes of at least 8 KiB: begin_large_write with estimated_bytes and expected_revision=`absent` for a new path or the revision returned by read_file, append_write_chunk in sequence starting at 0, then commit_large_write. The 8 KiB threshold is a model-output safeguard, not a filesystem limit. Chunks modify only SomniQ temporary state; the final destination stays unchanged until commit validates every chunk, rechecks the destination revision, and publishes the complete UTF-8 file once. Retrying an identical accepted sequence is safe. Use abort_large_write to discard a failed transaction. Do not assemble long output by repeatedly appending to its final path, because interruption exposes a partial artifact or broken source file. After commit, verify line counts, tests, or compilation as appropriate.".to_string();
+    let long_file_generation = "File generation: use write_file for one complete file and write_files for several known files. A complete valid payload is accepted up to the file tool's byte limit, so do not reject it merely because an estimated token count exceeds 9000. When output limits prevent one complete call, use the staged begin_large_write, append_write_chunk, commit_large_write protocol (see those tools) instead of repeatedly appending to the final path.".to_string();
     let latex_toolchain =
         latex_toolchain_prompt_section(key.texlive.as_deref(), key.tectonic.as_deref());
     // Local evidence (`ProjectEvidenceSearch`) is core: it stays whichever
@@ -251,13 +289,17 @@ pub(crate) fn build_system_prompt_uncached(key: &SystemPromptCacheKey) -> Vec<St
         complex_task_contract,
         claim_ceiling,
         artifact_layout,
-        existing_artifact_edits,
-        diagram_output,
         long_document_reading,
         long_file_generation,
     ]);
     if latex_on {
         extra_sections.push(latex_toolchain);
+    }
+    // Stated here because the failure it prevents happens before the model
+    // opens the tool list: asked to "do this every morning" with only the shell
+    // in view, models built Windows Task Scheduler jobs SomniQ cannot see.
+    if key.full_tool_registry {
+        extra_sections.push(SCHEDULING_SECTION.to_string());
     }
     if key.include_builtin_memory {
         extra_sections.push(key.hot_memory.clone());

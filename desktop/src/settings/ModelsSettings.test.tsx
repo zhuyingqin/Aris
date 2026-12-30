@@ -13,7 +13,7 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 function renderModels() {
   const connection = {
     advForm: {}, setAdvForm: vi.fn(), modelAutoSave: { error: "" },
-    applyManagedModel: vi.fn(), applyManagedReviewerModel: vi.fn(), applyReviewMode: vi.fn(), loadManagedModels: vi.fn(),
+    applyManagedModel: vi.fn(), applyManagedReviewerModel: vi.fn(), applyReviewEnabled: vi.fn(), applyReviewMode: vi.fn(), loadManagedModels: vi.fn(),
   } as unknown as SettingsConnectionState;
   render(<ModelsSettings language="cn" configView={{ ...PREVIEW_SETTINGS_DATA.cn.configView,
     executorModel: "gpt-6.1-sol", reviewerModel: "deepseek-v4.1-flash" }} account={null}
@@ -22,6 +22,20 @@ function renderModels() {
 }
 
 describe("model settings prices", () => {
+  it("offers GPT reference points, a custom threshold and a reset to the model default", () => {
+    vi.mocked(useModelPricing).mockReturnValue(pricingState());
+    const connection = renderModels();
+    const slider = screen.getByRole("slider", { name: "GPT 自动压缩阈值" }) as HTMLInputElement;
+    expect(slider.value).toBe("350");
+    expect(screen.getByText("预留 50K")).toBeTruthy();
+    for (const k of [200, 272, 320]) fireEvent.click(screen.getByRole("button", { name: `${k}K` }));
+    fireEvent.change(slider, { target: { value: "301" } });
+    fireEvent.click(screen.getByRole("button", { name: "350K 默认" }));
+    const edits = vi.mocked(connection.setAdvForm).mock.calls.map(([update]) =>
+      typeof update === "function" ? update({}).gptCompactionK : update.gptCompactionK);
+    expect(edits).toEqual(["200", "272", "320", "301", ""]);
+  });
+
   it("prices both roles and keeps their model selections independent", () => {
     vi.mocked(useModelPricing).mockReturnValue(pricingState());
     const connection = renderModels();
@@ -36,6 +50,13 @@ describe("model settings prices", () => {
     expect(connection.applyManagedReviewerModel).toHaveBeenCalledWith("gpt-6.1-sol");
   });
 
+  it("lets the Settings page toggle automatic Reviewer runs", () => {
+    vi.mocked(useModelPricing).mockReturnValue(pricingState());
+    const connection = renderModels();
+    expect(screen.getByText(/执行模型仅在判断有必要时才请求独立复核/)).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "自动 Reviewer" }), { target: { value: "on" } });
+    expect(connection.applyReviewEnabled).toHaveBeenCalledWith(true);
+  });
   it("keeps model selection and sync available after a price error", () => {
     vi.mocked(useModelPricing).mockReturnValue(pricingState({ catalog: null, failed: true }));
     const connection = renderModels();

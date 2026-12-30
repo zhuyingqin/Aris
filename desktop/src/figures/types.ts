@@ -27,6 +27,10 @@ export interface FigureRun {
   status: string; outputLimit: number; executor: ModelIdentity; reviewer: ModelIdentity;
   executorVision: boolean; reviewerVision: boolean; revisionUsed: boolean;
   imageIdentity?: ModelIdentity | null;
+  /** Requested generation size, frozen with the task; absent means 1024x1024. */
+  imageSize?: string | null;
+  /** Requested quality, frozen with the task and reused by PNG edits; absent sends none. */
+  imageQuality?: string | null;
   rasterVersions?: FigureRasterVersion[]; sourceRaster?: number | null; imageConfirmed?: boolean;
   pendingRasterEdit?: FigureRasterVersion | null;
   versions: FigureVersion[]; requests: FigureRequest[]; review: FigureReview | null;
@@ -46,12 +50,14 @@ export interface FigureConnections {
   executor: ModelIdentity | null; reviewer: ModelIdentity | null;
   executorModel?: string | null; reviewerModel?: string | null;
   executorModels?: string[]; reviewerModels?: string[];
-  image: { enabled: boolean; available: boolean; model: string | null; models: string[] };
+  image: { enabled: boolean; available: boolean; model: string | null; models: string[]; size?: string; quality?: string };
   error?: string | null;
 }
 export interface PrepareFigure {
   projectId: string; id: string; title: string; method: string; style: string;
   sourceMode: "import" | "generate"; sourceBase64: string | null;
   model: string | null; reviewerModel: string | null; imageModel: string | null;
+  imageSize?: string | null;
+  imageQuality?: string | null;
   confirmedRaster?: { id: string; index: number; hash: string };
 }

@@ -1,0 +1,96 @@
+name: Sync installers to AtomGit
+
+# Mirrors the Windows and macOS installers of each published release to
+# AtomGit (gitcode.com) so mainland users get a fast download source. The
+# in-app updater is unaffected. Needs the repository secret ATOMGIT_TOKEN
+# (AtomGit token with project read/write) and optionally the repository
+# variable ATOMGIT_REPO (defaults to zhuyingqin/SomniQ).
+#
+# Triggers:
+# - "Release" finished successfully. Releases created with GITHUB_TOKEN do not
+#   emit a release event, so this is how tag-pushed releases get mirrored.
+# - A draft release is published by hand.
+# - Run manually with a tag (or "latest"), for example to backfill or retry.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to mirror (for example v0.4.96), or latest
+        required: true
+        default: latest
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-atomgit
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+      ATOMGIT_REPO: ${{ vars.ATOMGIT_REPO || 'zhuyingqin/SomniQ' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test the sync script
+        run: node --test .github/scripts/sync-atomgit-release.test.cjs
+
+      - name: Resolve the release to mirror
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_REF: ${{ github.event.workflow_run.head_branch }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          case "$EVENT_NAME" in
+            # A tag push reports the tag here. A manually dispatched Release
+            # reports its branch instead; mirror whatever is latest then.
+            workflow_run) if [[ "$RUN_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then tag="$RUN_REF"; else tag=latest; fi ;;
+            release) tag="$RELEASE_TAG" ;;
+            *) tag="$(printf '%s' "$INPUT_TAG" | tr -d '[:space:]')" ;;
+          esac
+          if [ "$tag" != latest ] && ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tag must look like v1.2.3 or latest, got '$tag'"
+            exit 1
+          fi
+          skip=false
+          if [ "$tag" != latest ] &&
+             [ "$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" = true ]; then
+            echo "$tag is still a draft; it is mirrored once published."
+            skip=true
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
+      - name: Check the AtomGit token
+        if: steps.target.outputs.skip != 'true'
+        run: |
+          if [ -z "$ATOMGIT_TOKEN" ]; then
+            echo "::error::Add the repository secret ATOMGIT_TOKEN (AtomGit token with project read/write)"
+            exit 1
+          fi
+
+      - name: Mirror installers to AtomGit
+        if: steps.target.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: node .github/scripts/sync-atomgit-release.cjs "$TAG"

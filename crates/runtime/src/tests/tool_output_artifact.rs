@@ -44,6 +44,38 @@ fn large_output_is_persisted_and_projected_as_a_retrievable_reference() {
 }
 
 #[test]
+fn identical_large_outputs_reuse_one_content_addressed_artifact() {
+    let directory = tempfile::tempdir().expect("temporary project");
+    let context = crate::ProjectExecutionContext::new(directory.path());
+    let output = "same evidence\n".repeat(8_000);
+
+    let (first, second) = crate::with_project_execution_context(&context, || {
+        let first = ensure_tool_output_artifact(
+            "call-1",
+            "read_file",
+            &output,
+            &output,
+            TOOL_OUTPUT_ARTIFACT_THRESHOLD_CHARS,
+        )
+        .expect("first artifact");
+        let second = ensure_tool_output_artifact(
+            "call-2",
+            "read_file",
+            &output,
+            &output,
+            TOOL_OUTPUT_ARTIFACT_THRESHOLD_CHARS,
+        )
+        .expect("second artifact");
+        (first, second)
+    });
+
+    assert_eq!(first.path, second.path);
+    let entries = fs::read_dir(directory.path().join(".somniq/tmp/tool-output"))
+        .expect("artifact directory")
+        .count();
+    assert_eq!(entries, 1);
+}
+#[test]
 fn small_output_stays_inline_and_creates_no_artifact() {
     let directory = tempfile::tempdir().expect("temporary project");
     let context = crate::ProjectExecutionContext::new(directory.path());

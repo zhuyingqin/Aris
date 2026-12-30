@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -180,7 +180,7 @@ impl Session {
 
         let event_path = session_event_log_path(path);
         crate::with_path_lock(&event_path, || -> Result<(), SessionError> {
-            let rewrote = append_canonical_session_events(path, &event_path, self)?;
+            let (rewrote, _) = append_canonical_session_events(path, &event_path, self)?;
             // A rewrite leaves a whole dead generation behind it. Collect it
             // now, while the lock is held, rather than letting the log grow by
             // the size of the session on every compaction.
@@ -688,10 +688,21 @@ const SESSION_CHECKPOINT_KIND: &str = "session_checkpoint";
 /// started whom and who told whom what, so compaction never removes them.
 const DURABLE_EVENT_KIND_PREFIX: &str = "agent.";
 /// Small audit rows nothing else records: which past lessons were attached to
-/// which failed tool call. Without this the checkpoint after the turn erased
-/// every `lesson_recall` row (seen in-app), so a delivered lesson could not be
-/// traced afterwards.
-const DURABLE_EVENT_KINDS: &[&str] = &["lesson_recall"];
+/// which failed tool call, and which history each turn's recall block carried.
+/// Without this the checkpoint after the turn erased them (seen in-app), so
+/// whether memory is ever used could not be measured from real sessions. Both
+/// carry references and counts, not the recalled text (a few hundred bytes).
+/// `computer_use_mode` is the record of when a chat was switched into or out
+/// of computer-use mode; it is written before the turn that resets the log,
+/// so without this the first turn's reset erased it (seen in-app).
+const DURABLE_EVENT_KINDS: &[&str] = &[
+    "lesson_recall",
+    "memory_recall",
+    "computer_use_mode",
+    // Which window the user let an agent read, and each read of it.
+    "computer_access",
+    "computer_observation",
+];
 
 /// What a compaction pass removed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -802,6 +813,10 @@ fn session_id_from_path(path: &Path) -> String {
 }
 
 fn session_manifest_json(path: &Path, session: &Session) -> JsonValue {
+    manifest_with_count(path, session, session.logical_message_count())
+}
+
+fn manifest_with_count(path: &Path, session: &Session, logical: usize) -> JsonValue {
     let mut object = BTreeMap::new();
     object.insert("version".to_string(), JsonValue::Number(2));
     object.insert(
@@ -830,7 +845,7 @@ fn session_manifest_json(path: &Path, session: &Session) -> JsonValue {
     // sessions only needs the number, so publish it with the manifest.
     object.insert(
         "logical_message_count".to_string(),
-        JsonValue::Number(usize_to_i64(session.logical_message_count())),
+        JsonValue::Number(usize_to_i64(logical)),
     );
     JsonValue::Object(object)
 }
@@ -954,6 +969,87 @@ fn replay_canonical_session_events(path: &Path) -> Result<CanonicalReplay, Sessi
     })
 }
 
+/// Private to one live runtime, never shared across owners or reloaded turns.
+/// Between intent/result checkpoints the runtime appends messages; compaction
+/// replaces the prefix and adds a compaction record. Final saves always use
+/// full reconciliation and update FTS, never this fast path.
+#[derive(Default)]
+pub(crate) struct CheckpointCursor {
+    last_message: Option<ConversationMessage>,
+    messages: usize,
+    compactions: usize,
+    logical: usize,
+    bytes: u64,
+    seq: u64,
+    tail: Vec<u8>,
+}
+
+impl CheckpointCursor {
+    fn tail_seq(&self, path: &Path, session: &Session) -> Option<u64> {
+        if self.bytes == 0 || session.messages.len() < self.messages
+            || session.compactions.len() != self.compactions
+            || session.messages[..self.messages].last() != self.last_message.as_ref()
+        {
+            return None;
+        }
+        let mut file = fs::File::open(path).ok()?;
+        file.seek(SeekFrom::Start(self.bytes.checked_sub(self.tail.len() as u64)?)).ok()?;
+        let mut tail = vec![0; self.tail.len()];
+        file.read_exact(&mut tail).ok()?;
+        if tail != self.tail { return None; }
+        let mut seq = self.seq;
+        // The desktop interleaves UI telemetry in this same file. Read only
+        // the new suffix, but never skip another canonical writer or a torn row.
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line).ok()? != 0 {
+            if !line.ends_with(b"\n") { return None; }
+            let row: SerdeValue = serde_json::from_slice(&line).ok()?;
+            if CANONICAL_EVENT_KINDS.contains(&row.get("kind")?.as_str()?) { return None; }
+            seq = seq.max(row.get("seq")?.as_u64()?);
+            line.clear();
+        }
+        Some(seq)
+    }
+
+    pub(crate) fn save(&mut self, path: &Path, session: &Session) -> Result<(), SessionError> {
+        if let Some(dir) = path.parent() { fs::create_dir_all(dir)?; }
+        let log = session_event_log_path(path);
+        crate::with_path_lock(&log, || {
+            let (seq, logical) = if let Some(seq) = self.tail_seq(&log, session) {
+                if self.messages == session.messages.len() { return Ok(()); }
+                let mut events = Vec::new();
+                let mut logical = self.logical;
+                for (index, message) in session.messages.iter().enumerate().skip(self.messages) {
+                    logical += usize::from(!crate::compact::is_internal_user_message(message));
+                    events.push(("session_message", json!({
+                        "index": index, "message": message_to_serde_value(message)?,
+                    })));
+                }
+                (write_canonical_events(path, &log, seq, events)?, logical)
+            } else {
+                let (reset, seq) = append_canonical_session_events(path, &log, session)?;
+                if reset { compact_session_event_log_unlocked(&log)?; }
+                (seq, session.logical_message_count())
+            };
+            let manifest = manifest_with_count(path, session, logical).render();
+            crate::atomic_file::write_replace_unlocked(path, manifest.as_bytes())?;
+            let mut file = fs::File::open(&log)?;
+            let bytes = file.metadata()?.len();
+            file.seek(SeekFrom::Start(bytes.saturating_sub(128)))?;
+            let mut tail = Vec::new();
+            file.read_to_end(&mut tail)?;
+            *self = Self {
+                last_message: session.messages.last().cloned(),
+                messages: session.messages.len(),
+                compactions: session.compactions.len(),
+                logical, bytes, seq, tail,
+            };
+            Ok(())
+        })
+    }
+}
+
 /// Append this session's new canonical events. Returns whether the log was
 /// restarted with a `session_reset` rather than extended, which tells the
 /// caller a dead generation is now sitting in front of it.
@@ -961,7 +1057,7 @@ fn append_canonical_session_events(
     session_path: &Path,
     event_path: &Path,
     session: &Session,
-) -> Result<bool, SessionError> {
+) -> Result<(bool, u64), SessionError> {
     let mut replayed = replay_canonical_session_events(event_path)?;
     let needs_repair = replayed.invalid_line_count > 0;
     if needs_repair {
@@ -1031,18 +1127,33 @@ fn append_canonical_session_events(
     }
 
     if events.is_empty() {
-        return Ok(false);
+        return Ok((false, replayed.last_seq));
     }
     if let Some(parent) = event_path.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    let mut seq = replayed.last_seq;
+    let seq = write_canonical_events(session_path, event_path, replayed.last_seq, events)?;
+    Ok((!append_only, seq))
+}
+
+fn write_canonical_events(
+    session_path: &Path, event_path: &Path, mut seq: u64, events: Vec<(&str, SerdeValue)>,
+) -> Result<u64, SessionError> {
     let session_id = session_id_from_path(session_path);
+    // A crash may leave a valid last JSON object without its delimiter.
+    // Preserve that row instead of concatenating the next event to it.
     let mut file = OpenOptions::new()
+        .read(true)
         .create(true)
         .append(true)
         .open(event_path)?;
+    if !events.is_empty() && file.metadata()?.len() != 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' { file.write_all(b"\n")?; }
+    }
     for (kind, payload) in events {
         seq = seq.saturating_add(1);
         let entry = json!({
@@ -1060,7 +1171,7 @@ fn append_canonical_session_events(
         file.write_all(&encoded)?;
     }
     file.flush()?;
-    Ok(!append_only)
+    Ok(seq)
 }
 
 /// Remove malformed JSONL rows while retaining valid canonical and UI events.

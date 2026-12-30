@@ -2,15 +2,9 @@
 //!
 //! This layer deliberately uses deterministic signals only. It blocks exact
 //! duplicate WebFetch windows, prevents repeated fresh downloads of a snapshot
-//! that is already searchable with the ordinary file tools, and turns a long
-//! discovery tail into candidate verification before the global turn budget is
-//! anywhere close to firing.
-//!
-//! Two kinds of bound live here and should not be confused. The corpus seal is
-//! epistemic and applies only to candidate-identification turns: it freezes the
-//! first-pass candidate set so screening cannot keep reopening discovery. The
-//! total-call budget is a cost bound and applies to every turn. Ordinary
-//! retrieval work is limited by the second, never by the first.
+//! that is already searchable, and seals the corpus only for identification
+//! tasks. The turn progress guard handles stagnation independently of the
+//! number of distinct external observations.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
@@ -28,7 +22,7 @@ use sha2::{Digest, Sha256};
 /// This is not a general cap on how much a turn may search. An ordinary
 /// retrieval turn — a survey, a related-work sweep — has no corpus to freeze
 /// and cannot call `RetrievalCorpusSeal` at all, so it is bounded only by
-/// `TOTAL_RETRIEVAL_CALL_LIMIT` and the duplicate/failed-request guards. See
+/// the duplicate/failed-request guards. See
 /// `RetrievalGuard::should_auto_seal_corpus`.
 ///
 /// One discovery call is one tool call, not one provider query: a single
@@ -39,10 +33,6 @@ const EXPLORE_RETRIEVAL_CALL_LIMIT: usize = 12;
 /// distinct attempts is the smallest useful first-pass coverage signal; the
 /// model-facing seal note must still account for sources and limitations.
 const MIN_DISCOVERY_CALLS_BEFORE_SEAL: usize = 2;
-/// External retrieval calls allowed before the runtime asks for a bounded
-/// conclusion. This is a cost/convergence signal, not an instruction to throw
-/// away a complete evidence table.
-const TOTAL_RETRIEVAL_CALL_LIMIT: usize = 32;
 const MAX_FRESH_FETCHES_PER_URL: usize = 2;
 /// A transient failure may be retried once. Further identical attempts add
 /// cost without producing independent evidence, so surface the recorded
@@ -65,7 +55,6 @@ pub(crate) enum RetrievalPhase {
     #[default]
     Explore,
     Verify,
-    Finalize,
 }
 
 impl RetrievalPhase {
@@ -73,7 +62,6 @@ impl RetrievalPhase {
         match self {
             Self::Explore => "explore",
             Self::Verify => "verify",
-            Self::Finalize => "finalize",
         }
     }
 }
@@ -435,25 +423,8 @@ impl RetrievalGuard {
             );
         }
 
-        // The refusals below deliberately do *not* record an abandoned call.
-        // Two of them close retrieval on purpose and already announce it
-        // through `retrievalControl`, so reporting them again at the end would
-        // describe a designed budget as an oversight; the other two refuse a
-        // call whose result the model already holds — a duplicate request, or a
-        // URL whose snapshot is on disk — where nothing was lost to report.
-        if self.phase == RetrievalPhase::Finalize {
-            return self.blocked_preflight(
-                "retrieval_finalized",
-                "External retrieval is closed for this turn. Answer from the evidence already collected, or report what remains uncertain.",
-            );
-        }
         if self.phase == RetrievalPhase::Verify && kind == RetrievalKind::Discovery {
-            // Refusing a search does not revoke the right to verify. Repeated
-            // attempts used to escalate straight to Finalize, so a model that
-            // simply had not read the seal note lost WebFetch — and with it any
-            // chance of finishing from the corpus it had already collected —
-            // three calls after the seal. Only the total-call budget closes
-            // external retrieval now; this stays a bounded, recoverable refusal.
+            // A sealed corpus still permits verification of every candidate.
             return self.blocked_preflight(
                 "discovery_closed",
                 "Broad discovery is closed. Verify an existing candidate with WebFetch, or use grep_search/read_file on an existing snapshot and then finalize.",
@@ -641,14 +612,6 @@ impl RetrievalGuard {
                     .to_string(),
             );
         }
-        if self.retrieval_calls > 0 && self.retrieval_calls >= TOTAL_RETRIEVAL_CALL_LIMIT {
-            self.phase = RetrievalPhase::Finalize;
-            control_notes.push(
-                "External retrieval is now closed at the total call limit. Produce the best-supported answer now, including searched scope, rejected candidates, and remaining uncertainty. The frozen evidence table remains valid."
-                    .to_string(),
-            );
-        }
-
         if !control_notes.is_empty() {
             output = attach_retrieval_control(
                 output,
@@ -678,7 +641,7 @@ impl RetrievalGuard {
     /// could not have participated in: it is not allowed to call
     /// `RetrievalCorpusSeal` there, so the discovery cap read as an unexplained
     /// hard limit on searching. Ordinary turns are still bounded by
-    /// `TOTAL_RETRIEVAL_CALL_LIMIT` and the duplicate/failed-request guards.
+    /// the duplicate/failed-request guards.
     fn should_auto_seal_corpus(&self) -> bool {
         self.candidate_workflow
             && self.phase == RetrievalPhase::Explore
@@ -689,9 +652,7 @@ impl RetrievalGuard {
         if self.retrieval_calls == 0 {
             return;
         }
-        if self.retrieval_calls >= TOTAL_RETRIEVAL_CALL_LIMIT {
-            self.phase = RetrievalPhase::Finalize;
-        } else if self.should_auto_seal_corpus() {
+        if self.should_auto_seal_corpus() {
             self.phase = RetrievalPhase::Verify;
         }
     }
@@ -2518,7 +2479,7 @@ enum RetrievalKind {
 ///
 /// **A tool that reaches an external source for content must be listed here.**
 /// Everything the guard does — discovery accounting, the corpus seal, duplicate
-/// suppression, the total-call budget — is keyed off this function, so a
+/// suppression, retrieval accounting — is keyed off this function, so a
 /// retrieval tool missing from it is invisible to all of them at once.
 /// `LiteratureSearchExecute` was exactly that: the protocol route ran fourteen
 /// searches while the guard counted two, which left the seal unreachable
@@ -2562,6 +2523,12 @@ enum RetrievalRole {
 #[must_use]
 pub fn performs_retrieval(tool_name: &str) -> bool {
     retrieval_role(tool_name).is_some()
+}
+
+/// Whether a tool call searches or fetches outside this machine, by the same
+/// rule the guard counts retrieval with.
+pub(crate) fn is_retrieval_call(tool_name: &str, input: &str) -> bool {
+    retrieval_kind(tool_name, input).is_some()
 }
 
 fn retrieval_kind(tool_name: &str, input: &str) -> Option<RetrievalKind> {
@@ -2813,7 +2780,7 @@ fn is_direct_arxiv_api_fetch(input: &str) -> bool {
 /// disqualifies outright, because "先做综述再确定哪篇最早" is a survey with an
 /// identification aside, not an identification task. Both directions fail open
 /// — an unrecognized request is an ordinary retrieval turn, still bounded by
-/// [`TOTAL_RETRIEVAL_CALL_LIMIT`] and the duplicate/failed-request guards, and
+/// the duplicate/failed-request guards, and
 /// merely without the clue ledger. That is a far cheaper mistake than refusing
 /// a survey's every call.
 fn requests_candidate_research(text: &str) -> bool {
@@ -2964,13 +2931,7 @@ fn is_network_tool_call(tool_name: &str, input: &str) -> bool {
     {
         return false;
     }
-    // Talking to this machine is not external retrieval. Counting it as such
-    // charged every dev-server check the full candidate-evidence preamble, and
-    // spent one of the `TOTAL_RETRIEVAL_CALL_LIMIT` budget slots — a limit that
-    // is not gated by `candidate_workflow`, so a long verification session
-    // could be told external retrieval was closed for the sole reason that it
-    // kept curling its own preview.
-    //
+    // Local dev-server checks are not external retrieval.
     // A command with a network verb but no literal URL (`curl "$ENDPOINT"`)
     // still counts: the destination is unknowable here, and the safe default
     // for a guard is to assume it left the machine.

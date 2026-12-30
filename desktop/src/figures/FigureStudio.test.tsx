@@ -510,6 +510,13 @@ describe("SomniQ figure application", () => {
     expect(within(executor).getByRole("option", { name: "other-model" })).toBeTruthy();
     expect(within(reviewer).getByRole("option", { name: "other-model" })).toBeTruthy();
     fireEvent.change(screen.getByLabelText("生图模型"), { target: { value: "somni-image-pro" } });
+    const resolution = screen.getByLabelText("生图分辨率") as HTMLSelectElement;
+    expect(resolution.value).toBe("1024x1024");
+    expect(within(resolution).queryByRole("option", { name: /4K/ })).toBeNull();
+    fireEvent.change(resolution, { target: { value: "2048x1152" } });
+    const quality = screen.getByLabelText("生图画质") as HTMLSelectElement;
+    expect(quality.value).toBe("auto");
+    fireEvent.change(quality, { target: { value: "medium" } });
     fireEvent.change(screen.getByLabelText("图形描述"), { target: { value: "A → B" } });
     const submit = screen.getByRole("button", { name: "生成图形" }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
@@ -524,6 +531,8 @@ describe("SomniQ figure application", () => {
       model: role === "executor" ? "other-model" : identity.model,
       reviewerModel: role === "reviewer" ? "other-model" : identity.model,
       imageModel: "somni-image-pro",
+      imageSize: "2048x1152",
+      imageQuality: "medium",
     });
   });
   it("retains both selections while resolving and after a rejected model change", async () => {

@@ -56,8 +56,9 @@ fn project_goal_prompt_includes_success_criteria_and_evidence_rule() {
     let prompt = render_project_goal_prompt(root.path());
     assert!(prompt.contains("[0] Reviewer uses a distinct model identity"));
     assert!(prompt.contains("[1] Focused tests pass"));
-    assert!(prompt.contains("independent Reviewer passes"));
-    assert!(prompt.contains("polished prose"));
+    // Verified progress is written by the runtime after a Reviewer pass
+    // (`update_project_goal_verified_progress`), not by the model.
+    assert!(prompt.contains("[pending] [0]"));
 }
 
 #[test]

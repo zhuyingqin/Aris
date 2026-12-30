@@ -1,3 +1,6 @@
+mod file_context;
+mod workspace_patch;
+pub use file_context::{ContextSearch, FileContext};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
@@ -5,6 +8,7 @@ use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+pub use workspace_patch::{PatchTarget, PreparedPatch};
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use encoding_rs::{GB18030, GBK};
@@ -16,6 +20,7 @@ use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
 use crate::change_ledger::{record_text_file_change, FileChangeOperation, FileMutationContext};
+use crate::patch::{self, PatchBounds};
 
 const MAX_READ_FILE_CONTENT_CHARS: usize = 64_000;
 /// Matches the desktop composer's own image attachment cap
@@ -34,6 +39,11 @@ const MAX_EDIT_CONTEXT_WINDOWS: usize = 4;
 const MAX_EDIT_TOOL_DIFF_CHARS: usize = 24_000;
 const MAX_STRUCTURED_PATCH_LINES: usize = 400;
 const MAX_STRUCTURED_PATCH_LINE_CHARS: usize = 1_000;
+const EDIT_PATCH_BOUNDS: PatchBounds = PatchBounds {
+    max_lines: MAX_STRUCTURED_PATCH_LINES,
+    max_line_chars: MAX_STRUCTURED_PATCH_LINE_CHARS,
+    omitted_note: edit_patch_omitted_note,
+};
 const MAX_MULTI_EDIT_OPERATIONS: usize = 64;
 const MAX_GLOB_SEARCH_RESULTS: usize = 100;
 const READONLY_ROOTS_ENV: &str = "ARIS_READONLY_ROOTS";
@@ -253,6 +263,13 @@ pub struct MultiEditOutput {
     pub file_path: String,
     #[serde(rename = "editsApplied")]
     pub edits_applied: usize,
+    /// One-based indices, consistent with validation errors.
+    #[serde(
+        default,
+        rename = "skippedUnchanged",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub skipped_unchanged: Vec<usize>,
     pub replacements: usize,
     pub changes: BTreeMap<String, FileChange>,
     pub context: Vec<EditContextWindow>,
@@ -445,6 +462,9 @@ pub struct GlobSearchOutput {
     pub num_files: usize,
     pub filenames: Vec<String>,
     pub truncated: bool,
+    /// Why the result may be incomplete (stopped by the time budget).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -474,6 +494,11 @@ pub struct GrepSearchInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GrepSearchOutput {
+    /// Script-only projection, never parse a displayed path:line:text string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matches: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<Vec<serde_json::Value>>,
     pub mode: Option<String>,
     #[serde(rename = "numFiles")]
     pub num_files: usize,
@@ -487,14 +512,52 @@ pub struct GrepSearchOutput {
     pub applied_limit: Option<usize>,
     #[serde(rename = "appliedOffset")]
     pub applied_offset: Option<usize>,
+    /// Why the result may be incomplete (time budget hit, files skipped as
+    /// too large), so the model narrows the search instead of trusting a
+    /// silent partial answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
+
+/// Files above this size are not grepped. Text a model wants to search is
+/// almost never this large; a 3 GB parquet or zip in a project folder is, and
+/// reading one whole just to find it is not UTF-8 stalled a turn for minutes.
+const GREP_MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// A NUL byte in the first block marks the file as binary (ripgrep's rule).
+const GREP_BINARY_SNIFF_BYTES: usize = 8 * 1024;
+/// Wall-clock cap for one glob or grep, listing included. Past it the partial
+/// result is returned with a note, instead of a huge tree keeping the turn
+/// waiting; Stop ends the search sooner (see [`SearchBudget`]).
+const SEARCH_TIME_BUDGET: Duration = Duration::from_secs(45);
+/// Dependency, cache and VCS folders skipped when the tree is walked by hand
+/// (no git checkout, no `rg`): there is no `.gitignore` to drop them then,
+/// and one `node_modules` holds more files than the rest of a project.
+/// Only folders *below* the search root are skipped, so an explicit `path`
+/// into one of them still works.
+const SEARCH_WALK_SKIPPED_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".tox",
+];
 
 pub fn read_file(
     path: &str,
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> io::Result<ReadFileOutput> {
-    let absolute_path = normalize_read_path(path)?;
+    read_resolved_file(normalize_read_path(path)?, offset, limit)
+}
+
+fn read_resolved_file(
+    absolute_path: PathBuf,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> io::Result<ReadFileOutput> {
     if !is_pdf_path(&absolute_path)
         && fs::metadata(&absolute_path)?.len() >= STREAMING_TEXT_READ_THRESHOLD_BYTES
     {
@@ -524,7 +587,20 @@ pub fn read_file(
     let mut output = read_text_payload(absolute_path, &content, offset, limit, revision);
     // Metadata is outside the paginated content, so even a later read window
     // carries the quality ceiling. Keep the original text's line numbers stable.
-    output.pdf_extraction = pdf.map(|extraction| extraction.metadata);
+    output.pdf_extraction = pdf.map(|mut extraction| {
+        if !output.file.truncated {
+            let first = output.file.start_line;
+            let end = first + output.file.num_lines;
+            extraction.metadata.returned_pages = extraction
+                .page_lines
+                .into_iter()
+                .filter_map(|(number, start, last)| {
+                    (start >= first && last < end).then_some(number)
+                })
+                .collect();
+        }
+        extraction.metadata
+    });
     Ok(output)
 }
 
@@ -539,10 +615,7 @@ pub fn read_file_with_images(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> io::Result<ReadFileResult> {
-    if image_media_type(path).is_some() {
-        return read_image_file(path).map(ReadFileResult::Image);
-    }
-    read_file(path, offset, limit).map(ReadFileResult::Text)
+    FileContext::new(None).read_with_images(path, offset, limit, false)
 }
 
 pub(crate) fn image_media_type(path: &str) -> Option<&'static str> {
@@ -586,6 +659,12 @@ fn read_image_file(path: &str) -> io::Result<ReadImageOutput> {
 }
 
 fn decode_text_bytes(bytes: &[u8]) -> io::Result<String> {
+    decode_text_with_encoding(bytes).map(|(text, _)| text)
+}
+
+// Report whether the original bytes were UTF-8. Read-only text may use the
+// legacy fallback; a patch must never re-encode that file as UTF-8.
+fn decode_text_with_encoding(bytes: &[u8]) -> io::Result<(String, bool)> {
     if bytes.contains(&0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -594,13 +673,13 @@ fn decode_text_bytes(bytes: &[u8]) -> io::Result<String> {
     }
 
     if let Ok(content) = std::str::from_utf8(bytes) {
-        return Ok(content.to_owned());
+        return Ok((content.to_owned(), true));
     }
 
     for encoding in [GB18030, GBK] {
         let (content, _, had_errors) = encoding.decode(bytes);
         if !had_errors {
-            return Ok(content.into_owned());
+            return Ok((content.into_owned(), false));
         }
     }
 
@@ -638,7 +717,8 @@ fn read_text_payload(
 ) -> ReadFileOutput {
     let lines: Vec<&str> = content.lines().collect();
     let total_chars = content.chars().count();
-    if offset.is_none()
+    if !crate::data_script::workspace_active()
+        && offset.is_none()
         && limit.is_none()
         && (total_chars > MAX_IMPLICIT_READ_FILE_CHARS
             || lines.len() > MAX_IMPLICIT_READ_FILE_LINES)
@@ -702,6 +782,9 @@ fn read_large_utf8_file_streaming(
     let mut pending = Vec::<u8>::new();
 
     loop {
+        if crate::data_script::deadline_reached() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "script deadline"));
+        }
         let read = file.read(&mut chunk)?;
         if read == 0 {
             break;
@@ -1006,6 +1089,13 @@ fn numbered_lines(lines: &[&str], start_line: usize) -> Vec<String> {
 }
 
 fn truncate_read_content(content: String) -> (String, bool) {
+    // Script pages are machine data. Never append a human continuation note to the bytes.
+    if crate::data_script::workspace_active() {
+        if content.len() <= 512 * 1024 {
+            return (content, false);
+        }
+        return (String::new(), true);
+    }
     if content.chars().count() <= MAX_READ_FILE_CONTENT_CHARS {
         return (content, false);
     }
@@ -1068,7 +1158,7 @@ fn replace_file_contents_checked_unlocked(
     Ok(())
 }
 
-fn read_optional_utf8(path: &Path) -> io::Result<Option<String>> {
+fn validate_text_target(path: &Path) -> io::Result<()> {
     if path.extension().is_some_and(|ext| {
         ["doc", "docx", "docm", "dotx", "dotm", "odt", "ott"]
             .iter()
@@ -1077,6 +1167,11 @@ fn read_optional_utf8(path: &Path) -> io::Result<Option<String>> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput,
             "Office files are binary packages: use read_docx/edit_docx for DOCX or read_odt/remove_odt_highlight for ODT; do not overwrite them with text tools. Legacy .doc requires conversion first."));
     }
+    Ok(())
+}
+
+fn read_optional_utf8(path: &Path) -> io::Result<Option<String>> {
+    validate_text_target(path)?;
     match fs::read(path) {
         Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|error| {
             io::Error::new(
@@ -1110,8 +1205,15 @@ fn validate_expected_revision(
         // before revision tokens were added. New tool schemas require one.
         return Ok(());
     };
+    validate_revision_match(path, expected_revision, current_revision(current_content))
+}
+
+fn validate_revision_match(
+    path: &Path,
+    expected_revision: &str,
+    current_revision: String,
+) -> io::Result<()> {
     let expected_revision = expected_revision.trim();
-    let current_revision = current_revision(current_content);
     let valid_hash = expected_revision
         .strip_prefix("sha256:")
         .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -1241,12 +1343,25 @@ pub fn write_files_with_context_expected(
     let snapshots = crate::atomic_file::with_paths_locked(&paths, || {
         let mut snapshots = Vec::with_capacity(prepared.len());
         for (path, request) in &prepared {
-            let original = read_optional_utf8(path)?;
-            validate_expected_revision(
-                path,
-                Some(&request.expected_revision),
-                original.as_deref(),
-            )?;
+            let preflight = |error: io::Error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "write_files preflight rejected `{}`: {error}. No files were changed.",
+                        request.path
+                    ),
+                )
+            };
+            let original = read_optional_utf8(path).map_err(preflight)?;
+            // Reject binary data here as well as at the interactive read boundary.
+            if original.as_ref().is_some_and(|s| s.as_bytes().contains(&0)) {
+                return Err(preflight(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "binary file",
+                )));
+            }
+            validate_expected_revision(path, Some(&request.expected_revision), original.as_deref())
+                .map_err(preflight)?;
             let content = harmonize_write_eol(original.as_deref(), &request.content);
             snapshots.push((original, content));
         }
@@ -1741,35 +1856,9 @@ pub fn multi_edit_file_with_context_expected(
     expected_revision: Option<&str>,
     context: &FileMutationContext,
 ) -> io::Result<MultiEditOutput> {
-    if edits.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "edits must contain at least one replacement",
-        ));
-    }
-    if edits.len() > MAX_MULTI_EDIT_OPERATIONS {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "edits contains {} replacements; the per-call limit is {MAX_MULTI_EDIT_OPERATIONS}",
-                edits.len()
-            ),
-        ));
-    }
-
-    // Validate every parameter independently before touching the filesystem.
-    // This is what lets one retry fix every U+FFFD field in a large batch
-    // instead of failing edit 3, then edit 4, one round-trip at a time.
-    let parameter_issues = multi_edit_parameter_issues(edits);
-    if !parameter_issues.is_empty() {
-        return Err(multi_edit_validation_io_error(
-            edits.len(),
-            None,
-            parameter_issues,
-        ));
-    }
-
+    validate_edit_parameters(edits)?;
     let absolute_path = normalize_path(path)?;
+    let mut skipped_unchanged = Vec::new();
     let (original_file, updated, replacements) = crate::atomic_file::with_path_lock(
         &absolute_path,
         || {
@@ -1837,6 +1926,11 @@ pub fn multi_edit_file_with_context_expected(
                     ));
                 }
 
+                // Validate the anchor against the ordered intermediate text even for identity edits.
+                if normalize_newlines(&edit.old_string) == normalize_newlines(&edit.new_string) {
+                    skipped_unchanged.push(edit_index);
+                    continue;
+                }
                 let selected = if edit.replace_all {
                     &matches[..]
                 } else {
@@ -1846,6 +1940,9 @@ pub fn multi_edit_file_with_context_expected(
                 updated = splice_ranges(&updated, selected, &edit.new_string);
             }
 
+            if replacements == 0 {
+                return Ok((original_file, updated, replacements));
+            }
             if updated == original_file {
                 return Err(multi_edit_validation_io_error(
                     edits.len(),
@@ -1874,7 +1971,72 @@ pub fn multi_edit_file_with_context_expected(
         },
     )?;
 
+    edit_receipt(
+        absolute_path,
+        original_file,
+        updated,
+        replacements,
+        skipped_unchanged,
+        edits.len(),
+        context,
+    )
+}
+
+fn validate_edit_parameters(edits: &[MultiEditOperation]) -> io::Result<()> {
+    if edits.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "edits must contain at least one replacement",
+        ));
+    }
+    if edits.len() > MAX_MULTI_EDIT_OPERATIONS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "edits contains {} replacements; the per-call limit is {MAX_MULTI_EDIT_OPERATIONS}",
+                edits.len()
+            ),
+        ));
+    }
+
+    // Validate every parameter independently before touching the filesystem.
+    // This is what lets one retry fix every U+FFFD field in a large batch
+    // instead of failing edit 3, then edit 4, one round-trip at a time.
+    let parameter_issues = multi_edit_parameter_issues(edits);
+    if !parameter_issues.is_empty() {
+        return Err(multi_edit_validation_io_error(
+            edits.len(),
+            None,
+            parameter_issues,
+        ));
+    }
+
+    Ok(())
+}
+
+fn edit_receipt(
+    absolute_path: PathBuf,
+    original_file: String,
+    updated: String,
+    replacements: usize,
+    skipped_unchanged: Vec<usize>,
+    edit_count: usize,
+    context: &FileMutationContext,
+) -> io::Result<MultiEditOutput> {
     let file_path = display_path(&absolute_path);
+    if replacements == 0 {
+        return Ok(MultiEditOutput {
+            file_path,
+            edits_applied: 0,
+            skipped_unchanged,
+            replacements: 0,
+            changes: BTreeMap::new(),
+            context: Vec::new(),
+            structured_patch: Vec::new(),
+            change_id: None,
+            revision: content_revision(original_file.as_bytes()),
+        });
+    }
     let structured_patch = make_patch(&original_file, &updated);
     let unified_diff = make_unified_diff(&file_path, &original_file, &updated);
     let changes = make_compact_update_changes(&file_path, &unified_diff);
@@ -1894,7 +2056,8 @@ pub fn multi_edit_file_with_context_expected(
 
     Ok(MultiEditOutput {
         file_path,
-        edits_applied: edits.len(),
+        edits_applied: edit_count - skipped_unchanged.len(),
+        skipped_unchanged,
         replacements,
         changes,
         context: context_windows,
@@ -1969,16 +2132,6 @@ fn multi_edit_parameter_issues(edits: &[MultiEditOperation]) -> Vec<MultiEditVal
                 preview: None,
                 recovery: "Provide a short stable unique span copied from the current file."
                     .to_string(),
-            });
-        }
-        if normalize_newlines(&edit.old_string) == normalize_newlines(&edit.new_string) {
-            issues.push(MultiEditValidationIssue {
-                edit_index,
-                field: "old_string,new_string".to_string(),
-                code: "no_op".to_string(),
-                message: "old_string and new_string must differ".to_string(),
-                preview: Some(preview_error_line(&edit.new_string)),
-                recovery: "Remove this edit or provide text that changes the file.".to_string(),
             });
         }
         if replacement_character_count(&edit.new_string)
@@ -2685,7 +2838,7 @@ fn edit_not_found_message(original: &str, old_string: &str) -> String {
     let needle_owned = normalize_newlines(old_string);
     let needle_lines = needle_owned.lines().map(str::trim).collect::<Vec<_>>();
     let file_lines = original.lines().map(str::trim).collect::<Vec<_>>();
-    if !needle_lines.is_empty() {
+    if needle_lines.len() > 1 {
         if let Some(start) = file_lines
             .windows(needle_lines.len())
             .position(|window| window == needle_lines)
@@ -2697,12 +2850,37 @@ fn edit_not_found_message(original: &str, old_string: &str) -> String {
             );
         }
     }
+    // Diagnostic only: never feed an approximate match to the writer. Limit
+    // the preview to one unambiguous line, including its original spacing.
+    if needle_lines.len() == 1 && !needle_lines[0].is_empty() {
+        let needle = needle_lines[0];
+        let mut candidates = original.lines().enumerate().filter(|(_, line)| {
+            line.split_whitespace().eq(needle.split_whitespace())
+                || normalized_quotes(line.trim()).eq(normalized_quotes(needle))
+        });
+        if let Some((index, line)) = candidates.next() {
+            if candidates.next().is_none() {
+                return format!(
+                    "old_string not found in file; possible spacing or quote difference at line {}: {:?}. Verify before retrying.",
+                    index + 1, preview_error_line(line)
+                );
+            }
+        }
+    }
     if let Some(message) = drifting_block_message(&file_lines, &needle_lines) {
         return message;
     }
     String::from(
         "old_string not found in file; if the file may have changed since it was last read, call read_file again and take old_string from the current contents",
     )
+}
+
+fn normalized_quotes(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().map(|ch| match ch {
+        '“' | '”' => '"',
+        '‘' | '’' => '\'',
+        other => other,
+    })
 }
 
 fn drifting_block_message(file_lines: &[&str], needle_lines: &[&str]) -> Option<String> {
@@ -2761,7 +2939,26 @@ fn preview_error_line(line: &str) -> String {
 }
 
 pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOutput> {
+    glob_search_with_cancel(pattern, path, &|| false)
+}
+
+/// `glob_search` that stops when `should_cancel` turns true (the turn's Stop)
+/// or the shared time budget runs out.
+///
+/// Files are listed from the pattern's literal leading directories only, and
+/// never above the readable roots: a pattern rooted at an ancestor of the
+/// workspace (allowed, so `C:/Users/me/**/skills/**` can reach a read-only
+/// root) used to walk the whole drive before the results were filtered.
+pub fn glob_search_with_cancel(
+    pattern: &str,
+    path: Option<&str>,
+    should_cancel: &dyn Fn() -> bool,
+) -> io::Result<GlobSearchOutput> {
     let started = Instant::now();
+    let budget = SearchBudget {
+        started,
+        should_cancel,
+    };
     let root = workspace_root()?;
     let readable_roots = readable_roots(root.as_deref())?;
     let base_dir = path
@@ -2779,43 +2976,69 @@ pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOu
     if root.is_some() {
         ensure_glob_search_allowed(&search_path, &readable_roots)?;
     }
-    let search_pattern = search_path.to_string_lossy().into_owned();
-    let relative_filter = Pattern::new(pattern)
+    let literal_prefix = static_glob_prefix(&lexically_normalize(&search_path));
+    let remainder = lexically_normalize(&search_path)
+        .strip_prefix(&literal_prefix)
+        .map(display_path)
+        .unwrap_or_default();
+    let remainder_filter = Pattern::new(&remainder)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-    let absolute_filter = Pattern::new(&display_path(&search_path))
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-
-    let mut matches = if let Some(fast_matches) = fast_glob_matches(
-        &base_dir,
-        &relative_filter,
-        &absolute_filter,
-        root.as_ref(),
-        &readable_roots,
-    )? {
-        fast_matches
+    let empty = |note: Option<String>| GlobSearchOutput {
+        duration_ms: started.elapsed().as_millis(),
+        num_files: 0,
+        filenames: Vec::new(),
+        truncated: false,
+        note,
+    };
+    let Ok(walk_base) = crate::canonicalize(&literal_prefix) else {
+        return Ok(empty(None));
+    };
+    let walk_roots = if root.is_some() && !is_under_any_root(&walk_base, &readable_roots) {
+        readable_roots
+            .iter()
+            .filter(|readable| readable.starts_with(&walk_base))
+            .cloned()
+            .collect::<Vec<_>>()
     } else {
-        let mut matches = Vec::new();
-        let entries = glob::glob(&search_pattern)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-        for entry in entries.flatten() {
-            if !entry.is_file() {
+        vec![walk_base.clone()]
+    };
+
+    let mut matches = Vec::new();
+    let mut stopped = None;
+    for walk_root in walk_roots {
+        let (files, stop) = collect_search_files(&walk_root, &budget, None)?;
+        for file in files {
+            let relative = file.strip_prefix(&walk_base).unwrap_or(file.as_path());
+            let matched = if remainder.is_empty() {
+                file == walk_base
+            } else {
+                remainder_filter.matches_with(&display_path(relative), glob_match_options())
+            };
+            if !matched {
                 continue;
             }
             if root.is_some() {
-                let Ok(canonical) = crate::canonicalize(entry) else {
+                let Ok(canonical) = crate::canonicalize(&file) else {
                     continue;
                 };
                 if is_under_any_root(&canonical, &readable_roots) {
                     matches.push(canonical);
                 }
             } else {
-                matches.push(entry);
+                matches.push(file);
             }
         }
-        matches
-    };
+        if stop.is_some() {
+            stopped = stop;
+            break;
+        }
+    }
+    if stopped == Some(SearchStop::Cancelled) {
+        return Err(search_interrupted());
+    }
 
-    matches.sort_by_key(|path| {
+    // One stat per file: `sort_by_key` recomputed the key on every comparison.
+    matches.sort_by_cached_key(|path| {
         fs::metadata(path)
             .and_then(|metadata| metadata.modified())
             .ok()
@@ -2828,16 +3051,55 @@ pub fn glob_search(pattern: &str, path: Option<&str>) -> io::Result<GlobSearchOu
         .take(MAX_GLOB_SEARCH_RESULTS)
         .map(|path| display_path(&path))
         .collect::<Vec<_>>();
+    let note = (stopped == Some(SearchStop::OutOfTime)).then(|| {
+        format!(
+            "Listing stopped after {}s; results are partial. Use a more specific pattern or `path`.",
+            SEARCH_TIME_BUDGET.as_secs()
+        )
+    });
 
     Ok(GlobSearchOutput {
         duration_ms: started.elapsed().as_millis(),
         num_files: filenames.len(),
         filenames,
-        truncated,
+        truncated: truncated || note.is_some(),
+        note,
     })
 }
 
+/// Windows paths are case-insensitive, so `*.pdf` must find `Paper.PDF`
+/// there. `*` may cross `/`, as the git/rg listing path always allowed.
+fn glob_match_options() -> glob::MatchOptions {
+    glob::MatchOptions {
+        case_sensitive: !cfg!(windows),
+        require_literal_separator: false,
+        require_literal_leading_dot: false,
+    }
+}
+
 pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
+    grep_search_with_cancel(input, &|| false)
+}
+
+/// `grep_search` that stops when `should_cancel` turns true (the turn's Stop)
+/// or the shared time budget, listing included, runs out.
+pub fn grep_search_with_cancel(
+    input: &GrepSearchInput,
+    should_cancel: &dyn Fn() -> bool,
+) -> io::Result<GrepSearchOutput> {
+    grep_search_in_context(input, should_cancel, None)
+}
+
+fn grep_search_in_context(
+    input: &GrepSearchInput,
+    should_cancel: &dyn Fn() -> bool,
+    context_files: Option<&FileContext>,
+) -> io::Result<GrepSearchOutput> {
+    let started = Instant::now();
+    let budget = SearchBudget {
+        started,
+        should_cancel,
+    };
     let root = workspace_root()?;
     let base_path = input
         .path
@@ -2855,10 +3117,15 @@ pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
         .build()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
 
+    // Only reinterpret previously invalid !**/ filters, not literal leading bangs.
     let glob_filter = input
         .glob
         .as_deref()
-        .map(Pattern::new)
+        .map(|glob| {
+            let exclude = glob.starts_with("!**/");
+            let pattern = if exclude { &glob[1..] } else { glob };
+            Pattern::new(pattern).map(|pattern| (pattern, exclude))
+        })
         .transpose()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
     let file_type = input.file_type.as_deref();
@@ -2870,14 +3137,71 @@ pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
 
     let mut filenames = Vec::new();
     let mut content_lines = Vec::new();
+    let program = crate::data_script::workspace_active();
+    let mut structured = Vec::new();
+    let mut structured_bytes = 0usize;
+    let mut script_hits = 0usize;
+    let mut unreadable = 0usize;
     let mut total_matches = 0usize;
 
-    for file_path in collect_search_files(&base_path)? {
+    // `apply_limit` only needs one item past `offset + limit` to know the
+    // result was truncated, so the scan can stop there instead of reading the
+    // whole tree for a `head_limit: 40` query. `count` needs every file.
+    let stop_after = match input.head_limit.unwrap_or(250) {
+        0 => None,
+        limit => Some(input.offset.unwrap_or(0) + limit + 1),
+    };
+    let mut skipped_large = 0usize;
+    let mut timed_out_after = None;
+
+    let prune = input.glob.as_deref().and_then(excluded_directory);
+    let (files, listing_stop) = collect_search_files(&base_path, &budget, prune)?;
+    if listing_stop == Some(SearchStop::Cancelled) {
+        return Err(search_interrupted());
+    }
+    if listing_stop == Some(SearchStop::OutOfTime) {
+        timed_out_after = Some(0);
+    }
+    let total_files = files.len();
+    for (scanned, file_path) in files.into_iter().enumerate() {
+        if timed_out_after.is_some() {
+            break;
+        }
+        match budget.check() {
+            Some(SearchStop::Cancelled) => return Err(search_interrupted()),
+            Some(SearchStop::OutOfTime) => {
+                timed_out_after = Some(scanned);
+                break;
+            }
+            None => {}
+        }
+        if output_mode != "count"
+            && stop_after.is_some_and(|stop| {
+                let collected = if program && output_mode == "content" {
+                    script_hits
+                } else if output_mode == "content" {
+                    content_lines.len()
+                } else {
+                    filenames.len()
+                };
+                collected >= stop
+            })
+        {
+            break;
+        }
         if !matches_optional_filters(&file_path, glob_filter.as_ref(), file_type) {
             continue;
         }
 
-        let Ok(file_contents) = fs::read_to_string(&file_path) else {
+        // Avoid hashing or displacing the working set on a broad regex scan.
+        let candidate = match context_files {
+            Some(files) if total_files <= file_context::MAX_ENTRIES => {
+                files.grep_candidate(&file_path, &mut skipped_large)
+            }
+            _ => read_grep_candidate(&file_path, &mut skipped_large),
+        };
+        let Some(file_contents) = candidate else {
+            unreadable += 1;
             continue;
         };
 
@@ -2885,7 +3209,42 @@ pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
             let count = regex.find_iter(&file_contents).count();
             if count > 0 {
                 filenames.push(display_path(&file_path));
+                if program
+                    && filenames.len() > input.offset.unwrap_or(0)
+                    && structured.len() < input.head_limit.unwrap_or(250)
+                {
+                    structured
+                        .push(serde_json::json!({"path":display_path(&file_path), "count":count}));
+                }
                 total_matches += count;
+            }
+            continue;
+        }
+
+        if program && output_mode == "content" {
+            // Count only matched lines, not rendered context. Do not allocate
+            // skipped pages or a display string just to parse it again in JS.
+            let mut listed = false;
+            for (index, text) in file_contents.lines().enumerate() {
+                if !regex.is_match(text) {
+                    continue;
+                }
+                script_hits += 1;
+                if stop_after.is_some_and(|n| script_hits >= n) {
+                    break;
+                }
+                if script_hits <= input.offset.unwrap_or(0) {
+                    continue;
+                }
+                structured_bytes += text.len() + file_path.as_os_str().len() + 64;
+                if structured_bytes > 900_000 {
+                    return Err(io::Error::other("grep page too large; narrow the search"));
+                }
+                if !listed {
+                    filenames.push(display_path(&file_path));
+                    listed = true;
+                }
+                structured.push(serde_json::json!({"path":display_path(&file_path), "line":index+1, "text":text}));
             }
             continue;
         }
@@ -2920,11 +3279,34 @@ pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
         }
     }
 
+    let note = grep_search_note(timed_out_after, total_files, skipped_large).or_else(|| {
+        (program && unreadable > 0)
+            .then(|| format!("{unreadable} files skipped (binary or unreadable)"))
+    });
+    if program && output_mode == "content" {
+        return Ok(GrepSearchOutput {
+            mode: Some(output_mode),
+            num_files: filenames.len(),
+            filenames,
+            num_lines: Some(structured.len()),
+            matches: Some(structured),
+            counts: None,
+            content: None,
+            num_matches: None,
+            applied_limit: stop_after
+                .filter(|n| script_hits >= *n)
+                .map(|_| input.head_limit.unwrap_or(250)),
+            applied_offset: input.offset,
+            note,
+        });
+    }
     let (filenames, applied_limit, applied_offset) =
         apply_limit(filenames, input.head_limit, input.offset);
     let content_output = if output_mode == "content" {
         let (lines, limit, offset) = apply_limit(content_lines, input.head_limit, input.offset);
         return Ok(GrepSearchOutput {
+            matches: None,
+            counts: None,
             mode: Some(output_mode),
             num_files: filenames.len(),
             filenames,
@@ -2933,12 +3315,15 @@ pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
             num_matches: None,
             applied_limit: limit,
             applied_offset: offset,
+            note,
         });
     } else {
         None
     };
 
     Ok(GrepSearchOutput {
+        matches: None,
+        counts: (program && output_mode == "count").then_some(structured),
         mode: Some(output_mode.clone()),
         num_files: filenames.len(),
         filenames,
@@ -2947,74 +3332,193 @@ pub fn grep_search(input: &GrepSearchInput) -> io::Result<GrepSearchOutput> {
         num_matches: (output_mode == "count").then_some(total_matches),
         applied_limit,
         applied_offset,
+        note,
     })
 }
 
-fn collect_search_files(base_path: &Path) -> io::Result<Vec<PathBuf>> {
-    if base_path.is_file() {
-        return Ok(vec![base_path.to_path_buf()]);
+/// Read one file for grep, or `None` when it is not searchable text: too
+/// large (counted, so the result can say so), binary, or not UTF-8.
+///
+/// The size check comes first so a multi-gigabyte data file is never read.
+fn read_grep_candidate(path: &Path, skipped_large: &mut usize) -> Option<String> {
+    let metadata = fs::metadata(path).ok()?;
+    if metadata.len() > GREP_MAX_FILE_BYTES {
+        *skipped_large += 1;
+        return None;
     }
-
-    if let Some(files) = collect_search_files_fast(base_path)? {
-        return Ok(files);
-    }
-
-    collect_search_files_walk(base_path)
+    decode_grep_candidate(fs::read(path).ok()?)
 }
 
-fn collect_search_files_walk(base_path: &Path) -> io::Result<Vec<PathBuf>> {
+fn decode_grep_candidate(bytes: Vec<u8>) -> Option<String> {
+    if bytes[..bytes.len().min(GREP_BINARY_SNIFF_BYTES)].contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn grep_search_note(
+    timed_out_after: Option<usize>,
+    total_files: usize,
+    skipped_large: usize,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(scanned) = timed_out_after {
+        parts.push(format!(
+            "Search stopped after {}s having scanned {scanned} of {total_files} files listed; results are partial. Narrow `path`, or add `glob`/`type`.",
+            SEARCH_TIME_BUDGET.as_secs()
+        ));
+    }
+    if skipped_large > 0 {
+        parts.push(format!(
+            "Skipped {skipped_large} file(s) larger than {} MiB; use read_file with offset/limit to search one of them.",
+            GREP_MAX_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchStop {
+    Cancelled,
+    OutOfTime,
+}
+
+/// The stop conditions one glob/grep shares across listing and scanning.
+struct SearchBudget<'a> {
+    started: Instant,
+    should_cancel: &'a dyn Fn() -> bool,
+}
+
+impl SearchBudget<'_> {
+    fn check(&self) -> Option<SearchStop> {
+        if (self.should_cancel)() {
+            Some(SearchStop::Cancelled)
+        } else if crate::data_script::deadline_reached() || self.started.elapsed() >= SEARCH_TIME_BUDGET {
+            Some(SearchStop::OutOfTime)
+        } else {
+            None
+        }
+    }
+}
+
+fn search_interrupted() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "interrupted by user")
+}
+
+/// Every file a search under `base_path` should look at, and why listing
+/// stopped early, if it did.
+// A single literal directory component is safe to prune. Leave wildcards,
+// individual files and compound paths to the normal final matcher.
+fn excluded_directory(glob: &str) -> Option<&str> {
+    let name = glob.strip_prefix("!**/")?.strip_suffix("/**")?;
+    (!matches!(name, "" | "." | "..") && !name.contains(['*', '?', '[', ']', '/', '\\']))
+        .then_some(name)
+}
+
+fn collect_search_files(
+    base_path: &Path,
+    budget: &SearchBudget<'_>,
+    prune: Option<&str>,
+) -> io::Result<(Vec<PathBuf>, Option<SearchStop>)> {
+    crate::data_script::check_path(base_path)?;
+    if base_path.is_file() {
+        return Ok((vec![base_path.to_path_buf()], None));
+    }
+
+    let (mut files, stop) = collect_search_files_fast(base_path, budget, prune)?
+        .unwrap_or_else(|| collect_search_files_walk(base_path, budget, prune));
+    if crate::data_script::workspace_active() {
+        files.retain(|p| {
+            crate::canonicalize(p)
+                .is_ok_and(|real| real == *p && crate::data_script::check_path(&real).is_ok())
+        });
+    }
+    Ok((files, stop))
+}
+
+fn collect_search_files_walk(
+    base_path: &Path,
+    budget: &SearchBudget<'_>,
+    prune: Option<&str>,
+) -> (Vec<PathBuf>, Option<SearchStop>) {
+    let walker = WalkDir::new(base_path).into_iter().filter_entry(|entry| {
+        entry.depth() == 0
+            || !entry.file_type().is_dir()
+            || !entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| SEARCH_WALK_SKIPPED_DIRS.contains(&name) || prune == Some(name))
+    });
     let mut files = Vec::new();
-    for entry in WalkDir::new(base_path) {
-        let entry = entry.map_err(|error| io::Error::other(error.to_string()))?;
+    // An unreadable folder (permissions, a vanished temp dir) loses only its
+    // own files; it used to fail the whole search.
+    for (seen, entry) in walker.filter_map(Result::ok).enumerate() {
+        if seen % 256 == 0 {
+            if let Some(stop) = budget.check() {
+                return (files, Some(stop));
+            }
+        }
         if entry.file_type().is_file() {
             files.push(entry.path().to_path_buf());
         }
     }
-    Ok(files)
+    (files, None)
 }
 
-fn fast_glob_matches(
-    base_dir: &Path,
-    relative_filter: &Pattern,
-    absolute_filter: &Pattern,
-    workspace_root: Option<&PathBuf>,
-    readable_roots: &[PathBuf],
-) -> io::Result<Option<Vec<PathBuf>>> {
-    let Some(files) = collect_search_files_fast(base_dir)? else {
+/// List through `git ls-files` (honours `.gitignore`) or `rg --files`.
+/// `None` means "walk instead": neither tool is usable here, or the listing
+/// came back empty. An empty listing is what git gives for a folder it
+/// ignores (`build/`, a `path` into `node_modules`), which is exactly where a
+/// search was explicitly pointed; reporting "no files" there was wrong.
+fn collect_search_files_fast(
+    base_path: &Path,
+    budget: &SearchBudget<'_>,
+    prune: Option<&str>,
+) -> io::Result<Option<(Vec<PathBuf>, Option<SearchStop>)>> {
+    let listed = match git_ls_files(base_path)? {
+        Some(listed) => Some(listed),
+        None => rg_files(base_path)?,
+    };
+    let Some(listed) = listed.filter(|listed| !listed.is_empty()) else {
         return Ok(None);
     };
-
-    let mut matches = Vec::new();
-    for file in files {
-        let relative = file.strip_prefix(base_dir).unwrap_or(file.as_path());
-        if !relative_filter.matches(&display_path(relative))
-            && !relative_filter.matches_path(relative)
-            && !absolute_filter.matches(&display_path(&file))
-            && !absolute_filter.matches_path(&file)
-        {
+    // git lists an untracked nested repository or a submodule as one folder
+    // entry; its files are part of the project for a search.
+    let mut files = Vec::with_capacity(listed.len());
+    for (index, path) in listed.into_iter().enumerate() {
+        if index % 256 == 0 {
+            if let Some(stop) = budget.check() {
+                return Ok(Some((files, Some(stop))));
+            }
+        }
+        // Git/rg have already listed these paths. Skip metadata probes and
+        // descending into excluded nested repositories, not a same-named file.
+        if let Some(name) = prune {
+            if path
+                .parent()
+                .and_then(|p| p.strip_prefix(base_path).ok())
+                .is_some_and(|p| p.iter().any(|part| part == name))
+            {
+                continue;
+            }
+        }
+        if crate::data_script::workspace_active() && path.is_symlink() {
             continue;
         }
-
-        if workspace_root.is_some() {
-            let Ok(canonical) = crate::canonicalize(file) else {
+        if path.is_dir() {
+            if prune.is_some_and(|name| path.file_name().is_some_and(|part| part == name)) {
                 continue;
-            };
-            if is_under_any_root(&canonical, readable_roots) {
-                matches.push(canonical);
             }
-        } else {
-            matches.push(file);
+            let (nested, stop) = collect_search_files_walk(&path, budget, prune);
+            files.extend(nested);
+            if stop.is_some() {
+                return Ok(Some((files, stop)));
+            }
+        } else if path.is_file() {
+            files.push(path);
         }
     }
-
-    Ok(Some(matches))
-}
-
-fn collect_search_files_fast(base_path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
-    if let Some(files) = git_ls_files(base_path)? {
-        return Ok(Some(files));
-    }
-    rg_files(base_path)
+    Ok(Some((files, budget.check())))
 }
 
 fn git_ls_files(base_path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
@@ -3038,14 +3542,14 @@ fn git_ls_files(base_path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
         return Ok(None);
     }
 
-    let files = output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| base_path.join(String::from_utf8_lossy(entry).as_ref()))
-        .filter(|path| path.is_file())
-        .collect::<Vec<_>>();
-    Ok(Some(files))
+    Ok(Some(
+        output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| base_path.join(String::from_utf8_lossy(entry).as_ref()))
+            .collect(),
+    ))
 }
 
 fn rg_files(base_path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
@@ -3064,13 +3568,13 @@ fn rg_files(base_path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let files = stdout
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| base_path.join(line))
-        .filter(|path| path.is_file())
-        .collect::<Vec<_>>();
-    Ok(Some(files))
+    Ok(Some(
+        stdout
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| base_path.join(line))
+            .collect(),
+    ))
 }
 
 /// The spelling of a path the file tools hand back to a model.
@@ -3084,12 +3588,12 @@ fn display_path(path: &Path) -> String {
 
 fn matches_optional_filters(
     path: &Path,
-    glob_filter: Option<&Pattern>,
+    glob_filter: Option<&(Pattern, bool)>,
     file_type: Option<&str>,
 ) -> bool {
-    if let Some(glob_filter) = glob_filter {
-        let path_string = path.to_string_lossy();
-        if !glob_filter.matches(&path_string) && !glob_filter.matches_path(path) {
+    if let Some((pattern, exclude)) = glob_filter {
+        let matched = pattern.matches(&path.to_string_lossy()) || pattern.matches_path(path);
+        if matched == *exclude {
             return false;
         }
     }
@@ -4136,101 +4640,13 @@ fn ascii_contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn make_patch(original: &str, updated: &str) -> Vec<StructuredPatchHunk> {
-    if original == updated {
-        return Vec::new();
-    }
-
-    let original_lines = original.lines().collect::<Vec<_>>();
-    let updated_lines = updated.lines().collect::<Vec<_>>();
-    let mut start = 0usize;
-    while start < original_lines.len()
-        && start < updated_lines.len()
-        && original_lines[start] == updated_lines[start]
-    {
-        start += 1;
-    }
-
-    let mut old_end = original_lines.len();
-    let mut new_end = updated_lines.len();
-    while old_end > start
-        && new_end > start
-        && original_lines[old_end - 1] == updated_lines[new_end - 1]
-    {
-        old_end -= 1;
-        new_end -= 1;
-    }
-
-    let removed = &original_lines[start..old_end];
-    let added = &updated_lines[start..new_end];
-    let lines = bounded_patch_lines(removed, added);
-
-    vec![StructuredPatchHunk {
-        old_start: start + 1,
-        old_lines: old_end.saturating_sub(start),
-        new_start: start + 1,
-        new_lines: new_end.saturating_sub(start),
-        lines,
-    }]
+    patch::make_patch(original, updated, &EDIT_PATCH_BOUNDS)
 }
 
-fn bounded_patch_lines(removed: &[&str], added: &[&str]) -> Vec<String> {
-    let total = removed.len().saturating_add(added.len());
-    if total <= MAX_STRUCTURED_PATCH_LINES {
-        return removed
-            .iter()
-            .map(|line| compact_patch_line('-', line))
-            .chain(added.iter().map(|line| compact_patch_line('+', line)))
-            .collect();
-    }
-
-    let head = MAX_STRUCTURED_PATCH_LINES / 4;
-    let tail = MAX_STRUCTURED_PATCH_LINES / 4;
-    let captured_removed = removed.len().min(head + tail);
-    let captured_added = added.len().min(head + tail);
-    let omitted = total.saturating_sub(captured_removed + captured_added);
-    let mut lines = Vec::with_capacity(captured_removed + captured_added + 1);
-    extend_bounded_patch_side(&mut lines, '-', removed, head, tail);
-    lines.push(format!(
+fn edit_patch_omitted_note(omitted: usize) -> String {
+    format!(
         " [SomniQ omitted {omitted} changed lines from this bounded patch; exact before/after hashes remain in the change ledger.]"
-    ));
-    extend_bounded_patch_side(&mut lines, '+', added, head, tail);
-    lines
-}
-
-fn extend_bounded_patch_side(
-    output: &mut Vec<String>,
-    prefix: char,
-    lines: &[&str],
-    head: usize,
-    tail: usize,
-) {
-    if lines.len() <= head + tail {
-        output.extend(lines.iter().map(|line| compact_patch_line(prefix, line)));
-        return;
-    }
-    output.extend(
-        lines
-            .iter()
-            .take(head)
-            .map(|line| compact_patch_line(prefix, line)),
-    );
-    output.extend(
-        lines[lines.len() - tail..]
-            .iter()
-            .map(|line| compact_patch_line(prefix, line)),
-    );
-}
-
-fn compact_patch_line(prefix: char, line: &str) -> String {
-    let total = line.chars().count();
-    if total <= MAX_STRUCTURED_PATCH_LINE_CHARS {
-        return format!("{prefix}{line}");
-    }
-    let preview = line
-        .chars()
-        .take(MAX_STRUCTURED_PATCH_LINE_CHARS)
-        .collect::<String>();
-    format!("{prefix}{preview}… [line compacted from {total} chars]")
+    )
 }
 
 fn edit_context_windows(
@@ -4397,33 +4813,7 @@ fn compact_tool_content(content: &str) -> String {
 }
 
 fn make_unified_diff(file_path: &str, original: &str, updated: &str) -> String {
-    let hunks = make_patch(original, updated);
-    if hunks.is_empty() {
-        return String::new();
-    }
-
-    let mut diff = format!("--- {file_path}\n+++ {file_path}");
-    for hunk in hunks {
-        diff.push('\n');
-        diff.push_str(&format!(
-            "@@ -{} +{} @@",
-            unified_range(hunk.old_start, hunk.old_lines),
-            unified_range(hunk.new_start, hunk.new_lines),
-        ));
-        for line in hunk.lines {
-            diff.push('\n');
-            diff.push_str(&line);
-        }
-    }
-    diff
-}
-
-fn unified_range(start: usize, lines: usize) -> String {
-    if lines == 1 {
-        start.to_string()
-    } else {
-        format!("{start},{lines}")
-    }
+    patch::make_unified_diff(file_path, original, updated, &EDIT_PATCH_BOUNDS)
 }
 
 pub(crate) fn normalize_path(path: &str) -> io::Result<PathBuf> {
@@ -4441,6 +4831,7 @@ pub(crate) fn normalize_read_path(path: &str) -> io::Result<PathBuf> {
     let root = workspace_root()?;
     let candidate = path_candidate(path, root.as_deref())?;
     let canonical = canonicalize_with_hint(&candidate)?;
+    crate::data_script::check_path(&canonical)?;
     if root.is_some() {
         ensure_readable_path(&canonical, &readable_roots(root.as_deref())?)?;
     }
@@ -4454,6 +4845,7 @@ fn normalize_search_base(
 ) -> io::Result<PathBuf> {
     let candidate = path_candidate(path, workspace_root)?;
     let canonical = canonicalize_with_hint(&candidate)?;
+    crate::data_script::check_path(&canonical)?;
     if workspace_root.is_some() {
         ensure_search_base_allowed(&canonical, readable_roots)?;
     }
@@ -4522,7 +4914,8 @@ fn path_candidate(path: &str, workspace_root: Option<&Path>) -> io::Result<PathB
 /// Both normalizers above serve only the model's mutating file tools, so the
 /// project's plugin store is refused here once for all of them.
 fn ensure_outside_plugin_store(path: &Path, root: &Path) -> io::Result<()> {
-    if crate::plugins::is_plugin_store_path(path, root) || crate::plugins::is_trust_store_path(path) {
+    if crate::plugins::is_plugin_store_path(path, root) || crate::plugins::is_trust_store_path(path)
+    {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             crate::plugins::PLUGIN_STORE_REFUSAL,

@@ -46,7 +46,7 @@ export function queuePausedByTurns(turns: ChatTurn[]): boolean {
   for (let index = turns.length - 1; index >= 0; index -= 1) {
     const turn = turns[index];
     if (turn.role !== "assistant") continue;
-    return Boolean(turn.stopped || turn.error);
+    return Boolean(turn.stopped || turn.error || (turn.outcome && turn.outcome !== "completed"));
   }
   return false;
 }

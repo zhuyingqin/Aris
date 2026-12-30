@@ -203,6 +203,49 @@ pub fn register_owned_tokio_process(
     Ok(guard)
 }
 
+/// Prepare a blocking `std::process::Command` for [`register_owned_process`]:
+/// hidden console window and, on Unix, its own process group so the whole
+/// tree can be signalled.
+pub fn configure_owned_command(command: &mut Command) {
+    configure_managed_command(command);
+}
+
+/// Blocking counterpart of [`register_owned_tokio_process`]. Every descendant
+/// of `child` — including ones a shell detached with `start /b` or `&` — is
+/// killed when the guard drops or when [`terminate_managed_process_tree`] is
+/// called for its pid. When the platform refuses a Job Object the guard still
+/// registers the process and falls back to the tree walk.
+#[must_use]
+pub fn register_owned_process(
+    child: &std::process::Child,
+    label: impl Into<String>,
+    kind: ManagedProcessKind,
+) -> ManagedProcessGuard {
+    let pid = child.id();
+    let mut guard = register_managed_process(pid, label, kind);
+    if let Some(job) = ManagedJob::adopt(child) {
+        attach_job(pid, Arc::new(job));
+        guard.terminate_tree_on_drop = true;
+    }
+    guard
+}
+
+/// Cap the memory of a tree registered with [`register_owned_process`] and/or
+/// run it at below-normal priority. Windows enforces the memory cap for the
+/// whole tree; other platforms only lower the priority, and the caller must
+/// watch memory itself. Returns false when the tree has no job or the
+/// platform refused.
+#[must_use]
+pub fn limit_owned_process(pid: u32, memory_bytes: Option<u64>, low_priority: bool) -> bool {
+    job_for(pid).is_some_and(|job| job.set_limits(memory_bytes, low_priority))
+}
+
+/// Peak memory the owned tree of `pid` committed (Windows only).
+#[must_use]
+pub fn owned_process_peak_memory(pid: u32) -> Option<u64> {
+    job_for(pid).and_then(|job| job.peak_memory())
+}
+
 impl ManagedProcessGuard {
     pub(crate) fn terminate_owned_tree(&self) {
         if self.terminate_tree_on_drop {

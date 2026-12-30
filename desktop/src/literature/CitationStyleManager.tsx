@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SvgIcon } from "../SvgIcon";
 import { useStore } from "../store";
+import { alertDialog, confirmDialog } from "../ui/appDialog";
 import { LITERATURE_COPY } from "./i18n";
 import type { LiteratureLibraryCreator, LiteraturePaper } from "./literatureTypes";
 import {
+  CITATION_STYLE_CHANGED,
   formatBibliography,
   formatCitation,
   importCslStyle,
@@ -40,6 +42,11 @@ export default function CitationStyleManager({
   const copy = LITERATURE_COPY[useStore((state) => state.language)];
   const [styles, setStyles] = useState(() => readCitationStyles());
   const [style, setStyle] = useState<CitationStyleId>(() => readCitationStyle());
+  useEffect(() => {
+    const sync = (event: Event) => setStyle((event as CustomEvent<CitationStyleId>).detail);
+    window.addEventListener(CITATION_STYLE_CHANGED, sync);
+    return () => window.removeEventListener(CITATION_STYLE_CHANGED, sync);
+  }, []);
   const [copied, setCopied] = useState<"citation" | "bibliography" | null>(null);
   const citation = formatCitation(paper, style, 1, creators);
   const bibliography = formatBibliography(paper, style, 1, creators);
@@ -60,7 +67,7 @@ export default function CitationStyleManager({
     try {
       const imported = importCslStyle(await file.text());
       if (!imported) {
-        window.alert(copy.citation.invalidStyle);
+        await alertDialog(copy.citation.invalidStyle);
         return;
       }
       const nextStyles = readCitationStyles();
@@ -68,7 +75,7 @@ export default function CitationStyleManager({
       setStyle(imported.id);
       writeCitationStyle(imported.id);
     } catch {
-      window.alert(copy.citation.invalidStyle);
+      await alertDialog(copy.citation.invalidStyle);
     }
   };
 
@@ -112,8 +119,8 @@ export default function CitationStyleManager({
             key={customStyle.id}
             type="button"
             className="lit-citation-remove"
-            onClick={() => {
-              if (!window.confirm(copy.citation.removeStyleConfirm(customStyle.name))) return;
+            onClick={async () => {
+              if (!(await confirmDialog({ message: copy.citation.removeStyleConfirm(customStyle.name), tone: "danger" }))) return;
               removeCslStyle(customStyle.id);
               const nextStyles = readCitationStyles();
               setStyles(nextStyles);

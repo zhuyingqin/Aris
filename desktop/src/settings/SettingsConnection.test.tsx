@@ -77,6 +77,30 @@ describe("Settings against a native backend", () => {
     await waitFor(() => expect(configSet).toHaveBeenCalledWith({ reviewerProvider: "custom", reviewerModel: "gpt-5.5" }));
   });
 
+  it("restores the saved GPT threshold, sends just that preference and resets it", async () => {
+    let saved: ConfigView = { ...preview.configView, gptCompactionK: "272" };
+    vi.mocked(configGet).mockImplementation(async () => saved);
+    vi.mocked(configSet).mockImplementation(async (patch) => {
+      saved = { ...saved, gptCompactionK: patch.gptCompactionK || null };
+      return saved;
+    });
+    const first = render(<Settings />);
+    const slider = await screen.findByRole("slider", { name: "GPT 自动压缩阈值" }) as HTMLInputElement;
+    expect(slider.value).toBe("272");
+    expect(screen.getByText("预留 128K")).toBeTruthy();
+    fireEvent.change(slider, { target: { value: "315" } });
+    await waitFor(() => expect(configSet).toHaveBeenCalledWith({ gptCompactionK: "315" }), { timeout: 3000 });
+    first.unmount();
+    sessionStorage.setItem("somniq-settings-tab-request", "models");
+    render(<Settings />);
+    const reopened = await screen.findByRole("slider", { name: "GPT 自动压缩阈值" }) as HTMLInputElement;
+    expect(reopened.value).toBe("315");
+    fireEvent.click(screen.getByRole("button", { name: "350K 默认" }));
+    expect(reopened.value).toBe("350");
+    await waitFor(() => expect(configSet).toHaveBeenLastCalledWith({ gptCompactionK: "" }), { timeout: 3000 });
+    expect(saved.gptCompactionK).toBeNull();
+  });
+
   it("saves the review mode by itself, reads it back on the next visit, and keeps the confirmed mode when a save fails", async () => {
     let confirmed: ConfigView = { ...preview.configView, reviewMode: "thread" };
     vi.mocked(configGet).mockImplementation(async () => confirmed);
@@ -122,7 +146,7 @@ describe("Settings against a native backend", () => {
     let finish!: (view: typeof preview.configView) => void;
     vi.mocked(configGet).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
     const { container } = render(<Settings />);
-    expect(screen.getByText("累计令牌数")).toBeTruthy();
+    expect(screen.getByText("暂无活动记录，开始对话后显示。")).toBeTruthy();
     expect(container.querySelector(".sp-profile-loading")).toBeNull();
     expect(profileStats).not.toHaveBeenCalled();
     await act(async () => { finish(preview.configView); });
@@ -153,8 +177,12 @@ describe("Settings against a native backend", () => {
     const models = container.querySelector(".sp-profile-models")!;
     expect(balances.compareDocumentPosition(activity) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(models.compareDocumentPosition(callDetails) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(profilePage.getByRole("button", { name: "刷新" })).toBeTruthy();
-    expect(profilePage.getByRole("button", { name: "退出登录" })).toBeTruthy();
+    const header = container.querySelector<HTMLElement>(".sp-profile-hero")!;
+    expect(within(header).getByText(preview.account.displayName)).toBeTruthy();
+    for (const name of [/会员升级|购买会员/, "刷新", "修改密码", "退出登录"]) {
+      expect(header.contains(profilePage.getByRole("button", { name }))).toBe(true);
+    }
+    expect(header.contains(profilePage.getByText("账户概览"))).toBe(false);
     expect(screen.queryByRole("tab", { name: "账户与用量" })).toBeNull();
     expect(container.querySelector('[data-settings-page="account"]')).toBeNull();
     expect(container.querySelector(".sp-account-avatar")).toBeNull();
@@ -365,10 +393,11 @@ describe("Settings against a native backend", () => {
     const target = group.getAllByRole("radio").find((radio) => radio !== previous)!;
     vi.mocked(configSet).mockRejectedValueOnce(new Error("Disk is read-only"));
     fireEvent.click(target);
-    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("已保留原设置"));
+    const workspace = within(screen.getByRole("region", { name: "工作区" }));
+    expect(await workspace.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("已保留原设置"));
     expect(previous.getAttribute("aria-checked")).toBe("true");
     expect(target.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    fireEvent.click(workspace.getByRole("button", { name: "重试" }));
     await screen.findByText("记忆策略已保存");
     expect(target.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("tab", { name: "模型服务" }));
@@ -407,10 +436,11 @@ describe("Settings against a native backend", () => {
     vi.mocked(configSet).mockRejectedValueOnce(new Error("Disk is read-only"));
     fireEvent.click(screen.getByRole("radio", { name: "English" }));
     expect(screen.getByRole("radio", { name: "English" })).toHaveProperty("disabled", true);
-    await screen.findByRole("alert");
+    const appearance = within(screen.getByRole("region", { name: "外观与语言" }));
+    await appearance.findByRole("alert");
     expect(useStore.getState().language).toBe("cn");
     expect(screen.queryByText("已保存")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    fireEvent.click(appearance.getByRole("button", { name: "重试" }));
     await screen.findByText("Saved");
     expect(useStore.getState().language).toBe("en");
     expect(vi.mocked(configSet).mock.calls).toEqual([[{ language: "en" }], [{ language: "en" }]]);

@@ -1018,7 +1018,7 @@ fn search_candidates_are_rank_ordered_bounded_and_arxiv_urls_merge() {
 }
 
 #[test]
-fn long_discovery_turn_switches_to_verification_then_finalization() {
+fn identification_seals_discovery_but_does_not_close_verification() {
     let mut guard = RetrievalGuard::default();
     guard.start_turn("identify a paper");
     lock_test_clues(&mut guard);
@@ -1039,7 +1039,7 @@ fn long_discovery_turn_switches_to_verification_then_finalization() {
     ));
     assert_eq!(blocked["code"], "discovery_closed");
 
-    for offset in 0..(TOTAL_RETRIEVAL_CALL_LIMIT - EXPLORE_RETRIEVAL_CALL_LIMIT) {
+    for offset in 0..24 {
         let candidate = (offset % EXPLORE_RETRIEVAL_CALL_LIMIT) + 1;
         let input = format!(
             r#"{{"url":"https://arxiv.org/html/24{candidate:02}.00001","prompt":"verify candidate window {offset}"}}"#
@@ -1057,12 +1057,21 @@ fn long_discovery_turn_switches_to_verification_then_finalization() {
             false,
         );
     }
-    assert_eq!(guard.phase, RetrievalPhase::Finalize);
-    let finalized = blocked_value(guard.before_tool(
-        "WebFetch",
-        r#"{"url":"https://arxiv.org/html/final","prompt":"keep searching"}"#,
-    ));
-    assert_eq!(finalized["code"], "retrieval_finalized");
+    assert_eq!(guard.phase, RetrievalPhase::Verify);
+    assert!(guard.retrieval_calls > 32);
+}
+
+#[test]
+fn productive_external_search_has_no_global_call_ceiling() {
+    let mut guard = RetrievalGuard::default();
+    guard.start_turn("survey software engineering tools");
+    for i in 0..100 {
+        let query = format!(r#"{{"query":"independent subject {i}"}}"#);
+        let input = execute_input(guard.before_tool("WebSearch", &query));
+        guard.observe_tool("WebSearch", &input, format!("source {i}"), false);
+    }
+    assert_eq!(guard.retrieval_calls, 100);
+    assert_eq!(guard.phase, RetrievalPhase::Explore);
 }
 
 #[test]
@@ -1307,8 +1316,7 @@ fn literature_metadata_title_overrides_fetch_extraction_title() {
 /// `RetrievalCorpusSeal` at all (`validate_corpus_seal` requires the candidate
 /// workflow), so auto-sealing it froze a protocol the model was never in and
 /// could not participate in: the discovery cap read as an unexplained hard
-/// limit on searching. Such a turn stays in Explore and keeps searching until
-/// the cost budget says otherwise.
+/// limit on searching. Productive ordinary retrieval stays in Explore.
 #[test]
 fn ordinary_retrieval_turns_are_not_corpus_sealed_by_the_discovery_cap() {
     let mut guard = RetrievalGuard::default();

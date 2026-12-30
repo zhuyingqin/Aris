@@ -60,14 +60,10 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
   filterPaused: string;
   filterEmpty: string;
   heading: string;
-  subheading: string;
   searchPlaceholder: string;
   loading: string;
   emptyTasksTitle: string;
   emptyTasksSubtitle: string;
-  activeGroup: string;
-  pausedGroup: string;
-  groupEmpty: string;
   backToChat: string;
   createTask: string;
   refreshAriaLabel: string;
@@ -76,10 +72,8 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
   titlePlaceholder: string;
   promptPlaceholder: string;
   promptHint: string;
-  detailsSection: string;
   triggerSection: string;
   targetContextSection: string;
-  metricsSection: string;
   environmentLabel: string;
   environmentInfo: string;
   workspaceValue: string;
@@ -105,7 +99,6 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
   lastRunLabel: string;
   lastErrorLabel: string;
   noErrorValue: string;
-  saveButton: string;
   saveChangesButton: string;
   createTaskButton: string;
   savingText: string;
@@ -115,7 +108,6 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
   useTemplateButton: string;
   statusActive: string;
   statusPaused: string;
-  statusHealthy: string;
   statusError: string;
   jumpToSession: string;
   ended: string;
@@ -250,14 +242,10 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     filterPaused: "已暂停",
     filterEmpty: "无匹配任务",
     heading: "已安排任务",
-    subheading: "自动化后台周期任务、事件提醒与邮件工作流",
     searchPlaceholder: "搜索任务标题、指令、模型或对话...",
     loading: "加载任务中...",
     emptyTasksTitle: "暂无定时任务",
     emptyTasksSubtitle: "点击上方「创建计划任务」或选择左侧预设模板开始",
-    activeGroup: "运行中",
-    pausedGroup: "已暂停",
-    groupEmpty: "暂无任务",
     backToChat: "返回对话",
     createTask: "创建计划任务",
     refreshAriaLabel: "刷新定时任务",
@@ -266,10 +254,8 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     titlePlaceholder: "输入任务名称（例如：定时文献速递）",
     promptPlaceholder: "输入触发后执行的提示词或自动化指令，例如：在 $sentry 中查找崩溃并汇总...",
     promptHint: "任务被触发时，此提示词会作为工作任务排队执行，并经过独立审查。",
-    detailsSection: "任务属性与配置",
     triggerSection: "触发规则与调度",
     targetContextSection: "执行环境与模型",
-    metricsSection: "运行状况与指标",
     environmentLabel: "运行环境",
     environmentInfo: "每次运行都在独立的 git 工作树中执行，验收后才合并",
     workspaceValue: "工作树环境",
@@ -295,7 +281,6 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     lastRunLabel: "上次执行",
     lastErrorLabel: "最近状态",
     noErrorValue: "正常运行",
-    saveButton: "保存",
     saveChangesButton: "保存修改",
     createTaskButton: "创建任务",
     savingText: "保存中...",
@@ -305,7 +290,6 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     useTemplateButton: "使用此模板",
     statusActive: "运行中",
     statusPaused: "已暂停",
-    statusHealthy: "正常运行",
     statusError: "执行异常",
     jumpToSession: "跳转对话",
     ended: "已结束",
@@ -475,14 +459,10 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     filterPaused: "Paused",
     filterEmpty: "No matching tasks",
     heading: "Scheduled tasks",
-    subheading: "Recurring background tasks, event reminders and mail workflows",
     searchPlaceholder: "Search tasks, prompts, models or chats…",
     loading: "Loading tasks…",
     emptyTasksTitle: "No scheduled tasks yet",
     emptyTasksSubtitle: "Click \"Create scheduled task\" above or pick a template on the left to get started",
-    activeGroup: "Active",
-    pausedGroup: "Paused",
-    groupEmpty: "No tasks",
     backToChat: "Back to chat",
     createTask: "Create scheduled task",
     refreshAriaLabel: "Refresh scheduled tasks",
@@ -491,10 +471,8 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     titlePlaceholder: "Task name (e.g. Scheduled literature digest)",
     promptPlaceholder: "Prompt or automation instructions to run when triggered, e.g. find crashes in $sentry and summarize them…",
     promptHint: "When triggered, this prompt is queued as a work task and goes through independent review.",
-    detailsSection: "Task properties and settings",
     triggerSection: "Trigger and schedule",
     targetContextSection: "Execution environment and model",
-    metricsSection: "Health and metrics",
     environmentLabel: "Environment",
     environmentInfo: "Each run works in its own git worktree and is merged only when you accept it",
     workspaceValue: "Worktree",
@@ -520,7 +498,6 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     lastRunLabel: "Last run",
     lastErrorLabel: "Latest status",
     noErrorValue: "Healthy",
-    saveButton: "Save",
     saveChangesButton: "Save changes",
     createTaskButton: "Create task",
     savingText: "Saving…",
@@ -530,7 +507,6 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     useTemplateButton: "Use template",
     statusActive: "Active",
     statusPaused: "Paused",
-    statusHealthy: "Healthy",
     statusError: "Failed",
     jumpToSession: "Open chat",
     ended: "Ended",
@@ -700,14 +676,10 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     filterPaused: "En pausa",
     filterEmpty: "No hay tareas que coincidan",
     heading: "Tareas programadas",
-    subheading: "Tareas recurrentes automatizadas, monitorización y flujos de correo",
     searchPlaceholder: "Buscar tareas, prompts, modelos o chats…",
     loading: "Cargando tareas…",
     emptyTasksTitle: "Aún no hay tareas programadas",
     emptyTasksSubtitle: "Haz clic en \"Crear tarea programada\" arriba o elige una plantilla a la izquierda para empezar",
-    activeGroup: "Activas",
-    pausedGroup: "En pausa",
-    groupEmpty: "Sin tareas",
     backToChat: "Volver al chat",
     createTask: "Crear tarea programada",
     refreshAriaLabel: "Actualizar tareas programadas",
@@ -716,10 +688,8 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     titlePlaceholder: "Escribe el título de la tarea (p. ej., Resumen diario de literatura)",
     promptPlaceholder: "Escribe el prompt o las instrucciones automáticas al dispararse…",
     promptHint: "Al dispararse, este prompt se pone en cola como tarea de trabajo y pasa por una revisión independiente.",
-    detailsSection: "Configuración y parámetros de la tarea",
     triggerSection: "Disparador y programación",
     targetContextSection: "Contexto de ejecución y modelo",
-    metricsSection: "Métricas y estado",
     environmentLabel: "Entorno",
     environmentInfo: "Cada ejecución trabaja en su propio worktree de git y solo se fusiona cuando la aceptas",
     workspaceValue: "Worktree",
@@ -745,7 +715,6 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     lastRunLabel: "Última ejecución",
     lastErrorLabel: "Estado de salud",
     noErrorValue: "Correcto",
-    saveButton: "Guardar",
     saveChangesButton: "Guardar cambios",
     createTaskButton: "Crear tarea",
     savingText: "Guardando…",
@@ -755,7 +724,6 @@ export const SCHEDULED_TASKS_COPY: Record<Language, {
     useTemplateButton: "Usar plantilla",
     statusActive: "Activa",
     statusPaused: "En pausa",
-    statusHealthy: "Correcto",
     statusError: "Fallida",
     jumpToSession: "Abrir chat",
     ended: "Finalizada",

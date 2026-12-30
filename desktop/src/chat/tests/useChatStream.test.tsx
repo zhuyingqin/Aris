@@ -10,8 +10,10 @@ const mocks = vi.hoisted(() => ({
   onChatThinkingDelta: vi.fn(),
   onChatTool: vi.fn(),
   onChatToolProgress: vi.fn(),
+  onChatToolStart: vi.fn(),
   onChatToolResult: vi.fn(),
   onChatModelRetry: vi.fn(),
+  onChatCompaction: vi.fn(),
   onChatPermissionRequest: vi.fn(),
   onChatPermissionResolved: vi.fn(),
   onChatReview: vi.fn(),
@@ -29,8 +31,10 @@ vi.mock("../../api/tauri", () => ({
   onChatThinkingDelta: mocks.onChatThinkingDelta,
   onChatTool: mocks.onChatTool,
   onChatToolProgress: mocks.onChatToolProgress,
+  onChatToolStart: mocks.onChatToolStart,
   onChatToolResult: mocks.onChatToolResult,
   onChatModelRetry: mocks.onChatModelRetry,
+  onChatCompaction: mocks.onChatCompaction,
   onChatPermissionRequest: mocks.onChatPermissionRequest,
   onChatPermissionResolved: mocks.onChatPermissionResolved,
   onChatReview: mocks.onChatReview,
@@ -54,8 +58,10 @@ const listenerMocks = [
   mocks.onChatThinkingDelta,
   mocks.onChatTool,
   mocks.onChatToolProgress,
+  mocks.onChatToolStart,
   mocks.onChatToolResult,
   mocks.onChatModelRetry,
+  mocks.onChatCompaction,
   mocks.onChatPermissionRequest,
   mocks.onChatPermissionResolved,
   mocks.onChatReview,
@@ -188,6 +194,33 @@ describe("useChatStream concurrent sessions", () => {
       message: "The model connection is temporarily unstable; retrying (2/4, continuing in about 1s).",
       retry: { attempt: 2, maxAttempts: 4, count: 1 },
     });
+  });
+
+  it("marks the live turn while the backend compacts history, then clears it", () => {
+    let compactionHandler: ((event: { sessionId: string; phase: "started" | "finished" }) => void) | null = null;
+    mocks.onChatCompaction.mockImplementation((handler) => {
+      compactionHandler = handler;
+      return Promise.resolve(() => undefined);
+    });
+
+    let turn: ChatTurn = { id: "assistant", role: "assistant", blocks: [], streaming: true };
+    const patchAssistant = vi.fn((_sessionId: string, patch) => {
+      turn = patch(turn);
+    });
+    renderHook(() => useChatStream({ patchAssistant, onComplete: vi.fn(), onError: vi.fn() }));
+
+    act(() => {
+      compactionHandler?.({ sessionId: "chat-compact", phase: "started" });
+    });
+    expect(patchAssistant).toHaveBeenLastCalledWith("chat-compact", expect.any(Function));
+    expect(turn.compactingSince).toEqual(expect.any(Number));
+    expect(turn.streaming).toBe(true);
+
+    act(() => {
+      compactionHandler?.({ sessionId: "chat-compact", phase: "finished" });
+    });
+    expect(turn.compactingSince).toBeUndefined();
+    expect(turn.blocks).toEqual([]);
   });
 
   it("collapses a burst of retries into one live notice instead of stacking banners", () => {
@@ -1041,75 +1074,24 @@ describe("useChatStream concurrent sessions", () => {
     expect(onError).toHaveBeenCalledWith("chat-stopped", "interrupted by user", true, undefined);
   });
 
-  it("appends a compacted context notice when the backend compacts", async () => {
-    let compactedHandler:
-      | ((event: { sessionId: string; removedMessageCount: number; tokensAfter?: number | null }) => void)
-      | undefined;
+  it("updates token counts silently even across repeated compactions", () => {
+    let compacted: ((event: { sessionId: string; tokensAfter: number }) => void) | undefined;
     mocks.onChatContextCompacted.mockImplementation((handler) => {
-      compactedHandler = handler;
+      compacted = handler;
       return Promise.resolve(() => undefined);
     });
-
-    const patchAssistant = vi.fn((sessionId, fn) => {
-      const next = fn({
-        id: "assistant-1",
-        role: "assistant",
-        blocks: [],
-        streaming: true,
-      });
-      expect(sessionId).toBe("chat-ctx");
-      expect(next.blocks).toEqual([
-        {
-          kind: "notice",
-          message: "Context compacted automatically; 12 earlier messages were summarized. Backend context is now 262.4k tokens.",
-        },
-      ]);
-    });
-
     const onContextCompacted = vi.fn();
+    const patchAssistant = vi.fn();
     renderHook(() => useChatStream({
-      patchAssistant,
-      onComplete: vi.fn(),
-      onError: vi.fn(),
-      onContextCompacted,
+      patchAssistant, onComplete: vi.fn(), onError: vi.fn(), onContextCompacted,
     }));
-
     act(() => {
-      compactedHandler?.({ sessionId: "chat-ctx", removedMessageCount: 12, tokensAfter: 262_400 });
+      compacted?.({ sessionId: "chat-ctx", tokensAfter: 262_400 });
+      compacted?.({ sessionId: "chat-ctx", tokensAfter: 120_000 });
     });
-
-    expect(patchAssistant).toHaveBeenCalled();
-    expect(onContextCompacted).toHaveBeenCalledWith("chat-ctx", 262_400);
-  });
-
-  it("annotates the compaction notice with how much context was freed", async () => {
-    let compactedHandler:
-      | ((event: { sessionId: string; removedMessageCount: number; tokensAfter?: number | null }) => void)
-      | undefined;
-    mocks.onChatContextCompacted.mockImplementation((handler) => {
-      compactedHandler = handler;
-      return Promise.resolve(() => undefined);
-    });
-
-    let noticeMessage: string | undefined;
-    const patchAssistant = vi.fn((_sessionId, fn) => {
-      const next = fn({ id: "assistant-1", role: "assistant", blocks: [], streaming: true });
-      const notice = next.blocks.find((block: { kind: string }) => block.kind === "notice");
-      noticeMessage = (notice as { message?: string } | undefined)?.message;
-    });
-
-    renderHook(() => useChatStream({
-      patchAssistant,
-      onComplete: vi.fn(),
-      onError: vi.fn(),
-      getContextTokens: () => 45_000,
-    }));
-
-    act(() => {
-      compactedHandler?.({ sessionId: "chat-ctx", removedMessageCount: 8, tokensAfter: 12_000 });
-    });
-
-    expect(noticeMessage).toContain("45.0k -> 12.0k tokens (-73%)");
+    expect(onContextCompacted.mock.calls).toEqual([["chat-ctx", 262_400], ["chat-ctx", 120_000]]);
+    expect(patchAssistant).not.toHaveBeenCalled();
+    expect(mocks.onChatContextWarning).not.toHaveBeenCalled();
   });
 
   it("keeps the final reply after a compaction event arrives before chat-done", async () => {
@@ -1149,52 +1131,8 @@ describe("useChatStream concurrent sessions", () => {
       await result.current.run("chat-after-compact", "continue");
     });
 
-    expect(current.blocks).toEqual([
-      {
-        kind: "notice",
-        message: "Context compacted automatically; 10 earlier messages were summarized. Backend context is now 1.2k tokens.",
-      },
-    ]);
+    expect(current.blocks).toEqual([]);
     expect(onComplete).toHaveBeenCalledWith("chat-after-compact", "reply after compaction");
-  });
-
-  it("surfaces context warning events to the host", async () => {
-    let warningHandler:
-      | ((event: {
-        sessionId: string;
-        usedTokens: number;
-        contextWindow: number;
-        compactionBudget?: number | null;
-      }) => void)
-      | undefined;
-    mocks.onChatContextWarning.mockImplementation((handler) => {
-      warningHandler = handler;
-      return Promise.resolve(() => undefined);
-    });
-
-    const onContextWarning = vi.fn();
-    renderHook(() => useChatStream({
-      patchAssistant: vi.fn(),
-      onComplete: vi.fn(),
-      onError: vi.fn(),
-      onContextWarning,
-    }));
-
-    act(() => {
-      warningHandler?.({
-        sessionId: "chat-ctx",
-        usedTokens: 120_000,
-        contextWindow: 160_000,
-        compactionBudget: 160_000,
-      });
-    });
-
-    expect(onContextWarning).toHaveBeenCalledWith({
-      sessionId: "chat-ctx",
-      usedTokens: 120_000,
-      contextWindow: 160_000,
-      compactionBudget: 160_000,
-    });
   });
 
   it("stops only the selected session and updates local state immediately", async () => {
@@ -1276,6 +1214,38 @@ describe("useChatStream concurrent sessions", () => {
     });
     expect(onComplete).toHaveBeenCalledTimes(1);
     expect(result.current.isRunning("chat-retry-after-stop")).toBe(false);
+  });
+
+  it("waits for a pending cancellation before starting the replacement", async () => {
+    let acknowledge!: () => void;
+    mocks.chatCancel.mockReturnValueOnce(new Promise<void>((resolve) => { acknowledge = resolve; }));
+    mocks.chatSend.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce("new reply");
+    const { result } = renderHook(() => useChatStream({
+      patchAssistant: vi.fn(), onComplete: vi.fn(), onError: vi.fn(),
+    }));
+    await act(async () => {
+      void result.current.run("handoff", "first");
+      const stopping = result.current.stop("handoff");
+      const replacement = result.current.run("handoff", "continue");
+      expect(mocks.chatSend).toHaveBeenCalledTimes(1);
+      acknowledge();
+      await stopping;
+      expect(await replacement).toBe(true);
+    });
+    expect(mocks.chatSend).toHaveBeenCalledTimes(2);
+  });
+
+  it("settles a paused invoke before any delayed done event", async () => {
+    mocks.chatSend.mockResolvedValueOnce({ text: "progress", outcome: "blocked" });
+    const patchAssistant = vi.fn();
+    const onComplete = vi.fn();
+    const { result } = renderHook(() => useChatStream({ patchAssistant, onComplete, onError: vi.fn() }));
+    await act(async () => {
+      expect(await result.current.run("pause", "go")).toBe(false);
+    });
+    expect(patchAssistant.mock.calls[0][1]({ blocks: [] })).toMatchObject({ outcome: "blocked" });
+    expect(patchAssistant.mock.invocationCallOrder[0]).toBeLessThan(onComplete.mock.invocationCallOrder[0]);
+    expect(onComplete).toHaveBeenCalledWith("pause", "progress");
   });
 
   it("uses a per-session remote Agent transport for send and cancel", async () => {

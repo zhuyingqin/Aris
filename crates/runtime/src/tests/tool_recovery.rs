@@ -16,6 +16,7 @@ fn first_regex_failure_preserves_diagnostics_and_names_a_stable_edit_route() {
         .unwrap()
         .contains("multi_edit"));
     assert_eq!(value["toolRecovery"]["failedAttempts"], 1);
+    assert_eq!(output.matches("recoveryHint").count(), 1);
     assert_eq!(value["toolRecovery"]["changeMechanismRequired"], false);
     assert!(state.before_tool("bash", input).is_none());
 }
@@ -137,4 +138,68 @@ fn successful_source_reads_and_transient_errors_do_not_create_retry_blocks() {
     state.observe("bash", "{}", regex_error("\\e"), true);
     state.reset();
     assert!(state.before_tool("bash", "{}").is_none());
+}
+
+#[test]
+fn probe_advice_is_optional_and_platform_scoped() {
+    let preview = "git -C src show HEAD:main.rs | Select-Object -Skip 2 -First 3";
+    assert!(probe_hint("PowerShell", preview, true)
+        .unwrap()
+        .contains("-Wait"));
+    assert!(probe_hint("PowerShell", preview, false).is_none());
+    assert!(probe_hint("bash", preview, true).is_none());
+    for command in [
+        "cargo test | Select-Object -First 2",
+        "git show HEAD | Select-Object -First 2 -Wait",
+        "git grep x && cargo test",
+        "git grep x | cargo test",
+        "git show HEAD | Select-Object -First 2 | node test.js",
+    ] {
+        assert!(probe_hint("PowerShell", command, true).is_none());
+    }
+    for windows in [false, true] {
+        assert!(probe_hint("bash", "ls docs | grep change", windows)
+            .unwrap()
+            .contains("no matches"));
+    }
+}
+
+#[test]
+fn search_advice_preserves_failure_and_does_not_block_retries() {
+    let mut state = ToolRecoveryState::default();
+    let input = r#"{"command":"git grep needle"}"#;
+    let mut result = json!({"returnCodeInterpretation":"exit_code:1", "stdout":"", "stderr":""});
+    for _ in 0..3 {
+        let text = state.observe("bash", input, result.to_string(), true);
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["returnCodeInterpretation"], "exit_code:1");
+        assert!(value["recoveryHint"]
+            .as_str()
+            .unwrap()
+            .contains("no matches"));
+        assert!(state.before_tool("bash", input).is_none());
+    }
+    result["stderr"] = json!("permission denied");
+    assert_eq!(
+        state.observe("bash", input, result.to_string(), true),
+        result.to_string()
+    );
+}
+
+#[test]
+fn partial_patch_preserves_receipts_and_blocks_the_unchanged_batch() {
+    let mut state = ToolRecoveryState::default();
+    let all = r#"{"files":[{"path":"a"},{"path":"b"}]}"#;
+    let partial = json!({"published":1,"changeIds":["id-a"],"unpublished":["b"],"ok":false});
+    let observation = state.observe("WorkspacePatch", all, partial.to_string(), true);
+    let result: Value = serde_json::from_str(&observation).unwrap();
+    assert_eq!(result["changeIds"], partial["changeIds"]);
+    assert_eq!(result["unpublished"], partial["unpublished"]);
+    assert!(state
+        .before_tool("WorkspacePatch", all)
+        .unwrap()
+        .contains("patch_already_partially_published"));
+    assert!(state
+        .before_tool("WorkspacePatch", r#"{"files":[{"path":"b"}]}"#)
+        .is_none());
 }

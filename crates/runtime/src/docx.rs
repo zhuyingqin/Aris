@@ -75,25 +75,29 @@ fn error(reason: &str, detail: impl std::fmt::Display) -> io::Error {
     )
 }
 
-fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     fs::File::open(path)?
         .take(MAX_PACKAGE as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_PACKAGE {
-        return Err(error("size_limit", "DOCX exceeds 64 MiB"));
+        return Err(error("size_limit", "Office document exceeds 64 MiB"));
     }
     Ok(bytes)
 }
 
 fn archive(bytes: &[u8]) -> io::Result<ZipArchive<Cursor<&[u8]>>> {
+    office_archive(bytes, "word/document.xml")
+}
+
+pub(crate) fn office_archive<'a>(bytes: &'a [u8], main: &str) -> io::Result<ZipArchive<Cursor<&'a [u8]>>> {
     if bytes.len() > MAX_PACKAGE {
-        return Err(error("size_limit", "DOCX exceeds 64 MiB"));
+        return Err(error("size_limit", "Office package exceeds 64 MiB"));
     }
     let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|e| {
         error(
             "invalid_package",
-            format!("{e}; legacy .doc or encrypted files must first be converted to .docx"),
+            format!("{e}; legacy or encrypted files require an unencrypted OOXML copy"),
         )
     })?;
     if zip.len() > 5_000 {
@@ -113,10 +117,10 @@ fn archive(bytes: &[u8]) -> io::Result<ZipArchive<Cursor<&[u8]>>> {
             return Err(error("size_limit", "expanded package exceeds 256 MiB"));
         }
     }
-    if zip.by_name("[Content_Types].xml").is_err() || zip.by_name("word/document.xml").is_err() {
+    if zip.by_name("[Content_Types].xml").is_err() || zip.by_name(main).is_err() {
         return Err(error(
             "invalid_package",
-            "missing DOCX content types or main document",
+            format!("missing content types or {main}"),
         ));
     }
     Ok(zip)
@@ -139,7 +143,7 @@ fn story_parts(zip: &ZipArchive<Cursor<&[u8]>>) -> Vec<String> {
     parts
 }
 
-fn xml_part(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> io::Result<String> {
+pub(crate) fn xml_part(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> io::Result<String> {
     let mut file = zip.by_name(name).map_err(|e| error("missing_part", e))?;
     if file.size() > MAX_XML as u64 {
         return Err(error("size_limit", name));
@@ -158,24 +162,29 @@ fn xml_part(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> io::Result<Strin
 /// External hyperlinks remain clickable; linked content and executable parts
 /// require an explicit specialised workflow instead of automatic conversion.
 pub(crate) fn ensure_local_render(bytes: &[u8]) -> io::Result<()> {
-    let mut zip = archive(bytes)?;
+    ensure_office_render(bytes, "word/document.xml")
+}
+
+pub(crate) fn ensure_office_render(bytes: &[u8], main: &str) -> io::Result<()> {
+    let mut zip = office_archive(bytes, main)?;
     let names = zip.file_names().map(str::to_owned).collect::<Vec<_>>();
     for name in &names {
         let lower = name.to_ascii_lowercase();
         if lower.contains("vbaproject")
-            || lower.starts_with("word/activex/")
-            || lower.starts_with("word/embeddings/")
+            || lower.contains("/activex/")
+            || lower.contains("/embeddings/")
         {
             return Err(error(
                 "active_content",
                 "automatic rendering does not load macros, ActiveX or embedded objects",
             ));
         }
-        if name.ends_with(".rels") {
+        if lower.ends_with(".rels") {
             let xml = xml_part(&mut zip, name)?;
             let relations = Document::parse(&xml).map_err(|e| error("invalid_xml", e))?;
             if relations.descendants().any(|node| {
-                node.attribute("TargetMode") == Some("External")
+                (node.attribute("TargetMode").is_some_and(|mode| mode.eq_ignore_ascii_case("external"))
+                    || node.attribute("Target").is_some_and(|target| target.contains(':') || target.starts_with("//") || target.contains('\\')))
                     && !node
                         .attribute("Type")
                         .is_some_and(|kind| kind.ends_with("/hyperlink"))

@@ -1,0 +1,104 @@
+/* Native top layer: the library, its selection and the inspector stay mounted. */
+.lit-settings-dialog {
+  --inset: clamp(16px, 4vw, 24px);
+  margin: auto;
+  width: min(556px, calc(100vw - 28px));
+  max-width: none;
+  max-height: min(820px, calc(100dvh - 36px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  color: var(--text);
+  background: var(--bg-1);
+  box-shadow: 0 22px 76px #0003, 0 4px 16px #0001;
+  font: inherit;
+  font-size: var(--lit-font-compact);
+  overflow: hidden;
+}
+.lit-settings-dialog[open] { display: flex; flex-direction: column; }
+.lit-settings-dialog::backdrop { background: rgb(5 12 24 / 38%); }
+.lit-settings-dialog :is(h2, h3, p, ul) { margin: 0; }
+.lit-settings-dialog h2 { font-size: 18px; font-weight: 650; }
+.lit-settings-dialog h3 { display: flex; gap: 8px; align-items: center; font-size: 15px; font-weight: 600; }
+.lit-settings-dialog h3 svg, .lit-settings-preview > svg { color: var(--accent); flex: none; }
+.lit-settings-dialog p { font-size: var(--lit-font-meta); color: var(--text-dim); line-height: 1.55; }
+.lit-settings-dialog > header, .lit-settings-dialog > footer, .lit-settings-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.lit-settings-dialog > header { flex: none; align-items: flex-start; padding: 18px var(--inset) 15px; border-bottom: 1px solid var(--border); }
+.lit-settings-dialog header p { margin-top: 3px; }
+.lit-settings-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding-inline: var(--inset); }
+.lit-settings-body fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.lit-settings-body section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding-block: 18px; }
+.lit-settings-body section + section { border-top: 1px solid var(--border); }
+.lit-settings-dialog button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: inherit;
+  cursor: pointer;
+}
+.lit-settings-dialog button:hover:enabled { background: var(--bg-2); }
+.lit-settings-dialog button:disabled { opacity: .5; cursor: default; }
+.lit-settings-dialog .lit-settings-close { width: 30px; height: 30px; flex: none; margin-right: -5px; padding: 0; border: 0; background: transparent; color: var(--text-dim); }
+.lit-settings-dialog .lit-settings-link { padding: 0; min-height: 22px; justify-self: start; border: 0; background: transparent; color: var(--accent); font-size: var(--lit-font-meta); }
+.lit-settings-dialog .lit-settings-link:hover:enabled { background: transparent; text-decoration: underline; }
+.lit-settings-dialog .lit-settings-link:disabled { color: var(--text-dim); }
+.lit-settings-dialog :is(input:not([type="checkbox"]), select) {
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: inherit;
+  background-color: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.lit-settings-dialog #lit-settings-template { width: 100%; margin-top: -5px; font-family: var(--lit-font-mono); }
+.lit-settings-dialog select { width: min(240px, 60%); text-overflow: ellipsis; }
+.lit-settings-dialog input[role="switch"] {
+  appearance: none;
+  flex: none;
+  margin: 0;
+  width: 35px;
+  height: 21px;
+  border: 0;
+  border-radius: 20px;
+  padding: 3px;
+  background: color-mix(in srgb, var(--text-dim) 55%, var(--bg-2));
+  cursor: pointer;
+}
+.lit-settings-dialog input[role="switch"]::before { content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0002; }
+.lit-settings-dialog input[role="switch"]:checked { background: var(--accent); }
+.lit-settings-dialog input[role="switch"]:checked::before { transform: translateX(14px); }
+.lit-settings-tokens, .lit-settings-shortcuts { display: flex; flex-wrap: wrap; gap: 6px; }
+.lit-settings-tokens button { gap: 3px; padding: 3px 8px; font-size: var(--lit-font-meta); background: var(--bg-2); }
+.lit-settings-tokens button:hover:enabled { border-color: var(--accent); color: var(--accent); }
+.lit-settings-tokens + p { margin-top: -4px; }
+.lit-settings-preview { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 7%, var(--bg)); overflow-wrap: anywhere; }
+.lit-settings-preview output { font-size: var(--lit-font-compact); }
+.lit-settings-shortcuts { gap: 6px 20px; color: var(--text-dim); font-size: var(--lit-font-meta); }
+.lit-settings-shortcuts span { display: inline-flex; align-items: center; gap: 6px; }
+.lit-settings-shortcuts kbd { padding: 1px 6px; background: var(--bg-2); border-radius: 5px; border: 1px solid var(--border); font: inherit; white-space: nowrap; }
+.lit-settings-plan ul { list-style: none; padding: 0; }
+.lit-settings-plan li { display: grid; gap: 3px; padding: 10px 0; color: var(--text-dim); overflow-wrap: anywhere; border-bottom: 1px solid var(--border); }
+.lit-settings-plan li strong { color: var(--text); font-weight: 500; }
+.lit-settings-plan summary { cursor: pointer; }
+.lit-settings-dialog > footer { flex: none; flex-wrap: wrap; justify-content: flex-end; padding: 14px var(--inset); border-top: 1px solid var(--border); }
+.lit-settings-dialog footer p { margin-right: auto; max-height: 15vh; overflow: auto; overflow-wrap: anywhere; }
+.lit-settings-dialog [role="alert"] { color: var(--danger, #dc5050); }
+.lit-settings-dialog .lit-settings-primary { background: var(--accent); border-color: transparent; color: var(--ui-on-accent, white); font-weight: 600; }
+.lit-settings-dialog .lit-settings-primary:hover:enabled { background: color-mix(in srgb, var(--accent) 90%, var(--text)); }
+@media (max-width: 480px) {
+  .lit-settings-dialog > header, .lit-settings-dialog > footer, .lit-settings-body section { padding-block: 12px; }
+  .lit-settings-dialog .lit-settings-row:has(select) { flex-direction: column; align-items: stretch; gap: 5px; }
+  .lit-settings-dialog select { width: 100%; }
+}

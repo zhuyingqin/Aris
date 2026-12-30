@@ -53,8 +53,12 @@ use crate::event_sink::{now_iso8601, EventSink, EventType, RuntimeEvent, TurnOut
 
 /// The path of the user's own conversation, the root of every tree.
 pub const ROOT_AGENT_PATH: &str = "/root";
-/// Agents a model or the user may have alive at once under one root.
-pub const DEFAULT_MAX_THREADS: usize = 2;
+/// Agents a model or the user may have working at once under one root. An
+/// agent whose turn has settled (completed, errored, interrupted, closed) no
+/// longer holds a slot; it can still be given more work with followup_task,
+/// which checks the same limit first. Counting every agent ever started let a
+/// chat start only two in its whole life (debug export 134).
+pub const DEFAULT_MAX_THREADS: usize = 4;
 /// How deep the model-visible tree may grow. `1` means sub-agents cannot start
 /// sub-agents of their own.
 pub const DEFAULT_MAX_DEPTH: usize = 1;
@@ -135,7 +139,7 @@ impl fmt::Display for AgentControlError {
             ),
             Self::CapacityReached { max_threads } => write!(
                 f,
-                "at most {max_threads} agents can exist at once; reuse an existing idle agent with followup_task, or close one through its controller"
+                "at most {max_threads} agents can work at once; wait for one to finish with wait_agent, then give it more work with followup_task or start another. Do not retry this call unchanged"
             ),
             Self::NameInUse(name) => write!(f, "an agent named `{name}` already exists here"),
             Self::NotPermitted(message) => f.write_str(message),
@@ -317,6 +321,7 @@ pub enum AgentStatus {
     Interrupted,
     /// The last turn finished; carries its final answer.
     Completed(Option<String>),
+    Paused(String),
     Errored(String),
     /// Closed, or left open by a process that is gone.
     Shutdown,
@@ -341,6 +346,7 @@ impl AgentStatus {
             Self::Waiting => "waiting",
             Self::Interrupted => "interrupted",
             Self::Completed(_) => "completed",
+            Self::Paused(_) => "paused",
             Self::Errored(_) => "errored",
             Self::Shutdown => "shutdown",
             Self::NotFound => "not_found",
@@ -358,6 +364,10 @@ pub fn agent_status_from_event(event: &EventType) -> Option<AgentStatus> {
             outcome: TurnOutcome::Completed,
             last_message,
         } => Some(AgentStatus::Completed(last_message.clone())),
+        EventType::TurnFinished {
+            outcome: outcome @ (TurnOutcome::NeedsContinuation | TurnOutcome::BudgetLimited | TurnOutcome::Blocked),
+            last_message,
+        } => Some(AgentStatus::Paused(format!("{}: {}", outcome.as_str(), last_message.as_deref().unwrap_or_default()))),
         EventType::TurnFinished {
             outcome: TurnOutcome::Interrupted,
             ..
@@ -781,6 +791,16 @@ fn closed_row(child: &str, reason: &str) -> EdgeRow {
 // State
 // ---------------------------------------------------------------------------
 
+/// Whether an agent counts against the number allowed to work at once: it is
+/// starting or in a turn. Settled, interrupted and closed agents do not.
+fn holds_slot(record: &AgentRecord) -> bool {
+    !record.closed
+        && matches!(
+            record.status,
+            AgentStatus::PendingInit | AgentStatus::Running | AgentStatus::Waiting
+        )
+}
+
 #[derive(Serialize, Deserialize)]
 struct AgentRecord {
     #[serde(default)]
@@ -1200,16 +1220,28 @@ impl AgentControl {
                 max_depth: config.max_depth,
             });
         }
+        // The tree and the agents it names are separate fields; borrow them
+        // separately so the slot count can read each agent's status.
+        let state = &mut *state;
+        let agents = &state.agents;
         let tree = state.trees.entry(root.clone()).or_default();
         if tree.paths.contains_key(&path) || tree.pending.contains(&path) {
             return Err(AgentControlError::NameInUse(request.name));
         }
         let holding = tree
             .paths
-            .keys()
-            .chain(tree.pending.iter())
-            .filter(|held| !held.is_root() && held.is_reserved() == reserved)
-            .count();
+            .iter()
+            .filter(|(held, session)| {
+                !held.is_root()
+                    && held.is_reserved() == reserved
+                    && agents.get(*session).is_none_or(holds_slot)
+            })
+            .count()
+            + tree
+                .pending
+                .iter()
+                .filter(|held| held.is_reserved() == reserved)
+                .count();
         let limit = if reserved {
             config.max_reserved_threads
         } else {
@@ -1227,6 +1259,48 @@ impl AgentControl {
             depth,
             armed: true,
         })
+    }
+
+    /// Whether `session_id` may start a new turn without exceeding the number
+    /// of agents allowed to work at once. An agent already working holds its
+    /// slot; an idle one needs a free slot, as a new agent would.
+    pub fn ensure_can_start(&self, session_id: &str) -> Result<(), AgentControlError> {
+        let config = &self.inner.config;
+        let state = self.inner.lock();
+        let record = state
+            .agents
+            .get(session_id)
+            .ok_or_else(|| AgentControlError::UnknownAgent(session_id.to_string()))?;
+        if holds_slot(record) || record.lineage.path.is_root() {
+            return Ok(());
+        }
+        let reserved = record.lineage.path.is_reserved();
+        let limit = if reserved {
+            config.max_reserved_threads
+        } else {
+            config.max_threads
+        };
+        let Some(tree) = state.trees.get(&record.lineage.root_session_id) else {
+            return Ok(());
+        };
+        let working = tree
+            .paths
+            .iter()
+            .filter(|(held, session)| {
+                !held.is_root()
+                    && held.is_reserved() == reserved
+                    && state.agents.get(*session).is_some_and(holds_slot)
+            })
+            .count()
+            + tree
+                .pending
+                .iter()
+                .filter(|held| held.is_reserved() == reserved)
+                .count();
+        if working >= limit {
+            return Err(AgentControlError::CapacityReached { max_threads: limit });
+        }
+        Ok(())
     }
 
     /// [`Self::reserve`] and [`SpawnReservation::commit`] in one step.
@@ -1507,6 +1581,13 @@ impl AgentControl {
         turn_id: Option<&str>,
         session: &crate::Session,
     ) -> Result<(), AgentControlError> {
+        self.checkpoint_inner(session_id, turn_id, session, None)
+    }
+
+    fn checkpoint_inner(
+        &self, session_id: &str, turn_id: Option<&str>, session: &crate::Session,
+        cursor: Option<&mut crate::session::CheckpointCursor>,
+    ) -> Result<(), AgentControlError> {
         let mut state = self.inner.lock();
         let Some(record) = state.agents.get_mut(session_id) else {
             return Ok(());
@@ -1528,9 +1609,14 @@ impl AgentControl {
         } else {
             &self.inner.config.agents_dir
         };
-        session
-            .save_to_path(dir.join(format!("{session_id}.json")))
-            .map_err(|error| AgentControlError::Persistence(error.to_string()))?;
+        let path = dir.join(format!("{session_id}.json"));
+        match cursor {
+            Some(cursor) => cursor.save(&path, session),
+            None => session.save_to_path(path),
+        }.map_err(|error| AgentControlError::Persistence(error.to_string()))?;
+        // No leased mail means no control state changed. The session log
+        // itself is already durable; do not rewrite the entire agent tree.
+        if record.inflight.is_empty() { return Ok(()); }
         record.inflight.clear();
         self.inner.persist(&state)
     }
@@ -1861,6 +1947,7 @@ impl AgentControl {
             session_id: session_id.to_string(),
             turn_id: turn_id.map(str::to_string),
             delivery_error: None,
+            cursor: Default::default(),
         }
     }
 }
@@ -2018,6 +2105,7 @@ pub struct MailboxTurnInput {
     session_id: String,
     turn_id: Option<String>,
     delivery_error: Option<String>,
+    cursor: crate::session::CheckpointCursor,
 }
 
 impl TurnInputSource for MailboxTurnInput {
@@ -2028,6 +2116,11 @@ impl TurnInputSource for MailboxTurnInput {
                 return Vec::new();
             };
             if record.current_turn_id != self.turn_id || record.cancel.load(Ordering::SeqCst) {
+                return Vec::new();
+            }
+            // The normal pre-request poll has nothing to lease. Avoid a
+            // full control-tree serialization and disk replace on every step.
+            if record.mailbox.is_empty() {
                 return Vec::new();
             }
             let mails: Vec<_> = record.mailbox.drain(..).collect();
@@ -2074,7 +2167,22 @@ impl TurnInputSource for MailboxTurnInput {
             .collect()
     }
 
+    fn checkpoint_step(&mut self, session: &crate::Session) -> Result<(), crate::RuntimeError> {
+        if let Some(error) = self.delivery_error.take() {
+            return Err(crate::RuntimeError::new(error));
+        }
+        self.control
+            .checkpoint_inner(
+                &self.session_id,
+                self.turn_id.as_deref(),
+                session,
+                Some(&mut self.cursor),
+            )
+            .map_err(|error| crate::RuntimeError::new(error.to_string()))
+    }
+
     fn checkpoint(&mut self, session: &crate::Session) -> Result<(), crate::RuntimeError> {
+        self.cursor = Default::default();
         if let Some(error) = self.delivery_error.take() {
             return Err(crate::RuntimeError::new(error));
         }
@@ -2358,7 +2466,7 @@ fn apply_status(
     let label = status.label();
     let message = match status {
         AgentStatus::Completed(message) => message.clone(),
-        AgentStatus::Errored(message) => Some(message.clone()),
+        AgentStatus::Paused(message) | AgentStatus::Errored(message) => Some(message.clone()),
         // Only a settled turn is reported; a start or a cancellation is not.
         _ => return,
     };

@@ -14,8 +14,8 @@ export type SettingsNavId =
   | "account"
   | "models"
   | "memory"
+  | "vault"
   | "mail"
-  | "literature"
   | "remote"
   | "environment"
   | "update"
@@ -85,11 +85,7 @@ const NAV_ICONS: Record<SettingsNavId, ReactNode> = {
       <path d="M3.2 4v4c0 1.1 2.1 2 4.8 2s4.8-.9 4.8-2V4M3.2 8v4c0 1.1 2.1 2 4.8 2s4.8-.9 4.8-2V8" />
     </>,
   ),
-  literature: svg(
-    <>
-      <path d="M2.5 3.2h4a1.5 1.5 0 0 1 1.5 1.5v8.3a1.2 1.2 0 0 0-1.2-1.2H2.5zM13.5 3.2h-4A1.5 1.5 0 0 0 8 4.7v8.3a1.2 1.2 0 0 1 1.2-1.2h4.3z" />
-    </>,
-  ),
+  vault: svg(<><rect x="2.5" y="6.5" width="11" height="7.8" rx="1.8" /><path d="M5 6.5V4.6a3 3 0 0 1 6 0v1.9M8 9.6v1.8" /></>),
   mail: svg(
     <>
       <rect x="2.2" y="4" width="11.6" height="8" rx="1.2" />
@@ -134,8 +130,8 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroupDef[] = [
     items: [
       { id: "models", icon: NAV_ICONS.models },
       { id: "memory", icon: NAV_ICONS.memory },
+      { id: "vault", icon: NAV_ICONS.vault },
       { id: "mail", icon: NAV_ICONS.mail },
-      { id: "literature", icon: NAV_ICONS.literature },
       { id: "remote", icon: NAV_ICONS.remote },
     ],
   },
@@ -172,6 +168,8 @@ export function isSettingsNavId(value: unknown): value is SettingsNavId {
 
 /** Keep stored requests and old links working after categories are merged. */
 export function resolveSettingsPageId(value: unknown): SettingsPageId | null {
+  // Old links must not select a page that moved into the library.
+  if (value === "literature") return "general";
   if (!isSettingsNavId(value)) return null;
   if (value === "account") return "profile";
   if (value === "environment" || value === "update") return "about";

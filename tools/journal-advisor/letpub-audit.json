@@ -1,0 +1,2822 @@
+{
+  "00189162": {
+    "title": "Computer",
+    "status": "已抽查",
+    "posts": 3,
+    "issn": "0018-9162",
+    "url": "https://www.letpub.com.cn/index.php?journalid=1976&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "COMPUTER",
+    "ids": [
+      "1976"
+    ]
+  },
+  "15219615": {
+    "title": "Computing in Science & Engineering",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "1521-9615",
+    "url": "https://www.letpub.com.cn/index.php?journalid=2020&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "COMPUTING IN SCIENCE & ENGINEERING",
+    "ids": [
+      "2020"
+    ]
+  },
+  "21693536": {
+    "title": "IEEE Access",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2169-3536",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10017&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Access",
+    "ids": [
+      "10017"
+    ]
+  },
+  "08858985": {
+    "title": "IEEE Aerospace and Electronic Systems Magazine",
+    "status": "已抽查",
+    "posts": 4,
+    "issn": "0885-8985",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3313&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE AEROSPACE AND ELECTRONIC SYSTEMS MAGAZINE",
+    "ids": [
+      "3313"
+    ]
+  },
+  "10586180": {
+    "title": "IEEE Annals of the History of Computing",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "1058-6180",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3314&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE ANNALS OF THE HISTORY OF COMPUTING",
+    "ids": [
+      "3314"
+    ]
+  },
+  "10459243": {
+    "title": "IEEE Antennas and Propagation Magazine",
+    "status": "已抽查",
+    "posts": 3,
+    "issn": "1045-9243",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3315&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE ANTENNAS AND PROPAGATION MAGAZINE",
+    "ids": [
+      "3315"
+    ]
+  },
+  "15361225": {
+    "title": "IEEE Antennas and Wireless Propagation Letters",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1536-1225",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3316&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Antennas and Wireless Propagation Letters",
+    "ids": [
+      "3316"
+    ]
+  },
+  "26924080": {
+    "title": "IEEE BITS the Information Theory Magazine",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2692-4080",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2692-4080",
+    "checked": "2026-12-28"
+  },
+  "26941783": {
+    "title": "IEEE Canadian Journal of Electrical and Computer Engineering",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "2694-1783",
+    "url": "https://www.letpub.com.cn/index.php?journalid=39662&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Canadian Journal of Electrical and Computer Engineering",
+    "ids": [
+      "39662"
+    ]
+  },
+  "1531636X": {
+    "title": "IEEE Circuits and Systems Magazine",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "1531-636X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3317&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Circuits and Systems Magazine",
+    "ids": [
+      "3317"
+    ]
+  },
+  "31434622": {
+    "title": "IEEE Climate Magazine",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "3143-4622",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=3143-4622",
+    "checked": "2026-12-28"
+  },
+  "10897798": {
+    "title": "IEEE Communications Letters",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1089-7798",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3318&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE COMMUNICATIONS LETTERS",
+    "ids": [
+      "3318"
+    ]
+  },
+  "01636804": {
+    "title": "IEEE Communications Magazine",
+    "status": "已抽查",
+    "posts": 6,
+    "issn": "0163-6804",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3319&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE COMMUNICATIONS MAGAZINE",
+    "ids": [
+      "3319"
+    ]
+  },
+  "24712825": {
+    "title": "IEEE Communications Standards Magazine",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "2471-2825",
+    "url": "https://www.letpub.com.cn/index.php?journalid=26865&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Communications Standards Magazine",
+    "ids": [
+      "26865"
+    ]
+  },
+  "1553877X": {
+    "title": "IEEE Communications Surveys and Tutorials",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1553-877X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3320&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Communications Surveys and Tutorials",
+    "ids": [
+      "3320"
+    ]
+  },
+  "30701139": {
+    "title": "IEEE Computational Intelligence Letters",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "3070-1139",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=3070-1139",
+    "checked": "2026-12-28"
+  },
+  "1556603X": {
+    "title": "IEEE Computational Intelligence Magazine",
+    "status": "已抽查",
+    "posts": 7,
+    "issn": "1556-603X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3321&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Computational Intelligence Magazine",
+    "ids": [
+      "3321"
+    ]
+  },
+  "15566056": {
+    "title": "IEEE Computer Architecture Letters",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "1556-6056",
+    "url": "https://www.letpub.com.cn/index.php?journalid=8536&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Computer Architecture Letters",
+    "ids": [
+      "8536"
+    ]
+  },
+  "02721716": {
+    "title": "IEEE Computer Graphics and Applications",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "0272-1716",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3322&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE COMPUTER GRAPHICS AND APPLICATIONS",
+    "ids": [
+      "3322"
+    ]
+  },
+  "21622248": {
+    "title": "IEEE Consumer Electronics Magazine",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "2162-2248",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10271&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Consumer Electronics Magazine",
+    "ids": [
+      "10271"
+    ]
+  },
+  "1066033X": {
+    "title": "IEEE Control Systems",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "1066-033X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3323&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE CONTROL SYSTEMS MAGAZINE",
+    "ids": [
+      "3323"
+    ]
+  },
+  "24751456": {
+    "title": "IEEE Control Systems Letters",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2475-1456",
+    "url": "https://www.letpub.com.cn/index.php?journalid=26152&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Control Systems Letters",
+    "ids": [
+      "26152"
+    ]
+  },
+  "29954274": {
+    "title": "IEEE Data Descriptions",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2995-4274",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2995-4274",
+    "checked": "2026-12-28"
+  },
+  "21682356": {
+    "title": "IEEE Design & Test",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2168-2356",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9463&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Design & Test",
+    "ids": [
+      "9463"
+    ]
+  },
+  "08837554": {
+    "title": "IEEE Electrical Insulation Magazine",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "0883-7554",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3325&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE ELECTRICAL INSULATION MAGAZINE",
+    "ids": [
+      "3325"
+    ]
+  },
+  "23255897": {
+    "title": "IEEE Electrification Magazine",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2325-5897",
+    "url": "https://www.letpub.com.cn/index.php?journalid=15852&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Electrification Magazine",
+    "ids": [
+      "15852"
+    ]
+  },
+  "07413106": {
+    "title": "IEEE Electron Device Letters",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0741-3106",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3326&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE ELECTRON DEVICE LETTERS",
+    "ids": [
+      "3326"
+    ]
+  },
+  "28327683": {
+    "title": "IEEE Electron Devices Magazine",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2832-7683",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2832-7683",
+    "checked": "2026-12-28"
+  },
+  "2995424X": {
+    "title": "IEEE Electron Devices Reviews",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2995-424X",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2995-424X",
+    "checked": "2026-12-28"
+  },
+  "19430663": {
+    "title": "IEEE Embedded Systems Letters",
+    "status": "已抽查",
+    "posts": 6,
+    "issn": "1943-0663",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10766&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Embedded Systems Letters",
+    "ids": [
+      "10766"
+    ]
+  },
+  "29983991": {
+    "title": "IEEE Energy Sustainability Magazine",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2998-3991",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2998-3991",
+    "checked": "2026-12-28"
+  },
+  "03608581": {
+    "title": "IEEE Engineering Management Review",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "0360-8581",
+    "url": "https://www.letpub.com.cn/index.php?journalid=28441&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Engineering Management Review",
+    "ids": [
+      "28441"
+    ]
+  },
+  "1545598X": {
+    "title": "IEEE Geoscience and Remote Sensing Letters",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1545-598X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3328&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Geoscience and Remote Sensing Letters",
+    "ids": [
+      "3328"
+    ]
+  },
+  "24732397": {
+    "title": "IEEE Geoscience and Remote Sensing Magazine",
+    "status": "已抽查",
+    "posts": 9,
+    "issn": "2168-6831",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10236&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Geoscience and Remote Sensing Magazine",
+    "ids": [
+      "10236"
+    ]
+  },
+  "19324529": {
+    "title": "IEEE Industrial Electronics Magazine",
+    "status": "已抽查",
+    "posts": 4,
+    "issn": "1932-4529",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3329&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Industrial Electronics Magazine",
+    "ids": [
+      "3329"
+    ]
+  },
+  "10772618": {
+    "title": "IEEE Industry Applications Magazine",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "1077-2618",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3330&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE INDUSTRY APPLICATIONS MAGAZINE",
+    "ids": [
+      "3330"
+    ]
+  },
+  "10946969": {
+    "title": "IEEE Instrumentation & Measurement Magazine",
+    "status": "已抽查",
+    "posts": 4,
+    "issn": "1094-6969",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3331&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE INSTRUMENTATION & MEASUREMENT MAGAZINE",
+    "ids": [
+      "3331"
+    ]
+  },
+  "15411672": {
+    "title": "IEEE Intelligent Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1541-1672",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3332&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE INTELLIGENT SYSTEMS",
+    "ids": [
+      "3332"
+    ]
+  },
+  "19391390": {
+    "title": "IEEE Intelligent Transportation Systems Magazine",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1939-1390",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9776&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Intelligent Transportation Systems Magazine",
+    "ids": [
+      "9776"
+    ]
+  },
+  "10897801": {
+    "title": "IEEE Internet Computing",
+    "status": "已抽查",
+    "posts": 3,
+    "issn": "1089-7801",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3333&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE INTERNET COMPUTING",
+    "ids": [
+      "3333"
+    ]
+  },
+  "23274662": {
+    "title": "IEEE Internet of Things Journal",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2327-4662",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10193&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Internet of Things Journal",
+    "ids": [
+      "10193"
+    ]
+  },
+  "25763180": {
+    "title": "IEEE Internet of Things Magazine",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2576-3180",
+    "url": "https://www.letpub.com.cn/index.php?journalid=44784&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Internet of Things Magazine",
+    "ids": [
+      "44784"
+    ]
+  },
+  "21682194": {
+    "title": "IEEE Journal of Biomedical and Health Informatics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2168-2194",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9464&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of Biomedical and Health Informatics",
+    "ids": [
+      "9464"
+    ]
+  },
+  "24697249": {
+    "title": "IEEE Journal of Electromagnetics, RF and Microwaves in Medicine and Biology",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2469-7249",
+    "url": "https://www.letpub.com.cn/index.php?journalid=26493&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of Electromagnetics, RF and Microwaves in Medicine and Biology",
+    "ids": [
+      "26493"
+    ]
+  },
+  "26879735": {
+    "title": "IEEE Journal of Emerging and Selected Topics in Industrial Electronics",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2687-9735",
+    "url": "https://www.letpub.com.cn/index.php?journalid=44600&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of Emerging and Selected Topics in Industrial Electronics",
+    "ids": [
+      "44600"
+    ]
+  },
+  "21686777": {
+    "title": "IEEE Journal of Emerging and Selected Topics in Power Electronics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2168-6777",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10018&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of Emerging and Selected Topics in Power Electronics",
+    "ids": [
+      "10018"
+    ]
+  },
+  "28327322": {
+    "title": "IEEE Journal of Indoor and Seamless Positioning and Navigation",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2832-7322",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2832-7322",
+    "checked": "2026-12-28"
+  },
+  "26928388": {
+    "title": "IEEE Journal of Microwaves",
+    "status": "已抽查",
+    "posts": 6,
+    "issn": "2692-8388",
+    "url": "https://www.letpub.com.cn/index.php?journalid=29438&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of Microwaves",
+    "ids": [
+      "29438"
+    ]
+  },
+  "03649059": {
+    "title": "IEEE Journal of Oceanic Engineering",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0364-9059",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3334&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE JOURNAL OF OCEANIC ENGINEERING",
+    "ids": [
+      "3334"
+    ]
+  },
+  "21563381": {
+    "title": "IEEE Journal of Photovoltaics",
+    "status": "已抽查",
+    "posts": 5,
+    "issn": "2156-3381",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9465&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of Photovoltaics",
+    "ids": [
+      "9465"
+    ]
+  },
+  "00189197": {
+    "title": "IEEE Journal of Quantum Electronics",
+    "status": "已抽查",
+    "posts": 4,
+    "issn": "0018-9197",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3335&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE JOURNAL OF QUANTUM ELECTRONICS",
+    "ids": [
+      "3335"
+    ]
+  },
+  "24697281": {
+    "title": "IEEE Journal of Radio Frequency Identification",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "2469-7281",
+    "url": "https://www.letpub.com.cn/index.php?journalid=39422&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of Radio Frequency Identification",
+    "ids": [
+      "39422"
+    ]
+  },
+  "28362071": {
+    "title": "IEEE Journal of Selected Areas in Sensors",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2836-2071",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2836-2071",
+    "checked": "2026-12-28"
+  },
+  "19391404": {
+    "title": "IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1939-1404",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3336&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing",
+    "ids": [
+      "3336"
+    ]
+  },
+  "30662494": {
+    "title": "IEEE Journal of Selected Topics in Electromagnetics, Antennas and Propagation",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "3066-2494",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=3066-2494",
+    "checked": "2026-12-28"
+  },
+  "1077260X": {
+    "title": "IEEE Journal of Selected Topics in Quantum Electronics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1077-260X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3337&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE JOURNAL OF SELECTED TOPICS IN QUANTUM ELECTRONICS",
+    "ids": [
+      "3337"
+    ]
+  },
+  "19324553": {
+    "title": "IEEE Journal of Selected Topics in Signal Processing",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1932-4553",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3338&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of Selected Topics in Signal Processing",
+    "ids": [
+      "3338"
+    ]
+  },
+  "00189200": {
+    "title": "IEEE Journal of Solid-State Circuits",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9200",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3339&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE JOURNAL OF SOLID-STATE CIRCUITS",
+    "ids": [
+      "3339"
+    ]
+  },
+  "21686734": {
+    "title": "IEEE Journal of the Electron Devices Society",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "2168-6734",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10174&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of the Electron Devices Society",
+    "ids": [
+      "10174"
+    ]
+  },
+  "21682372": {
+    "title": "IEEE Journal of Translational Engineering in Health and Medicine",
+    "status": "已抽查",
+    "posts": 3,
+    "issn": "2168-2372",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10459&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal of Translational Engineering in Health and Medicine",
+    "ids": [
+      "10459"
+    ]
+  },
+  "21563357": {
+    "title": "IEEE Journal on Emerging and Selected Topics in Circuits and Systems",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "2156-3357",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9777&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal on Emerging and Selected Topics in Circuits and Systems",
+    "ids": [
+      "9777"
+    ]
+  },
+  "23299231": {
+    "title": "IEEE Journal on Exploratory Solid-State Computational Devices and Circuits",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2329-9231",
+    "url": "https://www.letpub.com.cn/index.php?journalid=16655&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal on Exploratory Solid-State Computational Devices and Circuits",
+    "ids": [
+      "16655"
+    ]
+  },
+  "2768167X": {
+    "title": "IEEE Journal on Flexible Electronics",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2768-167X",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2768-167X",
+    "checked": "2026-12-28"
+  },
+  "25763164": {
+    "title": "IEEE Journal on Miniaturization for Air and Space Systems",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "2576-3164",
+    "url": "https://www.letpub.com.cn/index.php?journalid=44630&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal on Miniaturization for Air and Space Systems",
+    "ids": [
+      "44630"
+    ]
+  },
+  "23798793": {
+    "title": "IEEE Journal on Multiscale and Multiphysics Computational Techniques",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2379-8793",
+    "url": "https://www.letpub.com.cn/index.php?journalid=26155&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal on Multiscale and Multiphysics Computational Techniques",
+    "ids": [
+      "26155"
+    ]
+  },
+  "07338716": {
+    "title": "IEEE Journal on Selected Areas in Communications",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0733-8716",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3340&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE JOURNAL ON SELECTED AREAS IN COMMUNICATIONS",
+    "ids": [
+      "3340"
+    ]
+  },
+  "26418770": {
+    "title": "IEEE Journal on Selected Areas in Information Theory",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2641-8770",
+    "url": "https://www.letpub.com.cn/index.php?journalid=44603&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Journal on Selected Areas in Information Theory",
+    "ids": [
+      "44603"
+    ]
+  },
+  "30665736": {
+    "title": "IEEE Journal on Wireless Power Technologies",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "3066-5736",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=3066-5736",
+    "checked": "2026-12-28"
+  },
+  "15480992": {
+    "title": "IEEE Latin America Transactions",
+    "status": "已抽查",
+    "posts": 3,
+    "issn": "1548-0992",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3341&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Latin America Transactions",
+    "ids": [
+      "3341"
+    ]
+  },
+  "26376423": {
+    "title": "IEEE Letters on Electromagnetic Compatibility Practice and Applications",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2637-6423",
+    "url": "https://www.letpub.com.cn/index.php?journalid=39663&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Letters on Electromagnetic Compatibility Practice and Applications",
+    "ids": [
+      "39663"
+    ]
+  },
+  "1949307X": {
+    "title": "IEEE Magnetics Letters",
+    "status": "已抽查",
+    "posts": 4,
+    "issn": "1949-307X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9778&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Magnetics Letters",
+    "ids": [
+      "9778"
+    ]
+  },
+  "02721732": {
+    "title": "IEEE Micro",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "0272-1732",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3342&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE MICRO",
+    "ids": [
+      "3342"
+    ]
+  },
+  "2771957X": {
+    "title": "IEEE Microwave and Wireless Technology Letters",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2771-957X",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2771-957X",
+    "checked": "2026-12-28"
+  },
+  "15273342": {
+    "title": "IEEE Microwave Magazine",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "1527-3342",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3344&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE MICROWAVE MAGAZINE",
+    "ids": [
+      "3344"
+    ]
+  },
+  "1070986X": {
+    "title": "IEEE MultiMedia",
+    "status": "已抽查",
+    "posts": 8,
+    "issn": "1070-986X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3345&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE MULTIMEDIA",
+    "ids": [
+      "3345"
+    ]
+  },
+  "19324510": {
+    "title": "IEEE Nanotechnology Magazine",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "1932-4510",
+    "url": "https://www.letpub.com.cn/index.php?journalid=16578&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Nanotechnology Magazine",
+    "ids": [
+      "16578"
+    ]
+  },
+  "08908044": {
+    "title": "IEEE Network",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0890-8044",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3346&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE NETWORK",
+    "ids": [
+      "3346"
+    ]
+  },
+  "25763156": {
+    "title": "IEEE Networking Letters",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2576-3156",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2576-3156",
+    "checked": "2026-12-28"
+  },
+  "26877910": {
+    "title": "IEEE Open Access Journal of Power and Energy",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "2687-7910",
+    "url": "https://www.letpub.com.cn/index.php?journalid=31713&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Access Journal of Power and Energy",
+    "ids": [
+      "31713"
+    ]
+  },
+  "26376431": {
+    "title": "IEEE Open Journal of Antennas and Propagation",
+    "status": "已抽查",
+    "posts": 4,
+    "issn": "2637-6431",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30676&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Antennas and Propagation",
+    "ids": [
+      "30676"
+    ]
+  },
+  "26441225": {
+    "title": "IEEE Open Journal of Circuits and Systems",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2644-1225",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30385&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Circuits and Systems",
+    "ids": [
+      "30385"
+    ]
+  },
+  "2694085X": {
+    "title": "IEEE Open Journal of Control Systems",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "2694-085X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=41460&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Control Systems",
+    "ids": [
+      "41460"
+    ]
+  },
+  "26441276": {
+    "title": "IEEE Open Journal of Engineering in Medicine and Biology",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2644-1276",
+    "url": "https://www.letpub.com.cn/index.php?journalid=31654&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Engineering in Medicine and Biology",
+    "ids": [
+      "31654"
+    ]
+  },
+  "26441241": {
+    "title": "IEEE Open Journal of Industry Applications",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "2644-1241",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30345&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Industry Applications",
+    "ids": [
+      "30345"
+    ]
+  },
+  "27687236": {
+    "title": "IEEE Open Journal of Instrumentation and Measurement",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2768-7236",
+    "url": "https://www.letpub.com.cn/index.php?journalid=41697&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Instrumentation and Measurement",
+    "ids": [
+      "41697"
+    ]
+  },
+  "26877813": {
+    "title": "IEEE Open Journal of Intelligent Transportation Systems",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "2687-7813",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30675&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Intelligent Transportation Systems",
+    "ids": [
+      "30675"
+    ]
+  },
+  "26441292": {
+    "title": "IEEE Open Journal of Nanotechnology",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2644-1292",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30409&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Nanotechnology",
+    "ids": [
+      "30409"
+    ]
+  },
+  "26441314": {
+    "title": "IEEE Open Journal of Power Electronics",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "2644-1314",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30503&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Power Electronics",
+    "ids": [
+      "30503"
+    ]
+  },
+  "26441322": {
+    "title": "IEEE Open Journal of Signal Processing",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "2644-1322",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30410&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Signal Processing",
+    "ids": [
+      "30410"
+    ]
+  },
+  "27719987": {
+    "title": "IEEE Open Journal of Systems Engineering",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2771-9987",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2771-9987",
+    "checked": "2026-12-28"
+  },
+  "2644125X": {
+    "title": "IEEE Open Journal of the Communications Society",
+    "status": "已抽查",
+    "posts": 3,
+    "issn": "2644-125X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=31714&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of the Communications Society",
+    "ids": [
+      "31714"
+    ]
+  },
+  "26441268": {
+    "title": "IEEE Open Journal of the Computer Society",
+    "status": "已抽查",
+    "posts": 4,
+    "issn": "2644-1268",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30411&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of the Computer Society",
+    "ids": [
+      "30411"
+    ]
+  },
+  "26441284": {
+    "title": "IEEE Open Journal of the Industrial Electronics Society",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2644-1284",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30678&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of the Industrial Electronics Society",
+    "ids": [
+      "30678"
+    ]
+  },
+  "26441349": {
+    "title": "IEEE Open Journal of the Solid-State Circuits Society",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2644-1349",
+    "url": "https://www.letpub.com.cn/index.php?journalid=43037&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of the SolidState Circuits Society",
+    "ids": [
+      "43037"
+    ]
+  },
+  "26940884": {
+    "title": "IEEE Open Journal of Ultrasonics, Ferroelectrics, and Frequency Control",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2694-0884",
+    "url": "https://www.letpub.com.cn/index.php?journalid=44685&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Ultrasonics, Ferroelectrics, and Frequency Control",
+    "ids": [
+      "44685"
+    ]
+  },
+  "26441330": {
+    "title": "IEEE Open Journal of Vehicular Technology",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "2644-1330",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30674&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Open Journal of Vehicular Technology",
+    "ids": [
+      "30674"
+    ]
+  },
+  "2836211X": {
+    "title": "IEEE Open Journal on Immersive Displays",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2836-211X",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2836-211X",
+    "checked": "2026-12-28"
+  },
+  "15361268": {
+    "title": "IEEE Pervasive Computing",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "1536-1268",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3347&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE PERVASIVE COMPUTING",
+    "ids": [
+      "3347"
+    ]
+  },
+  "19430655": {
+    "title": "IEEE Photonics Journal",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1943-0655",
+    "url": "https://www.letpub.com.cn/index.php?journalid=8243&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Photonics Journal",
+    "ids": [
+      "8243"
+    ]
+  },
+  "10411135": {
+    "title": "IEEE Photonics Technology Letters",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1041-1135",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3348&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE PHOTONICS TECHNOLOGY LETTERS",
+    "ids": [
+      "3348"
+    ]
+  },
+  "02786648": {
+    "title": "IEEE Potentials",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "0278-6648",
+    "url": "https://www.letpub.com.cn/index.php?journalid=23036&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Potentials",
+    "ids": [
+      "23036"
+    ]
+  },
+  "15407977": {
+    "title": "IEEE Power and Energy Magazine",
+    "status": "已抽查",
+    "posts": 5,
+    "issn": "1540-7977",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3349&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Power & Energy Magazine",
+    "ids": [
+      "3349"
+    ]
+  },
+  "23299207": {
+    "title": "IEEE Power Electronics Magazine",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2329-9207",
+    "url": "https://www.letpub.com.cn/index.php?journalid=12245&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Power Electronics Magazine",
+    "ids": [
+      "12245"
+    ]
+  },
+  "21542287": {
+    "title": "IEEE Pulse",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "2154-2287",
+    "url": "https://www.letpub.com.cn/index.php?journalid=8836&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Pulse",
+    "ids": [
+      "8836"
+    ]
+  },
+  "26418819": {
+    "title": "IEEE Reliability Magazine",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2641-8819",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2641-8819",
+    "checked": "2026-12-28"
+  },
+  "19373333": {
+    "title": "IEEE Reviews in Biomedical Engineering",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "1937-3333",
+    "url": "https://www.letpub.com.cn/index.php?journalid=23393&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Reviews in Biomedical Engineering",
+    "ids": [
+      "23393"
+    ]
+  },
+  "19328540": {
+    "title": "IEEE Revista Iberoamericana de Technologias del Aprendizaje",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "1932-8540",
+    "url": "https://www.letpub.com.cn/index.php?journalid=39462&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Revista Iberoamericana de Tecnologias del Aprendizaje-IEEE RITA",
+    "ids": [
+      "39462",
+      "23780"
+    ]
+  },
+  "10709932": {
+    "title": "IEEE Robotics & Automation Magazine",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "1070-9932",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3350&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE ROBOTICS & AUTOMATION MAGAZINE",
+    "ids": [
+      "3350"
+    ]
+  },
+  "23773766": {
+    "title": "IEEE Robotics and Automation Letters",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2377-3766",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10953&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Robotics and Automation Letters",
+    "ids": [
+      "10953"
+    ]
+  },
+  "29954304": {
+    "title": "IEEE Robotics and Automation Practice",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2995-4304",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2995-4304",
+    "checked": "2026-12-28"
+  },
+  "15407993": {
+    "title": "IEEE Security & Privacy",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "1540-7993",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3351&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE SECURITY & PRIVACY",
+    "ids": [
+      "3351"
+    ]
+  },
+  "1530437X": {
+    "title": "IEEE Sensors Journal",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1530-437X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3352&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE SENSORS JOURNAL",
+    "ids": [
+      "3352"
+    ]
+  },
+  "24751472": {
+    "title": "IEEE Sensors Letters",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2475-1472",
+    "url": "https://www.letpub.com.cn/index.php?journalid=27115&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Sensors Letters",
+    "ids": [
+      "27115"
+    ]
+  },
+  "30688604": {
+    "title": "IEEE Sensors Magazine",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "3068-8604",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=3068-8604",
+    "checked": "2026-12-28"
+  },
+  "29957478": {
+    "title": "IEEE Sensors Reviews",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2995-7478",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2995-7478",
+    "checked": "2026-12-28"
+  },
+  "10709908": {
+    "title": "IEEE Signal Processing Letters",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1070-9908",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3353&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE SIGNAL PROCESSING LETTERS",
+    "ids": [
+      "3353"
+    ]
+  },
+  "10535888": {
+    "title": "IEEE Signal Processing Magazine",
+    "status": "已抽查",
+    "posts": 6,
+    "issn": "1053-5888",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3354&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE SIGNAL PROCESSING MAGAZINE",
+    "ids": [
+      "3354"
+    ]
+  },
+  "07407459": {
+    "title": "IEEE Software",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "0740-7459",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3355&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE SOFTWARE",
+    "ids": [
+      "3355"
+    ]
+  },
+  "25739603": {
+    "title": "IEEE Solid-State Circuits Letters",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2573-9603",
+    "url": "https://www.letpub.com.cn/index.php?journalid=27110&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Solid-State Circuits Letters",
+    "ids": [
+      "27110"
+    ]
+  },
+  "19430582": {
+    "title": "IEEE Solid-State Circuits Magazine",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "1943-0582",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=1943-0582",
+    "checked": "2026-12-28"
+  },
+  "00189235": {
+    "title": "IEEE Spectrum",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "0018-9235",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3356&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE SPECTRUM",
+    "ids": [
+      "3356"
+    ]
+  },
+  "19328184": {
+    "title": "IEEE Systems Journal",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1932-8184",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3357&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Systems Journal",
+    "ids": [
+      "3357"
+    ]
+  },
+  "2836628X": {
+    "title": "IEEE Systems, Man, and Cybernetics Letters",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2836-628X",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2836-628X",
+    "checked": "2026-12-28"
+  },
+  "23801298": {
+    "title": "IEEE Systems, Man, and Cybernetics Magazine",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2380-1298",
+    "url": "https://www.letpub.com.cn/index.php?journalid=17926&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Systems Man and Cybernetics Magazine",
+    "ids": [
+      "17926"
+    ]
+  },
+  "02780097": {
+    "title": "IEEE Technology and Society Magazine",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "0278-0097",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3358&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TECHNOLOGY AND SOCIETY MAGAZINE",
+    "ids": [
+      "3358"
+    ]
+  },
+  "00189251": {
+    "title": "IEEE Transactions on Aerospace and Electronic Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9251",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3360&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON AEROSPACE AND ELECTRONIC SYSTEMS",
+    "ids": [
+      "3360"
+    ]
+  },
+  "19493045": {
+    "title": "IEEE Transactions on Affective Computing",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1949-3045",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9466&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Affective Computing",
+    "ids": [
+      "9466"
+    ]
+  },
+  "27719529": {
+    "title": "IEEE Transactions on AgriFood Electronics",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2771-9529",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2771-9529",
+    "checked": "2026-12-28"
+  },
+  "0018926X": {
+    "title": "IEEE Transactions on Antennas and Propagation",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-926X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3361&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON ANTENNAS AND PROPAGATION",
+    "ids": [
+      "3361"
+    ]
+  },
+  "10518223": {
+    "title": "IEEE Transactions on Applied Superconductivity",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1051-8223",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3362&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON APPLIED SUPERCONDUCTIVITY",
+    "ids": [
+      "3362"
+    ]
+  },
+  "26914581": {
+    "title": "IEEE Transactions on Artificial Intelligence",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2691-4581",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2691-4581",
+    "checked": "2026-12-28"
+  },
+  "29984173": {
+    "title": "IEEE Transactions on Audio, Speech, and Language Processing",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2998-4173",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2998-4173",
+    "checked": "2026-12-28"
+  },
+  "00189286": {
+    "title": "IEEE Transactions on Automatic Control",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9286",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3364&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON AUTOMATIC CONTROL",
+    "ids": [
+      "3364"
+    ]
+  },
+  "15455955": {
+    "title": "IEEE Transactions on Automation Science and Engineering",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1545-5955",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3365&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Automation Science and Engineering",
+    "ids": [
+      "3365"
+    ]
+  },
+  "23327790": {
+    "title": "IEEE Transactions on Big Data",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2332-7790",
+    "url": "https://www.letpub.com.cn/index.php?journalid=11218&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Big Data",
+    "ids": [
+      "11218"
+    ]
+  },
+  "19324545": {
+    "title": "IEEE Transactions on Biomedical Circuits and Systems",
+    "status": "已抽查",
+    "posts": 8,
+    "issn": "1932-4545",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3366&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Biomedical Circuits and Systems",
+    "ids": [
+      "3366"
+    ]
+  },
+  "00189294": {
+    "title": "IEEE Transactions on Biomedical Engineering",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9294",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3367&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON BIOMEDICAL ENGINEERING",
+    "ids": [
+      "3367"
+    ]
+  },
+  "26376407": {
+    "title": "IEEE Transactions on Biometrics, Behavior, and Identity Science",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2637-6407",
+    "url": "https://www.letpub.com.cn/index.php?journalid=44602&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Biometrics, Behavior, and Identity Science",
+    "ids": [
+      "44602"
+    ]
+  },
+  "00189316": {
+    "title": "IEEE Transactions on Broadcasting",
+    "status": "已抽查",
+    "posts": 6,
+    "issn": "0018-9316",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3368&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON BROADCASTING",
+    "ids": [
+      "3368"
+    ]
+  },
+  "29966647": {
+    "title": "IEEE Transactions on Circuits and Systems for Artificial Intelligence",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2996-6647",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2996-6647",
+    "checked": "2026-12-28"
+  },
+  "10518215": {
+    "title": "IEEE Transactions on Circuits and Systems for Video Technology",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1051-8215",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3369&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON CIRCUITS AND SYSTEMS FOR VIDEO TECHNOLOGY",
+    "ids": [
+      "3369"
+    ]
+  },
+  "15498328": {
+    "title": "IEEE Transactions on Circuits and Systems--I: Regular Papers",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1549-8328",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3370&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON CIRCUITS AND SYSTEMS I-REGULAR PAPERS",
+    "ids": [
+      "3370"
+    ]
+  },
+  "15497747": {
+    "title": "IEEE Transactions on Circuits and Systems--II: Express Briefs",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1549-7747",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3371&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON CIRCUITS AND SYSTEMS II-EXPRESS BRIEFS",
+    "ids": [
+      "3371"
+    ]
+  },
+  "21687161": {
+    "title": "IEEE Transactions on Cloud Computing",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2168-7161",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10347&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Cloud Computing",
+    "ids": [
+      "10347"
+    ]
+  },
+  "23798920": {
+    "title": "IEEE Transactions on Cognitive and Developmental Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2379-8920",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10323&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Cognitive and Developmental Systems",
+    "ids": [
+      "10323"
+    ]
+  },
+  "23327731": {
+    "title": "IEEE Transactions on Cognitive Communications and Networking",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2332-7731",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10916&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Cognitive Communications and Networking",
+    "ids": [
+      "10916"
+    ]
+  },
+  "00906778": {
+    "title": "IEEE Transactions on Communications",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0090-6778",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3372&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON COMMUNICATIONS",
+    "ids": [
+      "3372"
+    ]
+  },
+  "21563950": {
+    "title": "IEEE Transactions on Components, Packaging and Manufacturing Technology",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2156-3950",
+    "url": "https://www.letpub.com.cn/index.php?journalid=8539&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Components Packaging and Manufacturing Technology",
+    "ids": [
+      "8539"
+    ]
+  },
+  "29984165": {
+    "title": "IEEE Transactions on Computational Biology and Bioinformatics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1545-5963",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3431&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE-ACM Transactions on Computational Biology and Bioinformatics",
+    "ids": [
+      "3431"
+    ],
+    "legacy": true
+  },
+  "25730436": {
+    "title": "IEEE Transactions on Computational Imaging",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2333-9403",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10623&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Computational Imaging",
+    "ids": [
+      "10623"
+    ]
+  },
+  "2329924X": {
+    "title": "IEEE Transactions on Computational Social Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2329-924X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=24936&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Computational Social Systems",
+    "ids": [
+      "24936"
+    ]
+  },
+  "02780070": {
+    "title": "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0278-0070",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3374&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON COMPUTER-AIDED DESIGN OF INTEGRATED CIRCUITS AND SYSTEMS",
+    "ids": [
+      "3374"
+    ]
+  },
+  "00189340": {
+    "title": "IEEE Transactions on Computers",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9340",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3375&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON COMPUTERS",
+    "ids": [
+      "3375"
+    ]
+  },
+  "00983063": {
+    "title": "IEEE Transactions on Consumer Electronics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0098-3063",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3376&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON CONSUMER ELECTRONICS",
+    "ids": [
+      "3376"
+    ]
+  },
+  "23255870": {
+    "title": "IEEE Transactions on Control of Network Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2325-5870",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10617&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Control of Network Systems",
+    "ids": [
+      "10617"
+    ]
+  },
+  "10636536": {
+    "title": "IEEE Transactions on Control Systems Technology",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1063-6536",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3377&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON CONTROL SYSTEMS TECHNOLOGY",
+    "ids": [
+      "3377"
+    ]
+  },
+  "21682267": {
+    "title": "IEEE Transactions on Cybernetics",
+    "status": "已抽查",
+    "posts": 60,
+    "issn": "2168-2267",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9467&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Cybernetics",
+    "ids": [
+      "9467"
+    ]
+  },
+  "15455971": {
+    "title": "IEEE Transactions on Dependable and Secure Computing",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1545-5971",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3378&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Dependable and Secure Computing",
+    "ids": [
+      "3378"
+    ]
+  },
+  "15304388": {
+    "title": "IEEE Transactions on Device and Materials Reliability",
+    "status": "已抽查",
+    "posts": 5,
+    "issn": "1530-4388",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3379&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON DEVICE AND MATERIALS RELIABILITY",
+    "ids": [
+      "3379"
+    ]
+  },
+  "10709878": {
+    "title": "IEEE Transactions on Dielectrics and Electrical Insulation",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1070-9878",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3380&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON DIELECTRICS AND ELECTRICAL INSULATION",
+    "ids": [
+      "3380"
+    ]
+  },
+  "00189359": {
+    "title": "IEEE Transactions on Education",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "0018-9359",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3381&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON EDUCATION",
+    "ids": [
+      "3381"
+    ]
+  },
+  "00189375": {
+    "title": "IEEE Transactions on Electromagnetic Compatibility",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9375",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3382&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON ELECTROMAGNETIC COMPATIBILITY",
+    "ids": [
+      "3382"
+    ]
+  },
+  "00189383": {
+    "title": "IEEE Transactions on Electron Devices",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9383",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3383&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON ELECTRON DEVICES",
+    "ids": [
+      "3383"
+    ]
+  },
+  "2471285X": {
+    "title": "IEEE Transactions on Emerging Topics in Computational Intelligence",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2471-285X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=27116&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Emerging Topics in Computational Intelligence",
+    "ids": [
+      "27116"
+    ]
+  },
+  "21686750": {
+    "title": "IEEE Transactions on Emerging Topics in Computing",
+    "status": "已抽查",
+    "posts": 8,
+    "issn": "2168-6750",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10210&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Emerging Topics in Computing",
+    "ids": [
+      "10210"
+    ]
+  },
+  "08858969": {
+    "title": "IEEE Transactions on Energy Conversion",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0885-8969",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3385&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON ENERGY CONVERSION",
+    "ids": [
+      "3385"
+    ]
+  },
+  "27719626": {
+    "title": "IEEE Transactions on Energy Markets, Policy and Regulation",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2771-9626",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2771-9626",
+    "checked": "2026-12-28"
+  },
+  "00189391": {
+    "title": "IEEE Transactions on Engineering Management",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9391",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3386&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON ENGINEERING MANAGEMENT",
+    "ids": [
+      "3386"
+    ]
+  },
+  "1089778X": {
+    "title": "IEEE Transactions on Evolutionary Computation",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1089-778X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3387&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON EVOLUTIONARY COMPUTATION",
+    "ids": [
+      "3387"
+    ]
+  },
+  "29971101": {
+    "title": "IEEE Transactions on Field Robotics",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2997-1101",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2997-1101",
+    "checked": "2026-12-28"
+  },
+  "10636706": {
+    "title": "IEEE Transactions on Fuzzy Systems",
+    "status": "已抽查",
+    "posts": 30,
+    "issn": "1063-6706",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3388&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON FUZZY SYSTEMS",
+    "ids": [
+      "3388"
+    ]
+  },
+  "24751502": {
+    "title": "IEEE Transactions on Games",
+    "status": "已抽查",
+    "posts": 8,
+    "issn": "2475-1502",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10844&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Games",
+    "ids": [
+      "10844"
+    ]
+  },
+  "01962892": {
+    "title": "IEEE Transactions on Geoscience and Remote Sensing",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0196-2892",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3389&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON GEOSCIENCE AND REMOTE SENSING",
+    "ids": [
+      "3389"
+    ]
+  },
+  "24732400": {
+    "title": "IEEE Transactions on Green Communications and Networking",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2473-2400",
+    "url": "https://www.letpub.com.cn/index.php?journalid=26601&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Green Communications and Networking",
+    "ids": [
+      "26601"
+    ]
+  },
+  "19391412": {
+    "title": "IEEE Transactions on Haptics",
+    "status": "已抽查",
+    "posts": 5,
+    "issn": "1939-1412",
+    "url": "https://www.letpub.com.cn/index.php?journalid=8540&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Haptics",
+    "ids": [
+      "8540"
+    ]
+  },
+  "21682291": {
+    "title": "IEEE Transactions on Human-Machine Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2168-2291",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9468&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Human-Machine Systems",
+    "ids": [
+      "9468"
+    ]
+  },
+  "10577149": {
+    "title": "IEEE Transactions on Image Processing",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1057-7149",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3390&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON IMAGE PROCESSING",
+    "ids": [
+      "3390"
+    ]
+  },
+  "28327004": {
+    "title": "IEEE Transactions on Industrial Cyber-Physical Systems",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2832-7004",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2832-7004",
+    "checked": "2026-12-28"
+  },
+  "02780046": {
+    "title": "IEEE Transactions on Industrial Electronics",
+    "status": "已抽查",
+    "posts": 30,
+    "issn": "0278-0046",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3391&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON INDUSTRIAL ELECTRONICS",
+    "ids": [
+      "3391"
+    ]
+  },
+  "15513203": {
+    "title": "IEEE Transactions on Industrial Informatics",
+    "status": "已抽查",
+    "posts": 30,
+    "issn": "1551-3203",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3392&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Industrial Informatics",
+    "ids": [
+      "3392"
+    ]
+  },
+  "00939994": {
+    "title": "IEEE Transactions on Industry Applications",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0093-9994",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3393&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON INDUSTRY APPLICATIONS",
+    "ids": [
+      "3393"
+    ]
+  },
+  "15566013": {
+    "title": "IEEE Transactions on Information Forensics and Security",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1556-6013",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3394&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Information Forensics and Security",
+    "ids": [
+      "3394"
+    ]
+  },
+  "00189448": {
+    "title": "IEEE Transactions on Information Theory",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9448",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3396&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON INFORMATION THEORY",
+    "ids": [
+      "3396"
+    ]
+  },
+  "00189456": {
+    "title": "IEEE Transactions on Instrumentation and Measurement",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9456",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3397&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON INSTRUMENTATION AND MEASUREMENT",
+    "ids": [
+      "3397"
+    ]
+  },
+  "15249050": {
+    "title": "IEEE Transactions on Intelligent Transportation Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1524-9050",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3398&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON INTELLIGENT TRANSPORTATION SYSTEMS",
+    "ids": [
+      "3398"
+    ]
+  },
+  "23798858": {
+    "title": "IEEE Transactions on Intelligent Vehicles",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "2379-8858",
+    "url": "https://www.letpub.com.cn/index.php?journalid=27111&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Intelligent Vehicles",
+    "ids": [
+      "27111"
+    ]
+  },
+  "10414347": {
+    "title": "IEEE Transactions on Knowledge and Data Engineering",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1041-4347",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3399&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON KNOWLEDGE AND DATA ENGINEERING",
+    "ids": [
+      "3399"
+    ]
+  },
+  "19391382": {
+    "title": "IEEE Transactions on Learning Technologies",
+    "status": "已抽查",
+    "posts": 4,
+    "issn": "1939-1382",
+    "url": "https://www.letpub.com.cn/index.php?journalid=8541&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Learning Technologies",
+    "ids": [
+      "8541"
+    ]
+  },
+  "2831316X": {
+    "title": "IEEE Transactions on Machine Learning in Communications and Networking",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2831-316X",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2831-316X",
+    "checked": "2026-12-28"
+  },
+  "00189464": {
+    "title": "IEEE Transactions on Magnetics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9464",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3400&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON MAGNETICS",
+    "ids": [
+      "3400"
+    ]
+  },
+  "29931576": {
+    "title": "IEEE Transactions on Materials for Electron Devices",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2993-1576",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2993-1576",
+    "checked": "2026-12-28"
+  },
+  "02780062": {
+    "title": "IEEE Transactions on Medical Imaging",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0278-0062",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3401&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON MEDICAL IMAGING",
+    "ids": [
+      "3401"
+    ]
+  },
+  "25763202": {
+    "title": "IEEE Transactions on Medical Robotics and Bionics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2576-3202",
+    "url": "https://www.letpub.com.cn/index.php?journalid=39840&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Medical Robotics and Bionics",
+    "ids": [
+      "39840"
+    ]
+  },
+  "00189480": {
+    "title": "IEEE Transactions on Microwave Theory and Techniques",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9480",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3402&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON MICROWAVE THEORY AND TECHNIQUES",
+    "ids": [
+      "3402"
+    ]
+  },
+  "15361233": {
+    "title": "IEEE Transactions on Mobile Computing",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1536-1233",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3403&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON MOBILE COMPUTING",
+    "ids": [
+      "3403"
+    ]
+  },
+  "23327804": {
+    "title": "IEEE Transactions on Molecular, Biological, and Multi-Scale Communications",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "2332-7804",
+    "url": "https://www.letpub.com.cn/index.php?journalid=39539&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Molecular Biological and Multi-Scale Communications",
+    "ids": [
+      "39539",
+      "27113"
+    ]
+  },
+  "15209210": {
+    "title": "IEEE Transactions on Multimedia",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1520-9210",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3404&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON MULTIMEDIA",
+    "ids": [
+      "3404"
+    ]
+  },
+  "15361241": {
+    "title": "IEEE Transactions on NanoBioscience",
+    "status": "已抽查",
+    "posts": 7,
+    "issn": "1536-1241",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3405&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON NANOBIOSCIENCE",
+    "ids": [
+      "3405"
+    ]
+  },
+  "1536125X": {
+    "title": "IEEE Transactions on Nanotechnology",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1536-125X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3406&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON NANOTECHNOLOGY",
+    "ids": [
+      "3406"
+    ]
+  },
+  "19324537": {
+    "title": "IEEE Transactions on Network and Service Management",
+    "status": "已抽查",
+    "posts": 20,
+    "issn": "1932-4537",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10227&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Network and Service Management",
+    "ids": [
+      "10227",
+      "10175"
+    ]
+  },
+  "23274697": {
+    "title": "IEEE Transactions on Network Science and Engineering",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2327-4697",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10891&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Network Science and Engineering",
+    "ids": [
+      "10891"
+    ]
+  },
+  "29984157": {
+    "title": "IEEE Transactions on Networking",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2998-4157",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2998-4157",
+    "checked": "2026-12-28"
+  },
+  "2162237X": {
+    "title": "IEEE Transactions on Neural Networks and Learning Systems",
+    "status": "已抽查",
+    "posts": 60,
+    "issn": "2162-237X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=8837&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Neural Networks and Learning Systems",
+    "ids": [
+      "8837"
+    ]
+  },
+  "15344320": {
+    "title": "IEEE Transactions on Neural Systems and Rehabilitation Engineering",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1534-4320",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3408&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON NEURAL SYSTEMS AND REHABILITATION ENGINEERING",
+    "ids": [
+      "3408"
+    ]
+  },
+  "00189499": {
+    "title": "IEEE Transactions on Nuclear Science",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9499",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3409&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON NUCLEAR SCIENCE",
+    "ids": [
+      "3409"
+    ]
+  },
+  "10459219": {
+    "title": "IEEE Transactions on Parallel and Distributed Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1045-9219",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3410&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS",
+    "ids": [
+      "3410"
+    ]
+  },
+  "01628828": {
+    "title": "IEEE Transactions on Pattern Analysis and Machine Intelligence",
+    "status": "已抽查",
+    "posts": 30,
+    "issn": "0162-8828",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3411&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON PATTERN ANALYSIS AND MACHINE INTELLIGENCE",
+    "ids": [
+      "3411"
+    ]
+  },
+  "00933813": {
+    "title": "IEEE Transactions on Plasma Science",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0093-3813",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3412&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON PLASMA SCIENCE",
+    "ids": [
+      "3412"
+    ]
+  },
+  "08858977": {
+    "title": "IEEE Transactions on Power Delivery",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0885-8977",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3413&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON POWER DELIVERY",
+    "ids": [
+      "3413"
+    ]
+  },
+  "08858993": {
+    "title": "IEEE Transactions on Power Electronics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0885-8993",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3414&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON POWER ELECTRONICS",
+    "ids": [
+      "3414"
+    ]
+  },
+  "08858950": {
+    "title": "IEEE Transactions on Power Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0885-8950",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3415&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON POWER SYSTEMS",
+    "ids": [
+      "3415"
+    ]
+  },
+  "2836208X": {
+    "title": "IEEE Transactions on Privacy",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2836-208X",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2836-208X",
+    "checked": "2026-12-28"
+  },
+  "03611434": {
+    "title": "IEEE Transactions on Professional Communication",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "0361-1434",
+    "url": "https://www.letpub.com.cn/index.php?journalid=13601&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON PROFESSIONAL COMMUNICATION",
+    "ids": [
+      "13601"
+    ]
+  },
+  "26891808": {
+    "title": "IEEE Transactions on Quantum Engineering",
+    "status": "已抽查",
+    "posts": 1,
+    "issn": "2689-1808",
+    "url": "https://www.letpub.com.cn/index.php?journalid=30159&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Quantum Engineering",
+    "ids": [
+      "30159"
+    ]
+  },
+  "28327357": {
+    "title": "IEEE Transactions on Radar Systems",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2832-7357",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2832-7357",
+    "checked": "2026-12-28"
+  },
+  "24697311": {
+    "title": "IEEE Transactions on Radiation and Plasma Medical Sciences",
+    "status": "已抽查",
+    "posts": 3,
+    "issn": "2469-7311",
+    "url": "https://www.letpub.com.cn/index.php?journalid=13782&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Radiation and Plasma Medical Sciences",
+    "ids": [
+      "13782"
+    ]
+  },
+  "00189529": {
+    "title": "IEEE Transactions on Reliability",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9529",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3416&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON RELIABILITY",
+    "ids": [
+      "3416"
+    ]
+  },
+  "30701120": {
+    "title": "IEEE Transactions on Robot Learning",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "3070-1120",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=3070-1120",
+    "checked": "2026-12-28"
+  },
+  "15523098": {
+    "title": "IEEE Transactions on Robotics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1552-3098",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3417&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Robotics",
+    "ids": [
+      "3417"
+    ]
+  },
+  "08946507": {
+    "title": "IEEE Transactions on Semiconductor Manufacturing",
+    "status": "已抽查",
+    "posts": 6,
+    "issn": "0894-6507",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3418&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON SEMICONDUCTOR MANUFACTURING",
+    "ids": [
+      "3418"
+    ]
+  },
+  "19391374": {
+    "title": "IEEE Transactions on Services Computing",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1939-1374",
+    "url": "https://www.letpub.com.cn/index.php?journalid=8542&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Services Computing",
+    "ids": [
+      "8542"
+    ]
+  },
+  "2373776X": {
+    "title": "IEEE Transactions on Signal and Information Processing over Networks",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2373-776X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10669&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Signal and Information Processing over Networks",
+    "ids": [
+      "10669"
+    ]
+  },
+  "27681866": {
+    "title": "IEEE Transactions on Signal and Power Integrity",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2768-1866",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2768-1866",
+    "checked": "2026-12-28"
+  },
+  "1053587X": {
+    "title": "IEEE Transactions on Signal Processing",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1053-587X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3419&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON SIGNAL PROCESSING",
+    "ids": [
+      "3419"
+    ]
+  },
+  "19493053": {
+    "title": "IEEE Transactions on Smart Grid",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1949-3053",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9469&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Smart Grid",
+    "ids": [
+      "9469"
+    ]
+  },
+  "30714397": {
+    "title": "IEEE Transactions on Soft Robotics",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "3071-4397",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=3071-4397",
+    "checked": "2026-12-28"
+  },
+  "00985589": {
+    "title": "IEEE Transactions on Software Engineering",
+    "status": "已抽查",
+    "posts": 7,
+    "issn": "0098-5589",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3420&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON SOFTWARE ENGINEERING",
+    "ids": [
+      "3420"
+    ]
+  },
+  "23773782": {
+    "title": "IEEE Transactions on Sustainable Computing",
+    "status": "已抽查",
+    "posts": 6,
+    "issn": "2377-3782",
+    "url": "https://www.letpub.com.cn/index.php?journalid=27088&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Sustainable Computing",
+    "ids": [
+      "27088"
+    ]
+  },
+  "19493029": {
+    "title": "IEEE Transactions on Sustainable Energy",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1949-3029",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9470&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Sustainable Energy",
+    "ids": [
+      "9470"
+    ]
+  },
+  "21682216": {
+    "title": "IEEE Transactions on Systems, Man, and Cybernetics: Systems",
+    "status": "已抽查",
+    "posts": 30,
+    "issn": "2168-2216",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9471&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Systems Man Cybernetics-Systems",
+    "ids": [
+      "9471"
+    ]
+  },
+  "26376415": {
+    "title": "IEEE Transactions on Technology and Society",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "2637-6415",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=2637-6415",
+    "checked": "2026-12-28"
+  },
+  "2156342X": {
+    "title": "IEEE Transactions on Terahertz Science and Technology",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2156-342X",
+    "url": "https://www.letpub.com.cn/index.php?journalid=9472&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Terahertz Science and Technology",
+    "ids": [
+      "9472"
+    ]
+  },
+  "23327782": {
+    "title": "IEEE Transactions on Transportation Electrification",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2332-7782",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10607&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Transactions on Transportation Electrification",
+    "ids": [
+      "10607"
+    ]
+  },
+  "30669464": {
+    "title": "IEEE Transactions on Ultrasonics",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "3066-9464",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=3066-9464",
+    "checked": "2026-12-28"
+  },
+  "00189545": {
+    "title": "IEEE Transactions on Vehicular Technology",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0018-9545",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3425&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON VEHICULAR TECHNOLOGY",
+    "ids": [
+      "3425"
+    ]
+  },
+  "10638210": {
+    "title": "IEEE Transactions on Very Large Scale Integration (VLSI) Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1063-8210",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3426&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON VERY LARGE SCALE INTEGRATION (VLSI) SYSTEMS",
+    "ids": [
+      "3426"
+    ]
+  },
+  "10772626": {
+    "title": "IEEE Transactions on Visualization and Computer Graphics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1077-2626",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3427&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON VISUALIZATION AND COMPUTER GRAPHICS",
+    "ids": [
+      "3427"
+    ]
+  },
+  "15361276": {
+    "title": "IEEE Transactions on Wireless Communications",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1536-1276",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3428&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE TRANSACTIONS ON WIRELESS COMMUNICATIONS",
+    "ids": [
+      "3428"
+    ]
+  },
+  "15566072": {
+    "title": "IEEE Vehicular Technology Magazine",
+    "status": "已抽查",
+    "posts": 6,
+    "issn": "1556-6072",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3429&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Vehicular Technology Magazine",
+    "ids": [
+      "3429"
+    ]
+  },
+  "15361284": {
+    "title": "IEEE Wireless Communications",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "1536-1284",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3430&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE WIRELESS COMMUNICATIONS",
+    "ids": [
+      "3430"
+    ]
+  },
+  "21622337": {
+    "title": "IEEE Wireless Communications Letters",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2162-2337",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10241&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE Wireless Communications Letters",
+    "ids": [
+      "10241"
+    ]
+  },
+  "1942065X": {
+    "title": "IEEE Women in Engineering Magazine",
+    "status": "未匹配",
+    "posts": 0,
+    "issn": "1942-065X",
+    "url": "https://www.letpub.com.cn/index.php?page=journalapp&view=search&searchissn=1942-065X",
+    "checked": "2026-12-28"
+  },
+  "23299266": {
+    "title": "IEEE-CAA Journal of Automatica Sinica",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "2329-9266",
+    "url": "https://www.letpub.com.cn/index.php?journalid=10893&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE-CAA Journal of Automatica Sinica",
+    "ids": [
+      "10893"
+    ]
+  },
+  "10834435": {
+    "title": "IEEE/ASME Transactions on Mechatronics",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1083-4435",
+    "url": "https://www.letpub.com.cn/index.php?journalid=3433&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IEEE-ASME TRANSACTIONS ON MECHATRONICS",
+    "ids": [
+      "3433"
+    ]
+  },
+  "15209202": {
+    "title": "IT Professional",
+    "status": "无公开主帖",
+    "posts": 0,
+    "issn": "1520-9202",
+    "url": "https://www.letpub.com.cn/index.php?journalid=8868&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "IT Professional",
+    "ids": [
+      "8868"
+    ]
+  },
+  "07338724": {
+    "title": "Journal of Lightwave Technology",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "0733-8724",
+    "url": "https://www.letpub.com.cn/index.php?journalid=4732&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "JOURNAL OF LIGHTWAVE TECHNOLOGY",
+    "ids": [
+      "4732"
+    ]
+  },
+  "10577157": {
+    "title": "Journal of Microelectromechanical Systems",
+    "status": "已抽查",
+    "posts": 10,
+    "issn": "1057-7157",
+    "url": "https://www.letpub.com.cn/index.php?journalid=4824&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "JOURNAL OF MICROELECTROMECHANICAL SYSTEMS",
+    "ids": [
+      "4824"
+    ]
+  },
+  "00189219": {
+    "title": "Proceedings of the IEEE",
+    "status": "已抽查",
+    "posts": 2,
+    "issn": "0018-9219",
+    "url": "https://www.letpub.com.cn/index.php?journalid=6866&page=journalapp&view=detail#tonglytougjy",
+    "checked": "2026-12-28",
+    "matched": "PROCEEDINGS OF THE IEEE",
+    "ids": [
+      "6866"
+    ]
+  }
+}

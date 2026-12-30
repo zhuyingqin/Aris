@@ -26,15 +26,32 @@ const WELL_KNOWN: &[(&str, &str, &str)] = &[
 ];
 
 fn client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::new()
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .expect("mail HTTP client")
 }
 
 fn get(token: &str, url: &str) -> Result<Value, String> {
-    let resp = client()
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .map_err(|e| e.to_string())?;
+    get_inner(token, url, false)
+}
+fn get_inner(token: &str, url: &str, plain: bool) -> Result<Value, String> {
+    let parsed = tauri::Url::parse(url).map_err(|_| "Invalid Graph URL")?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("graph.microsoft.com")
+        || parsed.port().is_some()
+        || !parsed.path().starts_with("/v1.0/me")
+    {
+        return Err("Invalid Graph destination".into());
+    }
+    let request = client().get(parsed).bearer_auth(token);
+    let request = if plain {
+        request.header("Prefer", "outlook.body-content-type=\"text\"")
+    } else {
+        request
+    };
+    let resp = request.send().map_err(|e| e.to_string())?;
     json_or_error(resp)
 }
 
@@ -101,7 +118,7 @@ pub fn folders(token: &str) -> Result<Vec<MailFolder>, String> {
     Ok(folders)
 }
 
-const SELECT: &str = "id,conversationId,subject,bodyPreview,from,toRecipients,\
+const SELECT: &str = "parentFolderId,id,conversationId,subject,bodyPreview,from,toRecipients,\
                       receivedDateTime,isRead,flag,hasAttachments";
 
 pub fn list(
@@ -126,7 +143,42 @@ pub fn list(
         )
     };
 
-    let list = get(token, &url)?;
+    list_url(token, &url, None)
+}
+
+pub(super) fn known_folder(folder: &str) -> bool {
+    WELL_KNOWN.iter().any(|(name, _, _)| *name == folder)
+}
+pub(super) fn scoped_list(
+    token: &str,
+    folder: &str,
+    query: &str,
+) -> Result<MailMessageList, String> {
+    if !known_folder(folder) {
+        return Err("Folder denied".into());
+    }
+    let filter = if query.is_empty() {
+        "$orderby=receivedDateTime%20desc".to_owned()
+    } else {
+        format!("$search=%22{}%22", urlencoding::encode(query))
+    };
+    let parent = folder_id(token, folder)?;
+    list_url(
+        token,
+        &format!("{BASE}/mailFolders/{folder}/messages?$top={PAGE_SIZE}&$select={SELECT}&{filter}"),
+        Some(&parent),
+    )
+}
+fn folder_id(token: &str, folder: &str) -> Result<String, String> {
+    let data = get(token, &format!("{BASE}/mailFolders/{folder}?$select=id"))?;
+    data["id"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "Unknown folder".into())
+}
+fn list_url(token: &str, url: &str, parent: Option<&str>) -> Result<MailMessageList, String> {
+    let list = get(token, url)?;
     let next_page_token = list
         .get("@odata.nextLink")
         .and_then(Value::as_str)
@@ -136,7 +188,11 @@ pub fn list(
         .get("value")
         .and_then(Value::as_array)
         .unwrap_or(&empty);
-    let messages = items.iter().map(summary_from).collect();
+    let messages = items
+        .iter()
+        .filter(|m| parent.is_none_or(|id| m["parentFolderId"] == id))
+        .map(summary_from)
+        .collect();
     Ok(MailMessageList {
         messages,
         next_page_token,
@@ -235,8 +291,25 @@ fn summary_from(message: &Value) -> MailMessageSummary {
 }
 
 pub fn read(token: &str, message_id: &str) -> Result<MailMessageFull, String> {
-    let url = format!("{BASE}/messages/{message_id}?$select={SELECT},ccRecipients,body");
-    let message = get(token, &url)?;
+    read_inner(token, message_id, None)
+}
+pub(super) fn read_inner(
+    token: &str,
+    message_id: &str,
+    folder: Option<&str>,
+) -> Result<MailMessageFull, String> {
+    let root = match folder {
+        Some(f) if known_folder(f) => format!("{BASE}/mailFolders/{f}"),
+        Some(_) => return Err("Folder denied".into()),
+        None => BASE.to_string(),
+    };
+    let url = format!("{root}/messages/{message_id}?$select={SELECT},ccRecipients,body");
+    let message = get_inner(token, &url, folder.is_some())?;
+    if let Some(folder) = folder {
+        if message["parentFolderId"] != folder_id(token, folder)? {
+            return Err("Message outside authorized folder".into());
+        }
+    }
     let (from_name, from) = from_pair(&message);
     let unread = !message
         .get("isRead")
@@ -254,10 +327,11 @@ pub fn read(token: &str, message_id: &str) -> Result<MailMessageFull, String> {
         .and_then(Value::as_str)
         .is_some_and(|t| t.eq_ignore_ascii_case("html"));
 
-    let attachments = if message
-        .get("hasAttachments")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    let attachments = if folder.is_none()
+        && message
+            .get("hasAttachments")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     {
         fetch_attachments(token, message_id).unwrap_or_default()
     } else {

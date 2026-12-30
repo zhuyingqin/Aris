@@ -526,6 +526,9 @@ export function readCitationStyle(): CitationStyleId {
   }
 }
 
+// The library inspector stays mounted beneath the settings dialog.
+export const CITATION_STYLE_CHANGED = "somniq:literature-citation-style";
+
 export function writeCitationStyle(style: CitationStyleId) {
   if (typeof window === "undefined") return;
   try {
@@ -534,4 +537,5 @@ export function writeCitationStyle(style: CitationStyleId) {
     // A restricted WebView may not expose localStorage. The in-memory choice
     // remains useful for the current panel.
   }
+  window.dispatchEvent(new CustomEvent(CITATION_STYLE_CHANGED, { detail: style }));
 }

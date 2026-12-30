@@ -1,0 +1,31 @@
+{
+  "name": "@local/elsevier-journals",
+  "version": "0.4.0",
+  "description": "Every active Elsevier journal on this computer, by domain, field, subfield and research direction: Elsevier's own journal list with OpenAlex research topics and citation figures, plus the review speed (days to first decision, decision after review, acceptance, online publication) the user records from ScienceDirect. The agent searches and looks journals up before recommending where to submit; nothing is guessed.",
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "somniq": {
+    "manifestVersion": 1,
+    "ui": "./ui.json",
+    "capabilities": {
+      "schemaVersion": 1,
+      "mcp": {
+        "elsevier": {
+          "network": {
+            "access": "required",
+            "hosts": [
+              "www.elsevier.com",
+              "api.openalex.org"
+            ]
+          },
+          "workspace": "none",
+          "env": []
+        }
+      }
+    }
+  }
+}

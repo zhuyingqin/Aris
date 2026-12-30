@@ -1,7 +1,8 @@
 import { profileStats } from "../api/tauri";
 import type { ProfileStats } from "../types";
 
-export const PROFILE_STATS_CACHE_KEY = "somniq-profile-stats-v1";
+// v2 invalidates snapshots written before daily cache metrics were added.
+export const PROFILE_STATS_CACHE_KEY = "somniq-profile-stats-v2";
 export const PROFILE_STATS_REFRESH_MS = 30_000;
 
 interface CachedProfileStats {
@@ -33,7 +34,10 @@ function isProfileStats(value: unknown): value is ProfileStats {
     && (value.partialData === undefined || typeof value.partialData === "boolean")
     && Array.isArray(value.daily) && value.daily.every((bucket) => isRecord(bucket)
       && typeof bucket.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(bucket.date)
-      && isCount(bucket.tokens) && isCount(bucket.turns))
+      && isCount(bucket.tokens) && isCount(bucket.turns)
+      && ((bucket.promptTokens === undefined && bucket.cacheReadTokens === undefined)
+        || (isCount(bucket.promptTokens) && isCount(bucket.cacheReadTokens)
+          && bucket.cacheReadTokens <= bucket.promptTokens && bucket.promptTokens <= bucket.tokens)))
     && Array.isArray(value.byModel) && value.byModel.every((model) => isRecord(model)
       && typeof model.model === "string" && typeof model.provider === "string"
       && isCount(model.tokens) && isCount(model.turns))

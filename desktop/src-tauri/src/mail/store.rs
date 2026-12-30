@@ -1,15 +1,5 @@
-//! Local persistence for mail accounts, OAuth client credentials, and refresh
-//! tokens. Everything lives in `~/.config/SomniQ/mail/accounts.json`. Tokens are
-//! secrets: they are written to disk but never serialized into the
-//! frontend-facing view types in `model.rs`.
-//!
-//! Uses a process-wide lock to serialize read-modify-write cycles so concurrent
-//! token refreshes can't clobber each other. Writes use a same-dir temp file
-//! plus OS-level replace so Windows never deletes the live config before the
-//! new file is committed.
-
+//! Mail and vault metadata share one authenticated, atomically replaced file.
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -17,8 +7,6 @@ use super::model::{
     GenericMailAccountInput, IncomingServerConfig, MailAccount, MailIdentityConfig,
     OutgoingServerConfig, Provider,
 };
-
-static STORE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +22,8 @@ pub struct OauthConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredAccount {
+    #[serde(default)]
+    pub read_only: bool,
     pub provider: Provider,
     pub email: String,
     #[serde(default)]
@@ -79,6 +69,8 @@ impl StoredAccount {
 #[serde(rename_all = "camelCase")]
 pub struct StoreFile {
     #[serde(default)]
+    pub(super) vault: super::vault::Vault,
+    #[serde(default)]
     pub oauth: OauthConfig,
     #[serde(default)]
     pub accounts: Vec<StoredAccount>,
@@ -94,33 +86,17 @@ fn store_path() -> PathBuf {
     crate::state::mail_dir().join("accounts.json")
 }
 
-pub fn load() -> StoreFile {
-    std::fs::read_to_string(store_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+pub(super) fn snapshot() -> Result<StoreFile, String> {
+    super::sealed::transaction(&store_path(), false, |s| Ok(s.clone()))
+}
+fn load() -> StoreFile {
+    snapshot().unwrap_or_default()
 }
 
-fn save(store: &StoreFile) -> Result<(), String> {
-    let path = store_path();
-    let body = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-    runtime::write_file_atomically(&path, body).map_err(|e| e.to_string())
-}
-
-/// Run `f` against the on-disk store under the global lock, persisting the
-/// result. Returns whatever `f` produces.
-fn with_store<T>(f: impl FnOnce(&mut StoreFile) -> Result<T, String>) -> Result<T, String> {
-    let _guard = STORE_LOCK
-        .lock()
-        .map_err(|_| "mail store lock poisoned".to_string())?;
-    let mut store = load();
-    let out = f(&mut store)?;
-    save(&store)?;
-    Ok(out)
-}
-
-pub fn oauth_config() -> OauthConfig {
-    load().oauth
+pub(super) fn with_store<T>(
+    f: impl FnOnce(&mut StoreFile) -> Result<T, String>,
+) -> Result<T, String> {
+    super::sealed::transaction(&store_path(), true, f)
 }
 
 pub fn bundled_outlook_client_id() -> Option<&'static str> {
@@ -164,6 +140,7 @@ pub fn upsert_account(account: StoredAccount) -> Result<MailAccount, String> {
     let view = account.view();
     with_store(|store| {
         let id = account.id();
+        store.vault.revoke_account(&id);
         if let Some(existing) = store.accounts.iter_mut().find(|a| a.id() == id) {
             *existing = account;
         } else {
@@ -231,6 +208,7 @@ pub fn upsert_generic_account(input: GenericMailAccountInput) -> Result<MailAcco
     };
     let account = StoredAccount {
         provider: Provider::Imap,
+        read_only: false,
         email,
         display_name,
         incoming_server_id: incoming_id,
@@ -242,10 +220,20 @@ pub fn upsert_generic_account(input: GenericMailAccountInput) -> Result<MailAcco
     let view = account.view();
 
     with_store(|store| {
+        // Older server ids normalize punctuation. Never let a second address
+        // silently replace the server and credentials of an authorized mailbox.
+        if store
+            .accounts
+            .iter()
+            .any(|a| a.id() != account.id() && a.incoming_server_id == incoming.id)
+        {
+            return Err("This address conflicts with another IMAP connection".into());
+        }
         upsert_by_id(&mut store.incoming_servers, incoming, |item| &item.id);
         upsert_by_id(&mut store.outgoing_servers, outgoing, |item| &item.id);
         upsert_by_id(&mut store.identities, identity, |item| &item.id);
         let id = account.id();
+        store.vault.revoke_account(&id);
         if let Some(existing) = store.accounts.iter_mut().find(|a| a.id() == id) {
             *existing = account;
         } else {
@@ -267,7 +255,12 @@ fn upsert_by_id<T>(items: &mut Vec<T>, value: T, id: impl Fn(&T) -> &str) {
 
 pub fn remove_account(id: &str) -> Result<(), String> {
     with_store(|store| {
-        if let Some(account) = store.accounts.iter().find(|a| a.id() == id).cloned() {
+        if let Some(account) = store
+            .accounts
+            .iter()
+            .find(|a| a.id() == id && a.provider == Provider::Imap)
+            .cloned()
+        {
             let outgoing_server_id = store
                 .identities
                 .iter()
@@ -284,6 +277,7 @@ pub fn remove_account(id: &str) -> Result<(), String> {
                 .outgoing_servers
                 .retain(|server| server.id != outgoing_server_id);
         }
+        store.vault.revoke_account(id);
         store.accounts.retain(|a| a.id() != id);
         Ok(())
     })
@@ -292,6 +286,7 @@ pub fn remove_account(id: &str) -> Result<(), String> {
 /// Persist refreshed tokens for an account without touching other fields.
 pub fn update_tokens(
     id: &str,
+    expected_refresh: &str,
     access_token: &str,
     expires_at: i64,
     refresh_token: Option<&str>,
@@ -302,6 +297,9 @@ pub fn update_tokens(
             .iter_mut()
             .find(|a| a.id() == id)
             .ok_or_else(|| format!("mail account not found: {id}"))?;
+        if account.refresh_token != expected_refresh {
+            return Err("Mail connection changed".into());
+        }
         account.access_token = access_token.to_string();
         account.expires_at = expires_at;
         if let Some(refresh) = refresh_token {

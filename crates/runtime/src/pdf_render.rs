@@ -1,18 +1,26 @@
-//! Render PDF pages to images the model can look at directly.
+//! Local PDF page views, Office previews and embedded image reads.
 //!
 //! A scanned PDF, or one whose fonts lack a usable Unicode map (common for
 //! Chinese CID fonts), has no trustworthy text layer. Without this tool the
 //! model was told to "use a rendered page or local OCR" and had no way to do
 //! either, so it installed Python packages and wrote extraction scripts.
 //!
-//! Rendering uses what the machine already has: the Windows PDF and OCR
-//! engines (built in since Windows 10), else Poppler's `pdftoppm` or MuPDF's
-//! `mutool`, with Tesseract for OCR. Nothing is installed on the user's behalf.
+//! Use installed Windows or macOS frameworks, then Poppler/MuPDF and Tesseract.
+//! No models or converters are downloaded by this tool.
 
+mod ocr;
+mod office;
+mod rapid;
+mod workbook;
+pub use ocr::{ocr_image_file, ocr_pdf_page};
+use ocr::{recognize_bundled_batch, recognize_or_warn, Recognition};
+pub use office::read_slides;
+pub use rapid::{bundled_ocr_available, configure_bundled_ocr};
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+pub use workbook::read_workbook;
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -43,6 +51,18 @@ pub struct ReadPdfPagesInput {
     /// Also return machine OCR text for each rendered page.
     #[serde(default)]
     pub ocr: bool,
+    #[serde(default)]
+    pub embedded: bool,
+    /// Left, top, right, bottom in thousandths of the rendered image.
+    #[serde(default)]
+    pub region: Option<[u32; 4]>,
+}
+
+/// Indexed by OCR text line, in pixels relative to the returned image (after crop).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcrBox {
+    pub xywh: [i32; 4],
+    pub confidence_milli: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +74,8 @@ pub struct RenderedPdfPage {
     pub base64: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ocr_boxes: Vec<OcrBox>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,25 +97,88 @@ pub struct PdfPagesOutput {
     pub remaining_pages: Option<String>,
 }
 
+fn crop_image(bytes: &[u8], [left, top, right, bottom]: [u32; 4]) -> io::Result<Vec<u8>> {
+    let mut reader = image::ImageReader::new(io::Cursor::new(bytes)).with_guessed_format()?;
+    if !matches!(
+        reader.format(),
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
+    ) {
+        return Err(invalid_input("expected a PNG or JPEG image"));
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(io::Error::other)?;
+    let x = left * image.width() / 1000;
+    let y = top * image.height() / 1000;
+    let width = (right * image.width()).div_ceil(1000) - x;
+    let height = (bottom * image.height()).div_ceil(1000) - y;
+    let mut output = io::Cursor::new(Vec::new());
+    image
+        .crop_imm(x, y, width, height)
+        .write_to(&mut output, image::ImageFormat::Png)
+        .map_err(io::Error::other)?;
+    Ok(output.into_inner())
+}
+
 pub fn read_pdf_pages(
     input: &ReadPdfPagesInput,
     should_cancel: &dyn Fn() -> bool,
 ) -> io::Result<PdfPagesOutput> {
-    let path = crate::file_ops::normalize_read_path(&input.path)?;
+    check_cancel(should_cancel)?;
+    if let Some([left, top, right, bottom]) = input.region {
+        if left >= right || top >= bottom || right > 1000 || bottom > 1000 {
+            return Err(invalid_input(
+                "region needs 0 <= left < right <= 1000 and 0 <= top < bottom <= 1000",
+            ));
+        }
+    }
+    let source = crate::file_ops::normalize_read_path(&input.path)?;
+    let is_office = source
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("docx") || e.eq_ignore_ascii_case("pptx"));
+    if input.embedded {
+        if !is_office {
+            return Err(invalid_input("embedded requires DOCX or PPTX"));
+        }
+        return office::embedded(&source, input, should_cancel);
+    }
+    let work_dir = tempfile::tempdir()?;
+    let (path, converter) = if is_office {
+        let (path, engine) = office::preview(&source, work_dir.path(), should_cancel)?;
+        (path, Some(engine))
+    } else {
+        (source.clone(), None)
+    };
     ensure_pdf(&path)?;
     let dpi = input.dpi.unwrap_or(DEFAULT_DPI).clamp(MIN_DPI, MAX_DPI);
     let page_count = count_pages(&path);
     let requested = match input.pages.as_deref().map(str::trim) {
         Some(spec) if !spec.is_empty() => parse_page_spec(spec)?,
-        _ => (1..=page_count.unwrap_or(MAX_PDF_PAGES_PER_CALL).min(MAX_PDF_PAGES_PER_CALL)).collect(),
+        _ => (1..=page_count
+            .unwrap_or(MAX_PDF_PAGES_PER_CALL)
+            .min(MAX_PDF_PAGES_PER_CALL))
+            .collect(),
     };
     let mut warnings = Vec::new();
+    if let Some(region) = input.region {
+        warnings.push(format!("Cropped view only: {region:?} per 1000."));
+    }
+    if let Some(engine) = converter {
+        warnings.push(format!(
+            "Preview via {engine}; fonts, pagination and slide layout may differ in Office/WPS."
+        ));
+    }
     let mut in_range = requested.clone();
     if let Some(count) = page_count {
         let missing = requested.iter().filter(|page| **page > count).count();
         in_range.retain(|page| *page <= count);
         if missing > 0 {
-            warnings.push(format!("The document has {count} pages; {missing} requested page(s) beyond it were skipped."));
+            warnings.push(format!(
+                "The document has {count} pages; {missing} requested page(s) beyond it were skipped."
+            ));
         }
         if in_range.is_empty() {
             return Err(invalid_input(format!(
@@ -101,17 +186,55 @@ pub fn read_pdf_pages(
             )));
         }
     }
-    let pages = in_range.iter().copied().take(MAX_PDF_PAGES_PER_CALL).collect::<Vec<_>>();
-    let remaining_pages = (in_range.len() > pages.len())
-        .then(|| format_page_list(&in_range[pages.len()..]));
+    let pages = in_range
+        .iter()
+        .copied()
+        .take(MAX_PDF_PAGES_PER_CALL)
+        .collect::<Vec<_>>();
+    let remaining_pages =
+        (in_range.len() > pages.len()).then(|| format_page_list(&in_range[pages.len()..]));
 
-    let work_dir = TempDir::create()?;
-    let rendered = render_pages(&path, &pages, dpi, input.ocr, work_dir.path(), should_cancel)?;
+    let rendered = render_pages(
+        &path,
+        &pages,
+        dpi,
+        input.ocr && input.region.is_none() && !ocr::has_custom_engine(),
+        work_dir.path(),
+        should_cancel,
+    )?;
     warnings.extend(rendered.warnings);
     let mut ocr_engine = rendered.ocr_engine;
+    let mut batch = if input.ocr && input.region.is_none() {
+        match recognize_bundled_batch(&rendered.pages, should_cancel) {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+            Err(error) => {
+                warnings.push(format!(
+                    "OCR batch unavailable; using per-page fallback: {error}"
+                ));
+                Default::default()
+            }
+        }
+    } else {
+        Default::default()
+    };
     let mut output_pages = Vec::new();
     for page in rendered.pages {
-        let bytes = std::fs::read(&page.image)?;
+        check_cancel(should_cancel)?;
+        if std::fs::metadata(&page.image)?.len() > 32 * 1024 * 1024 {
+            warnings.push(format!(
+                "Page {} too large; retry at lower dpi.",
+                page.number
+            ));
+            continue;
+        }
+        let mut bytes = std::fs::read(&page.image)?;
+        if let Some(region) = input.region {
+            bytes = crop_image(&bytes, region)?;
+            if input.ocr {
+                std::fs::write(&page.image, &bytes)?;
+            }
+        }
         if bytes.len() > MAX_PAGE_IMAGE_BYTES {
             warnings.push(format!(
                 "Page {} rendered to {} bytes, over the image limit; retry it with a lower dpi.",
@@ -120,21 +243,25 @@ pub fn read_pdf_pages(
             ));
             continue;
         }
+        let mut ocr_boxes = Vec::new();
         let mut ocr_text = page.ocr_text;
         if input.ocr && ocr_text.is_none() {
-            match tesseract_ocr(&page.image, should_cancel) {
-                Ok(text) => {
-                    ocr_engine.get_or_insert_with(|| "tesseract".to_string());
-                    ocr_text = Some(text);
-                }
-                Err(error) => warnings.push(format!("OCR for page {} unavailable: {error}", page.number)),
-            }
+            ocr_text = recognize_or_warn(
+                &page.image,
+                batch.remove(&page.number),
+                page.number,
+                should_cancel,
+                &mut ocr_engine,
+                &mut ocr_boxes,
+                &mut warnings,
+            )?;
         }
         output_pages.push(RenderedPdfPage {
             page: page.number,
             media_type: "image/png".to_string(),
             bytes: bytes.len(),
             base64: BASE64_STANDARD.encode(&bytes),
+            ocr_boxes,
             ocr_text: ocr_text.map(|text| collapse_cjk_spaces(&text)),
         });
     }
@@ -146,7 +273,7 @@ pub fn read_pdf_pages(
     }
     Ok(PdfPagesOutput {
         kind: OUTPUT_KIND.to_string(),
-        file_path: path.to_string_lossy().into_owned(),
+        file_path: source.to_string_lossy().into_owned(),
         page_count: rendered.page_count.or(page_count),
         renderer: rendered.renderer,
         dpi,
@@ -188,7 +315,11 @@ pub fn lift_pdf_page_media(tool_name: &str, output: ToolOutput) -> ToolOutput {
 }
 
 fn pdf_pages_summary(output: &PdfPagesOutput) -> String {
-    let numbers = output.pages.iter().map(|page| page.page).collect::<Vec<_>>();
+    let numbers = output
+        .pages
+        .iter()
+        .map(|page| page.page)
+        .collect::<Vec<_>>();
     let mut summary = format!(
         "Rendered page(s) {} of `{}`{} at {} dpi with {}. The page images are attached to this result in that order; read them directly.",
         format_page_list(&numbers),
@@ -200,6 +331,9 @@ fn pdf_pages_summary(output: &PdfPagesOutput) -> String {
         output.dpi,
         output.renderer,
     );
+    if output.renderer == office::EMBEDDED {
+        summary = format!("Original embedded image(s) {} of {} from `{}`; not rendered pages. Office cropping and overlays are not applied.", format_page_list(&numbers), output.page_count.unwrap_or(0), output.file_path);
+    }
     if let Some(remaining) = &output.remaining_pages {
         summary.push_str(&format!(
             "\nNot rendered in this call (limit {MAX_PDF_PAGES_PER_CALL} pages): {remaining}. Request them in a further call if they are needed."
@@ -219,8 +353,28 @@ fn pdf_pages_summary(output: &PdfPagesOutput) -> String {
             output.ocr_engine.as_deref().unwrap_or("ocr")
         ));
         for (page, text) in ocr_pages {
-            let text = if text.trim().is_empty() { "(no text recognized)" } else { text.trim() };
+            let text = if text.trim().is_empty() {
+                "(no text recognized)"
+            } else {
+                text.trim()
+            };
             summary.push_str(&format!("\n\n--- Page {page} OCR ---\n{text}"));
+        }
+    }
+    for page in &output.pages {
+        if page.ocr_boxes.is_empty() {
+            continue;
+        }
+        summary.push_str(&format!(
+            "\nPage {} OCR boxes in text order [x,y,w,h pixels, confidence/1000]:",
+            page.page
+        ));
+        for b in page.ocr_boxes.iter().take(120) {
+            let [x, y, w, h] = b.xywh;
+            summary.push_str(&format!(" [{x},{y},{w},{h},{}]", b.confidence_milli));
+        }
+        if page.ocr_boxes.len() > 120 {
+            summary.push_str(" [boxes truncated]");
         }
     }
     summary
@@ -253,7 +407,11 @@ fn count_pages(path: &Path) -> Option<usize> {
 
 pub(crate) fn parse_page_spec(spec: &str) -> io::Result<Vec<usize>> {
     let mut pages = BTreeSet::new();
-    for part in spec.split([',', '，', ';', ' ']).map(str::trim).filter(|part| !part.is_empty()) {
+    for part in spec
+        .split([',', '，', ';', ' '])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
         let (start, end) = match part.split_once(['-', '–', '~']) {
             Some((start, end)) => (parse_page_number(start)?, parse_page_number(end)?),
             None => {
@@ -270,7 +428,9 @@ pub(crate) fn parse_page_spec(spec: &str) -> io::Result<Vec<usize>> {
         pages.extend(start..=end);
     }
     if pages.is_empty() {
-        return Err(invalid_input("pages must name at least one page, such as \"1-4\""));
+        return Err(invalid_input(
+            "pages must name at least one page, such as \"1-4\"",
+        ));
     }
     Ok(pages.into_iter().collect())
 }
@@ -284,17 +444,23 @@ fn parse_page_number(value: &str) -> io::Result<usize> {
     }
 }
 
-pub(crate) fn format_page_list(pages: &[usize]) -> String {
+pub fn format_page_list(pages: &[usize]) -> String {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for &page in pages {
         match ranges.last_mut() {
-            Some((_, end)) if *end + 1 == page => *end = page,
+            Some((_, end)) if end.checked_add(1) == Some(page) => *end = page,
             _ => ranges.push((page, page)),
         }
     }
     ranges
         .into_iter()
-        .map(|(start, end)| if start == end { start.to_string() } else { format!("{start}-{end}") })
+        .map(|(start, end)| {
+            if start == end {
+                start.to_string()
+            } else {
+                format!("{start}-{end}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -355,6 +521,12 @@ fn render_pages(
         Ok(result) => return Ok(result),
         Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
         Err(error) => failures.push(format!("Windows PDF renderer: {error}")),
+    }
+    #[cfg(target_os = "macos")]
+    match ocr::render_mac(path, pages, dpi, out_dir, should_cancel) {
+        Ok(result) => return Ok(result),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+        Err(error) => failures.push(format!("PDFKit: {error}")),
     }
     #[cfg(not(windows))]
     let _ = ocr;
@@ -428,7 +600,7 @@ foreach ($token in ($env:SOMNIQ_PDF_PAGES -split ',')) {
   $stream = Await ($output.OpenAsync([Windows.Storage.FileAccessMode]::ReadWrite)) ([Windows.Storage.Streams.IRandomAccessStream])
   AwaitAction ($page.RenderToStreamAsync($stream, $options))
   'PAGE ' + $number + ' ' + $name
-  if ($null -ne $ocr) {
+  if ($null -ne $ocr) { try {
     $stream.Seek(0)
     $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
     $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
@@ -436,7 +608,7 @@ foreach ($token in ($env:SOMNIQ_PDF_PAGES -split ',')) {
     $lines = @($result.Lines | ForEach-Object { $_.Text }) -join "`n"
     'OCR ' + $number + ' ' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($lines))
     $bitmap.Dispose()
-  }
+  } catch { 'OCRFAILED ' + $number } }
   $stream.Dispose()
   $page.Dispose()
 }
@@ -464,7 +636,14 @@ fn render_with_windows(
         .env("SOMNIQ_PDF_OUT", out_dir)
         .env("SOMNIQ_PDF_DPI", dpi.to_string())
         .env("SOMNIQ_PDF_OCR", if ocr { "1" } else { "0" })
-        .env("SOMNIQ_PDF_PAGES", pages.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+        .env(
+            "SOMNIQ_PDF_PAGES",
+            pages
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
     let stdout = run_renderer(&mut command, "Windows PDF renderer", should_cancel)?;
     let mut result = RenderResult {
         renderer: "the Windows PDF renderer".to_string(),
@@ -477,13 +656,23 @@ fn render_with_windows(
         let mut fields = line.trim().splitn(3, ' ');
         match (fields.next(), fields.next(), fields.next()) {
             (Some("PAGECOUNT"), Some(count), _) => result.page_count = count.parse().ok(),
+            (Some("OCRFAILED"), Some(n), _) => result
+                .warnings
+                .push(format!("Windows OCR failed on page {n}")),
             (Some("OCRMISSING"), _, _) => {
                 result.ocr_engine = None;
-                result.warnings.push("Windows OCR has no language pack for the user's profile languages.".to_string());
+                result.warnings.push(
+                    "Windows OCR has no language pack for the user's profile languages."
+                        .to_string(),
+                );
             }
             (Some("PAGE"), Some(number), Some(name)) => {
                 if let Ok(number) = number.parse() {
-                    result.pages.push(RenderedPage { number, image: out_dir.join(name), ocr_text: None });
+                    result.pages.push(RenderedPage {
+                        number,
+                        image: out_dir.join(name),
+                        ocr_text: None,
+                    });
                 }
             }
             (Some("OCR"), Some(number), encoded) => {
@@ -519,11 +708,24 @@ fn render_with_pdftoppm(
         let prefix = out_dir.join(format!("page-{page}"));
         let mut command = crate::hidden_command("pdftoppm");
         command
-            .args(["-f", &page.to_string(), "-l", &page.to_string(), "-r", &dpi.to_string(), "-png", "-singlefile"])
+            .args([
+                "-f",
+                &page.to_string(),
+                "-l",
+                &page.to_string(),
+                "-r",
+                &dpi.to_string(),
+                "-png",
+                "-singlefile",
+            ])
             .arg(path)
             .arg(&prefix);
         run_renderer(&mut command, "pdftoppm", should_cancel)?;
-        rendered.push(RenderedPage { number: page, image: prefix.with_extension("png"), ocr_text: None });
+        rendered.push(RenderedPage {
+            number: page,
+            image: prefix.with_extension("png"),
+            ocr_text: None,
+        });
     }
     Ok(RenderResult {
         renderer: "Poppler pdftoppm".to_string(),
@@ -551,7 +753,11 @@ fn render_with_mutool(
             .arg(path)
             .arg(page.to_string());
         run_renderer(&mut command, "mutool", should_cancel)?;
-        rendered.push(RenderedPage { number: page, image, ocr_text: None });
+        rendered.push(RenderedPage {
+            number: page,
+            image,
+            ocr_text: None,
+        });
     }
     Ok(RenderResult {
         renderer: "MuPDF mutool".to_string(),
@@ -568,7 +774,11 @@ fn tesseract_ocr(image: &Path, should_cancel: &dyn Fn() -> bool) -> io::Result<S
         let mut command = crate::hidden_command("tesseract");
         command.arg(image).arg("stdout").args(["-l", languages]);
         match run_renderer(&mut command, "tesseract", should_cancel) {
-            Ok(stdout) => return Ok(crate::file_ops::decode_process_text(&stdout).trim().to_string()),
+            Ok(stdout) => {
+                return Ok(crate::file_ops::decode_process_text(&stdout)
+                    .trim()
+                    .to_string())
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => last_error = Some(error),
         }
@@ -582,7 +792,10 @@ fn run_renderer(
     should_cancel: &dyn Fn() -> bool,
 ) -> io::Result<Vec<u8>> {
     if should_cancel() {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted by user"));
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "interrupted by user",
+        ));
     }
     let output = crate::run_managed_command_with_cancel(
         command,
@@ -592,7 +805,10 @@ fn run_renderer(
         should_cancel,
     )?;
     if output.interrupted {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted by user"));
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "interrupted by user",
+        ));
     }
     if output.timed_out {
         return Err(io::Error::new(
@@ -600,10 +816,16 @@ fn run_renderer(
             format!("{label} timed out after {}s", RENDER_TIMEOUT.as_secs()),
         ));
     }
+    if output.output_truncated {
+        return Err(io::Error::other(format!("{label} output exceeded limit")));
+    }
     if !output.status.success() {
         let stderr = crate::file_ops::decode_process_text(&output.stderr);
         let detail = stderr.trim().lines().last().unwrap_or("").trim();
-        return Err(io::Error::other(format!("{label} exited with {}: {detail}", output.status)));
+        return Err(io::Error::other(format!(
+            "{label} exited with {}: {detail}",
+            output.status
+        )));
     }
     Ok(output.stdout)
 }
@@ -612,26 +834,14 @@ fn invalid_input(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn create() -> io::Result<Self> {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos());
-        let path = std::env::temp_dir().join(format!("somniq-pdf-pages-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+fn check_cancel(cancel: &dyn Fn() -> bool) -> io::Result<()> {
+    if cancel() {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "interrupted by user",
+        ))
+    } else {
+        Ok(())
     }
 }
 

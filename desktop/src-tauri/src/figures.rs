@@ -226,6 +226,11 @@ pub async fn figures_connections(
     .map_err(|e| e.to_string())?
 }
 
+/// A figure's generated image is only an SVG reconstruction reference and must
+/// stay under `store::MAX_SOURCE_BYTES`; a true 4K PNG can exceed it after the
+/// paid request. Mirrors `FIGURE_MAX_IMAGE_PIXELS` in `desktop/src/imageModels.ts`.
+const FIGURE_MAX_IMAGE_PIXELS: u64 = 2048 * 2048;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrepareInput {
@@ -239,6 +244,12 @@ pub struct PrepareInput {
     model: Option<String>,
     reviewer_model: Option<String>,
     image_model: Option<String>,
+    /// Requested generation size; omitted uses the Settings default.
+    #[serde(default)]
+    image_size: Option<String>,
+    /// Requested quality; omitted uses the Settings default.
+    #[serde(default)]
+    image_quality: Option<String>,
     #[serde(default)]
     confirmed_raster: Option<continuation::ConfirmedRaster>,
 }
@@ -287,16 +298,34 @@ pub async fn figures_prepare(app: AppHandle, input: PrepareInput) -> Result<Figu
             continuation::validate_source(&workspace, reference, source.as_ref().ok_or("A continuation requires an imported image")?)?;
         }
         let now = runtime::now_iso8601();
-        let image_identity = if input.source_mode == "generate" {
-            Some(
-                crate::image_api::prepare_figure_image(
-                    "Executor prompt pending".into(),
-                    input.image_model.clone().filter(|model| !model.trim().is_empty()),
-                )?
-                .identity,
-            )
+        let (image_identity, image_size, image_quality) = if input.source_mode == "generate" {
+            let settings = crate::image_api::somni_image_settings();
+            let size = input
+                .image_size
+                .clone()
+                .map(|size| size.trim().to_string())
+                .filter(|size| !size.is_empty())
+                .unwrap_or_else(|| settings.size.clone());
+            let quality = input
+                .image_quality
+                .clone()
+                .map(|quality| quality.trim().to_string())
+                .filter(|quality| !quality.is_empty())
+                .unwrap_or_else(|| settings.quality.clone());
+            if api::parse_image_size(&size).is_some_and(|(w, h)| u64::from(w) * u64::from(h) > FIGURE_MAX_IMAGE_PIXELS) {
+                return Err(runtime::ui_lang::tr_static("科研绘图的参考图最高 2K：它只用于重建 SVG，4K 原图还可能超过 10 MB 的参考图上限。", "Figure reference images go up to 2K: they only guide the SVG rebuild, and a 4K original can exceed the 10 MB reference limit.", "Las imágenes de referencia de figuras llegan hasta 2K: solo guían la reconstrucción del SVG y un original 4K puede superar el límite de 10 MB.").into());
+            }
+            // Preparing validates the size against the chosen model before any
+            // paid request, and freezes it with the task like the model itself.
+            let prepared = crate::image_api::prepare_figure_image(
+                "Executor prompt pending".into(),
+                input.image_model.clone().filter(|model| !model.trim().is_empty()),
+                Some(size.clone()),
+                Some(quality.clone()),
+            )?;
+            (Some(prepared.identity), Some(size), Some(quality))
         } else {
-            None
+            (None, None, None)
         };
         let run = FigureRun {
             schema_version: 1,
@@ -313,6 +342,8 @@ pub async fn figures_prepare(app: AppHandle, input: PrepareInput) -> Result<Figu
             executor: executor.identity,
             reviewer: reviewer.figure_identity(),
             image_identity,
+            image_size,
+            image_quality,
             raster_versions: vec![],
             pending_raster_edit: None,
             source_raster: None,
@@ -680,6 +711,8 @@ fn process(
                 run.image_identity
                     .as_ref()
                     .map(|identity| identity.model.clone()),
+                run.image_size.clone(),
+                run.image_quality.clone(),
             )?;
             if Some(&prepared.identity) != run.image_identity.as_ref() {
                 return Err(

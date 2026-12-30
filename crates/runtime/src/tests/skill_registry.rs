@@ -86,3 +86,14 @@ fn merged_patent_stages_redirect_to_their_new_stage() {
     // The orchestrator keeps its own identity — it is not an alias of anything.
     assert!(registered_skill("patent-pipeline").is_none());
 }
+
+#[test]
+fn paper_poster_alias_resolves_to_paper_poster_html() {
+    let resolution = registered_skill("paper-poster").expect("paper-poster alias");
+    assert_eq!(resolution.canonical_name, "paper-poster-html");
+    assert_eq!(resolution.lifecycle, SkillLifecycle::Active);
+    assert_eq!(
+        activated_canonical_skill_name("paper-poster"),
+        Some("paper-poster-html")
+    );
+}

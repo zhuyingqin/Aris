@@ -98,26 +98,6 @@ export function deferHeavyUiWork(callback: () => void): () => void {
 }
 
 export type ContextOverride = { tokens: number; anchor: number };
-export type ContextNotice = {
-  kind: "warning" | "compacted";
-  sessionId: string;
-  message: string;
-  detail?: string;
-  createdAt: number;
-};
-
-// The ContextRing's "used" value. When an authoritative backend count is pinned
-// (after each turn via the chat-done event with real API prompt_tokens), use it
-// directly — no local estimate stacking, which diverges from the backend's
-// compact_context_history truncation. Falls back to a transcript estimate only
-// before the first turn completes.
-export function ringTokens(turns: ChatTurn[], override: ContextOverride | undefined): number {
-  return override ? override.tokens : estimateTokens(turns);
-}
-
-export function formatCompactTokens(tokens: number): string {
-  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
-}
 
 function hasRenderableBlock(turn: ChatTurn) {
   return turn.blocks.some((block) => {
@@ -140,8 +120,13 @@ function thinkingFallbackText(blocks: ChatBlock[]): string {
 }
 
 export function completedAssistantBlocks(turn: ChatTurn, reply: string): ChatBlock[] {
+  // Streaming text may contain progress, a rejected draft or an automatic
+  // continuation. Only the backend knows which fragments form the delivery.
+  if (reply.trim()) {
+    const retained = turn.blocks.filter((block) => block.kind !== "text");
+    return [...retained, { kind: "text", text: reply }];
+  }
   if (textBlocksHaveContent(turn.blocks)) return turn.blocks;
-  if (reply.trim()) return [...turn.blocks, { kind: "text", text: reply }];
 
   const fallback = thinkingFallbackText(turn.blocks);
   if (fallback) {
@@ -226,12 +211,22 @@ export async function outgoingMessage(text: string, attachments: ChatAttachment[
       const location = attachment.path
         ? `${attachment.name}; local path: ${attachment.path}`
         : attachment.name;
+      const image = await imageInputFromAttachment(attachment).catch(() => null);
+      if (!image) {
+        sections.push(`[Attached image: ${location}]\n${attachment.content || "(Image could not be loaded from the project attachment.)"}`);
+        continue;
+      }
       sections.push(
         `[Attached image: ${location}]\nThe image is included directly in this message. Inspect it directly instead of searching the workspace for it.${attachment.path ? " Use the local path only when a tool requires a file path." : ""}`,
       );
-      const image = await imageInputFromAttachment(attachment).catch(() => null);
-      if (image) images.push(image);
-      else sections.push(attachment.content ?? "(Image could not be loaded from the project attachment.)");
+      images.push(image);
+      continue;
+    }
+    // Use the saved document directly: structured/binary reads have no plain file.content.
+    // Inlining the first 500 lines here would pre-pay both reads, and could
+    // make a partial table look complete. Preserve explicitly supplied text.
+    if (attachment.path && /\.(csv|json|docx|pptx|pdf)$/i.test(attachment.path) && attachment.content == null) {
+      sections.push(`[Attached file: ${attachment.path}]`);
       continue;
     }
     let content = attachment.content;

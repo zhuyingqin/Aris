@@ -14,6 +14,7 @@ function verdictLabel(result: IndependentReviewResult, language: Language) {
 }
 
 function phaseLabel(state: IndependentReviewState, language: Language) {
+  if (state.phase === "paused") return language === "cn" ? "修订已暂停" : language === "es" ? "Revisión en pausa" : "Revision paused";
   if (language === "cn") {
     if (state.phase === "reviewing") return "独立审查中";
     if (state.phase === "revising") return `Executor 修订中 ${state.revision}/${state.maxRevisions}`;

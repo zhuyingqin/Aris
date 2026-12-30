@@ -1,319 +1,132 @@
 ---
 name: experiment-bridge
-description: "Workflow 1.5: Bridge between idea discovery and auto review. Reads EXPERIMENT_PLAN.md, implements experiment code, deploys to GPU, collects initial results. Use when user says \"实现实验\", \"implement experiments\", \"bridge\", \"从计划到跑实验\", \"deploy the plan\", or has an experiment plan ready to execute."
+description: "Workflow 1.5: implement EXPERIMENT_PLAN.md, review the code, run it, collect initial results. Use when user says \"实现实验\", \"implement experiments\", \"从计划到跑实验\", \"deploy the plan\"."
 argument-hint: [experiment-plan-path-or-topic]
 allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, LlmReview, Agent, Skill
 ---
 
 # Workflow 1.5: Experiment Bridge
 
-Implement and deploy experiments from plan: **$ARGUMENTS**
-
-## Overview
-
-This skill bridges Workflow 1 (idea discovery + method refinement) and Workflow 2 (auto review loop). It takes the experiment plan and turns it into running experiments with initial results.
+Implement and run experiments from plan: **$ARGUMENTS**
 
 ```
-Workflow 1 output:                    This skill:                                    Workflow 2 input:
-refine-logs/EXPERIMENT_PLAN.md   →   implement → reviewer review → deploy → collect → initial results ready
-refine-logs/EXPERIMENT_TRACKER.md     code        (cross-model)    /run-experiment     for /auto-review-loop
+refine-logs/EXPERIMENT_PLAN.md  →  implement → code review → sanity → deploy → collect  →  /auto-review-loop
+refine-logs/EXPERIMENT_TRACKER.md            (LlmReview)    (/run-experiment, /monitor-experiment)
 refine-logs/FINAL_PROPOSAL.md
 ```
 
+Deployment and monitoring details live in `/run-experiment` and `/monitor-experiment`; this skill decides what to run and when.
+
 ## Constants
 
-- **CODE_REVIEW = true** — the reviewer reviews experiment code before deployment. Catches logic bugs before wasting GPU hours. Set `false` to skip.
-- **AUTO_DEPLOY = true** — Automatically deploy experiments after implementation + review. Set `false` to manually inspect code before deploying.
-- **SANITY_FIRST = true** — Run the sanity-stage experiment first (smallest, fastest) before launching the rest. Catches setup bugs early.
-- **MAX_PARALLEL_RUNS = 4** — Maximum number of experiments to deploy in parallel (limited by available GPUs).
-- **BASE_REPO = false** — GitHub repo URL to use as base codebase. When set, clone the repo first and implement experiments on top of it. When `false` (default), write code from scratch or reuse existing project files.
-- **COMPACT = false** — When `true`, (1) read `idea-stage/IDEA_CANDIDATES.md` instead of full `idea-stage/IDEA_REPORT.md` if available, (2) append experiment results to `EXPERIMENT_LOG.md` after collection.
+- **CODE_REVIEW = true** — the reviewer checks experiment code before any GPU time is spent.
+- **AUTO_DEPLOY = true** — deploy after implementation + review. `false` → stop at the deploy checkpoint and end the turn until the user replies.
+- **SANITY_FIRST = true** — run the smallest sanity experiment before the rest.
+- **MAX_PARALLEL_RUNS = 4** — bounded by free GPUs.
+- **BASE_REPO = false** — a GitHub URL to clone into `base_repo/` and build on; otherwise reuse project code or write from scratch.
+- **COMPACT = false** — read `idea-stage/IDEA_CANDIDATES.md` instead of the full report, and append results to `EXPERIMENT_LOG.md`.
 
 > Override: `/experiment-bridge "EXPERIMENT_PLAN.md" — compact: true, base repo: https://github.com/org/project`
 
 ## Inputs
 
-This skill expects one or more of:
-
-1. **`refine-logs/EXPERIMENT_PLAN.md`** (best) — claim-driven experiment roadmap from `/experiment-plan`
-2. **`refine-logs/EXPERIMENT_TRACKER.md`** — run-by-run execution table
-3. **`refine-logs/FINAL_PROPOSAL.md`** — method description for implementation context
-4. **`idea-stage/IDEA_CANDIDATES.md`** — compact idea summary (preferred when `COMPACT: true`) *(fall back to `./IDEA_CANDIDATES.md` if not found)*
-5. **`idea-stage/IDEA_REPORT.md`** — full brainstorm output *(fall back to `./IDEA_REPORT.md` if not found)*
-
-If none exist, ask the user what experiments to implement.
+`refine-logs/EXPERIMENT_PLAN.md` (best), `refine-logs/EXPERIMENT_TRACKER.md`, `refine-logs/FINAL_PROPOSAL.md`, `idea-stage/IDEA_CANDIDATES.md` or `idea-stage/IDEA_REPORT.md` (fall back to the project root). If none exist, ask the user what to implement.
 
 ## Workflow
 
-### Phase 1: Parse the Experiment Plan
+### Phase 1: Parse the plan
 
-Read `EXPERIMENT_PLAN.md` and extract:
+Extract the milestone order (sanity → baseline → main → ablation → polish); per block the dataset/split, compared systems, metrics, setup (backbone, hyperparameters, seeds), success criterion and MUST-RUN vs NICE-TO-HAVE; the GPU-hour budget; and from `FINAL_PROPOSAL.md` exactly what to implement. Report milestone count, must-run/nice-to-have counts and estimated GPU-hours, then continue.
 
-1. **Run order and milestones** — which experiments run first (sanity → baseline → main → ablation → polish)
-2. **For each experiment block:**
-   - Dataset / split / task
-   - Compared systems and variants
-   - Metrics to compute
-   - Setup details (backbone, hyperparameters, seeds)
-   - Success criterion
-   - Priority (MUST-RUN vs NICE-TO-HAVE)
-3. **Compute budget** — total estimated GPU-hours
-4. **Method details** from `FINAL_PROPOSAL.md` — what exactly to implement
+**Research contract:** if `idea-stage/docs/research_contract.md` is missing (idea chosen outside `/idea-discovery`, or an older run), write it now from the selected idea and the plan: problem, method thesis, claims with their success criteria, datasets and metrics, budget. `/result-to-claim` and `/ablation-planner` read it as the claims source.
 
-Present a brief summary:
+### Phase 2: Implement
 
-```
-📋 Experiment plan loaded:
-- Milestones: [N] (sanity → baseline → main → ablation)
-- Must-run experiments: [N]
-- Nice-to-have: [N]
-- Estimated GPU-hours: [X]
+With `BASE_REPO`, `git clone <BASE_REPO> base_repo/`, read its README and entry points, and extend it.
 
-Proceeding to implementation.
-```
+For each milestone in order:
+1. Reuse existing scripts, models and loaders; extend, don't duplicate.
+2. Write what's missing: training scripts with every hyperparameter in argparse, evaluation computing the planned metrics, data loading, baselines, fixed controllable seeds, results saved as JSON/CSV, logging (W&B if configured).
+3. **Evaluation uses the dataset's ground truth** — never another model's output — and the same ground truth for every method; use the benchmark's official eval script when one exists.
+4. Self-check: plan hyperparameters all exposed, seeds fixed, results parseable, code matches `FINAL_PROPOSAL.md`.
 
-### Phase 2: Implement Experiment Code
-
-**If `BASE_REPO` is set** — clone the repo first:
-```bash
-git clone <BASE_REPO> base_repo/
-# Read the repo's README, understand its structure, find entry points
-# Implement experiments by modifying/extending this codebase
-```
-
-For each milestone (in order), write the experiment scripts:
-
-1. **Check existing code** — scan the project (or cloned `base_repo/`) for existing experiment scripts, model code, data loaders. Reuse as much as possible.
-
-2. **Implement missing pieces:**
-   - Training scripts with proper argparse (all hyperparameters configurable)
-   - Evaluation scripts computing the specified metrics
-   - Data loading / preprocessing if needed
-   - Baseline implementations if not already present
-   - Fixed random seeds for reproducibility
-   - Results saved to JSON/CSV for later analysis
-   - Proper logging (wandb if configured in CLAUDE.md)
-
-3. **Follow the plan's run order** — implement sanity-stage experiments first, then baselines, then main method, then ablations.
-
-4. **Self-review before deploying:**
-   - Are all hyperparameters from EXPERIMENT_PLAN.md reflected in argparse?
-   - Is the random seed fixed and controllable?
-   - Are results saved in a parseable format (JSON/CSV)?
-   - Does the code match FINAL_PROPOSAL.md's method description?
-
-### Phase 2.5: Cross-Model Code Review (when CODE_REVIEW = true)
-
-**Skip this step if `CODE_REVIEW` is `false`.**
-
-Before deploying, send the experiment code to the reviewer for review:
+### Phase 2.5: Code review (CODE_REVIEW = true)
 
 ```
 LlmReview:
   prompt: |
-    Review the following experiment implementation for correctness.
+    Review this experiment implementation for correctness.
+    ## Plan: [key sections of EXPERIMENT_PLAN.md]
+    ## Method: [from FINAL_PROPOSAL.md]
+    ## Code: [project-relative paths of the experiment scripts]
 
-    ## Experiment Plan:
-    [paste key sections from EXPERIMENT_PLAN.md]
+    Check: (1) the code implements the described method; (2) every planned hyperparameter
+    is reflected; (3) logic bugs — wrong loss, data split, missing eval; (4) metrics computed
+    correctly; (5) evaluation uses dataset ground truth, not another model's output;
+    (6) OOM risk, numerical instability, missing seeds.
 
-    ## Method Description:
-    [paste from FINAL_PROPOSAL.md]
-
-    ## Implementation:
-    [paste the experiment scripts]
-
-    Check for:
-    1. Does the code correctly implement the method described in the proposal?
-    2. Are all hyperparameters from the plan reflected in the code?
-    3. Are there any logic bugs (wrong loss function, incorrect data split, missing eval)?
-    4. Is the evaluation metric computed correctly?
-    5. **CRITICAL: Does evaluation use the dataset's actual ground truth labels — NOT another model's output as ground truth?** This is a common and severe bug.
-    6. Any potential issues (OOM risk, numerical instability, missing seeds)?
-
-    For each issue found, specify: CRITICAL / MAJOR / MINOR and the exact fix.
+    Report what is actually wrong here, including rare cases this repo really produces.
+    Keep fixes in scope: no speculative machinery (flags, compat layers, wrappers) without
+    a failing path it fixes. Say plainly when something is correct; don't manufacture findings.
+    Label each issue CRITICAL / MAJOR / MINOR with the exact fix.
 ```
 
-**On review results:**
-- **No CRITICAL issues** → proceed to Phase 3
-- **CRITICAL issues found** → fix them, then re-submit for review (max 2 rounds)
-- **`LlmReview` unavailable** → skip silently, proceed to Phase 3 (graceful degradation)
+No CRITICAL → Phase 3. CRITICAL → fix and re-review (max 2 rounds). If `LlmReview` fails, record "code review unavailable" in the tracker and continue.
 
-### Phase 3: Sanity Check (if SANITY_FIRST = true)
+### Phase 3: Sanity run (SANITY_FIRST = true)
 
-Before deploying the full experiment suite, run the sanity-stage experiment:
+Run the sanity experiment via `/run-experiment` and wait for it. Verify the loop runs, metrics are computed and saved, memory is within bounds, and output matches the expected format.
 
-```
-/run-experiment [sanity experiment command]
-```
+Environment failures (access, auth, network, driver, install) follow the stop rule in `/run-experiment` Step 2 and are not fixed by editing training code. For code failures, budget **2 patches** on the same failure, then **up to 2 clean reimplements** (4 total):
 
-Wait for completion. Verify:
-- Training loop runs without errors
-- Metrics are computed and saved correctly
-- GPU memory usage is within bounds
-- Output format matches expectations
+1. Read the traceback, stderr and log files.
+2. Diagnose: OOM → smaller batch or gradient checkpointing; ImportError → install; FileNotFoundError → path or data; CUDA error → GPU availability or model size; NaN → learning rate or preprocessing.
+3. Fix and re-run.
+4. From the second attempt on, send the failing code and full error log to `LlmReview` for a root-cause diagnosis; apply it and re-run.
+5. Two patches failed on the same error → rewrite the failing script cleanly from the plan and research contract. Delete only scripts this phase generated; the plan, tracker, user-authored source, data and results stay.
+6. Budget exhausted, or two reimplements fail the same way → stop and report every attempt and log. Identical failures after clean rebuilds usually mean the plan or environment is wrong; say so.
 
-If sanity fails → **auto-debug before giving up** (max 3 attempts):
+### Phase 4: Deploy
 
-1. **Read the error** — parse traceback, stderr, and log files
-2. **Diagnose** — classify the failure:
-   - OOM → reduce batch size or enable gradient checkpointing
-   - ImportError → install missing package
-   - FileNotFoundError → fix path or download data
-   - CUDA error → check GPU availability, reduce model size
-   - NaN/divergence → reduce learning rate, check data preprocessing
-3. **Fix and re-run** — apply the fix, re-run sanity
-4. **Attempt 2+ still failing? → Get a second opinion**: send the failing code plus the full error log to `LlmReview` and ask for a root-cause diagnosis. An independent reader often spots what the executor missed (wrong tensor shapes, subtle import shadowing, config mismatches). Apply its suggested fix, then re-run.
-   - If `LlmReview` is unavailable, continue with your own diagnosis
-5. **Still failing after 3 attempts?** → stop, report the failure with all attempted fixes and error logs. Do not proceed with broken code.
+**Checkpoint (AUTO_DEPLOY = false):** list each milestone's run count and GPU-hours, the total against budget, and ask whether to deploy; end the turn.
 
-> Never give up on the first failure. Most experiment crashes are fixable without human intervention.
+Deploy milestone by milestone through `/run-experiment` (≥10 jobs or seed grids use its **Batches** section, with per-job status in `EXPERIMENT_TRACKER.md`), up to `MAX_PARALLEL_RUNS` at once, and track with `/monitor-experiment`. Flag any run exceeding 2× its estimated time and move on; warn when GPU-hours approach the plan's budget.
 
-### Phase 4: Deploy Full Experiments
+### Phase 5: Collect results
 
-Deploy experiments following the plan's milestone order. **Route by job count**:
-
-**Small batch (≤5 jobs per milestone)** → use `/run-experiment` directly:
-```
-/run-experiment [experiment commands]
-```
-
-**Large batch (≥10 jobs, multi-seed sweeps, or phase dependencies)** → still `/run-experiment`, but drive it milestone by milestone: launch one wave, wait for it to drain via `/monitor-experiment`, then launch the next. Record per-job status in `EXPERIMENT_TRACKER.md` so a crashed session can resume from the tracker instead of relaunching everything.
-
-For each milestone:
-1. Deploy experiments in parallel (up to MAX_PARALLEL_RUNS for `/run-experiment`)
-2. Use `/monitor-experiment` to track progress
-3. Collect results as experiments complete
-
-**🚦 Checkpoint (if AUTO_DEPLOY = false):**
-
-```
-🔧 Code implementation complete. Ready to deploy:
-
-Milestone 0 (sanity): [status — passed/pending]
-Milestone 1 (baseline): [N experiments, ~X GPU-hours]
-Milestone 2 (main method): [N experiments, ~X GPU-hours]
-Milestone 3 (ablations): [N experiments, ~X GPU-hours]
-
-Total estimated: ~X GPU-hours on [N] GPUs
-
-Deploy now? Or review the code first?
-```
-
-### Phase 5: Collect Initial Results
-
-As experiments complete:
-
-1. **Parse output files** (JSON/CSV/logs) for key metrics
-2. **Training quality check** — if W&B data is available (CLAUDE.md has `wandb: true` and `wandb_project`), invoke `/training-check` to detect NaN, loss divergence, plateaus, or overfitting. If W&B is not configured, skip silently.
-3. **Update `refine-logs/EXPERIMENT_TRACKER.md`** — fill in Status and Notes columns
-4. **Check success criteria** from EXPERIMENT_PLAN.md — did each experiment meet its bar?
-4. **Write initial results summary:**
+1. Parse output files for the key metrics.
+2. If W&B is configured, run `/training-check` on completed or long runs.
+3. Update `refine-logs/EXPERIMENT_TRACKER.md` (status, notes, evidence path).
+4. Check each run against its success criterion.
+5. Write `refine-logs/EXPERIMENT_RESULTS.md`:
 
 ```markdown
 # Initial Experiment Results
-
-**Date**: [today]
-**Plan**: refine-logs/EXPERIMENT_PLAN.md
-
+**Date**: … **Plan**: refine-logs/EXPERIMENT_PLAN.md
 ## Results by Milestone
-
-### M0: Sanity — PASSED
-- [result]
-
+### M0: Sanity — PASSED / FAILED
 ### M1: Baselines
-| Run | System | Key Metric | Status |
-|-----|--------|-----------|--------|
-| R001 | baseline_1 | X.XX | DONE |
-
-### M2: Main Method
-| Run | System | Key Metric | Status |
-|-----|--------|-----------|--------|
-| R003 | our_method | X.XX | DONE |
-
-### M3: Ablations
-...
-
+| Run | System | Key Metric | Evidence file | Status |
+### M2: Main Method …   ### M3: Ablations …
 ## Summary
-- [X/Y] must-run experiments completed
-- Main result: [positive/negative/inconclusive]
-- Ready for /auto-review-loop: [YES/NO]
-
-## Next Step
-→ /auto-review-loop "[topic]"
+- [X/Y] must-run completed; main result: positive / negative / inconclusive
+- Ready for /auto-review-loop: YES / NO
 ```
 
-### Phase 5.5: Write Compact Log (when COMPACT = true)
+**COMPACT = true:** append each completed run to `EXPERIMENT_LOG.md` — run id, timestamp, system, key config, primary metric, verdict, reproduce command.
 
-**Skip entirely if `COMPACT` is `false`.**
+### Phase 5.5: Ablations
 
-Append each completed experiment to `EXPERIMENT_LOG.md`:
-
-```markdown
-## [Run ID] — [timestamp]
-- **System**: [method name]
-- **Config**: [key hyperparameters]
-- **Result**: [primary metric = X.XX]
-- **Verdict**: [positive / negative / inconclusive]
-- **Reproduce**: `python train.py --config configs/run_id.yaml --seed 42`
-```
-
-This structured log survives session recovery — downstream skills read it instead of parsing screen output.
-
-### Phase 5.6: Auto Ablation Planning
-
-After main experiments (M2) complete with positive results, invoke `/ablation-planner` to design ablation studies:
-
-- Read the main results and method description
-- Generate a claim-driven ablation plan: which components to remove, what to compare, expected outcomes
-- Append ablation blocks to `refine-logs/EXPERIMENT_PLAN.md` and `refine-logs/EXPERIMENT_TRACKER.md`
-- If main results are negative or inconclusive, skip ablation planning and note in the summary
-
-If `/ablation-planner` is not available, skip silently — the existing EXPERIMENT_PLAN.md ablation blocks (if any) remain unchanged.
+If the main results (M2) are positive, run `/ablation-planner`; it appends ablation blocks to the plan and tracker. If they are negative or inconclusive, skip and say so in the summary.
 
 ### Phase 6: Handoff
 
-Present final status:
+Report scripts implemented, runs deployed and on how many GPUs, must-run and nice-to-have completion, the main result in one sentence, the results and tracker paths, and the next step `/auto-review-loop "[topic]"`. Release any machine you hold (see `/run-experiment` → Rules).
 
-```
-🔬 Experiment bridge complete:
-- Implemented: [N] experiment scripts
-- Deployed: [N] experiments on [M] GPUs
-- Completed: [X/Y] must-run, [A/B] nice-to-have
-- Main result: [one sentence]
+Follow `../shared-references/output-versioning.md`, `../shared-references/output-manifest.md` and `../shared-references/output-language.md` for all outputs.
 
-Results: refine-logs/EXPERIMENT_RESULTS.md
-Tracker: refine-logs/EXPERIMENT_TRACKER.md
+## Rules
 
-Ready for Workflow 2:
-→ /auto-review-loop "[topic]"
-```
-
-## Output Protocols
-
-> Follow these shared protocols for all output files:
-> - **[Output Versioning Protocol](../shared-references/output-versioning.md)** — write timestamped file first, then copy to fixed name
-> - **[Output Manifest Protocol](../shared-references/output-manifest.md)** — log every output to MANIFEST.md
-> - **[Output Language Protocol](../shared-references/output-language.md)** — respect the project's language setting
-
-## Key Rules
-
-- **CRITICAL — Evaluation must use dataset ground truth.** When writing evaluation scripts, ALWAYS compare model predictions against the dataset's actual ground truth labels/targets — NEVER use another model's output as ground truth. Double-check: (1) ground truth comes from the dataset split, not from a baseline/backbone model, (2) evaluation metrics are computed against the same ground truth for all methods, (3) if the task has official eval scripts, use those.
-- **Follow the plan.** Do not invent experiments not in EXPERIMENT_PLAN.md. If you think something is missing, note it but don't add it.
-- **Sanity first.** Never deploy a full suite without verifying the sanity stage passes.
-- **Reuse existing code.** Scan the project before writing new scripts. Extend, don't duplicate.
-- **Save everything as JSON/CSV.** The auto-review-loop needs parseable results, not just terminal output.
-- **Update the tracker.** `EXPERIMENT_TRACKER.md` should reflect real status after each run completes.
-- **Don't wait forever.** If an experiment exceeds 2x its estimated time, flag it and move on to the next milestone.
-- **Budget awareness.** Track GPU-hours against the plan's budget. Warn if approaching the limit.
-- **Release the machine.** When all experiments on a remote server are done and results are downloaded, kill leftover screen sessions and free the GPUs so the next milestone (or another user) isn't blocked.
-
-## Composing with Other Skills
-
-```
-/idea-discovery "direction"          ← Workflow 1: find + refine + plan
-/experiment-bridge                   ← you are here (Workflow 1.5: implement + deploy)
-/auto-review-loop "topic"            ← Workflow 2: review + iterate
-/paper-writing "NARRATIVE_REPORT.md" ← Workflow 3: write the paper
-
-Or use /research-pipeline for the full end-to-end flow (includes this bridge).
-```
+- Follow the plan. Note missing experiments; don't add them.
+- Never deploy the full suite before the sanity stage passes.
+- The tracker reflects real status after every run.

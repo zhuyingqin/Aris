@@ -74,6 +74,34 @@ impl ManagedJob {
             .collect()
     }
 
+    /// Cap the whole tree's memory and/or lower its scheduling priority.
+    /// Windows enforces the memory cap in the kernel (allocations beyond it
+    /// fail); elsewhere only the priority applies and the caller watches
+    /// memory itself. Returns false when the platform refused.
+    pub(crate) fn set_limits(&self, memory_bytes: Option<u64>, low_priority: bool) -> bool {
+        #[cfg(windows)]
+        {
+            platform::set_limits(&self.handle, memory_bytes, low_priority)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = memory_bytes;
+            !low_priority || platform::lower_group_priority(self.leader)
+        }
+    }
+
+    /// Peak memory committed by the whole tree so far (Windows only).
+    pub(crate) fn peak_memory(&self) -> Option<u64> {
+        #[cfg(windows)]
+        {
+            platform::peak_memory(&self.handle)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
     /// Kill every process in the job, re-parented descendants included.
     pub(crate) fn terminate(&self) {
         #[cfg(windows)]
@@ -92,6 +120,9 @@ mod platform {
     use std::ptr;
 
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_LIMIT_PRIORITY_CLASS: u32 = 0x20;
+    const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x200;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
     const JOB_OBJECT_BASIC_PROCESS_ID_LIST: i32 = 3;
     /// Enough for any plausible dev-server tree; a longer list is truncated
@@ -201,6 +232,46 @@ mod platform {
         (applied != 0).then_some(job)
     }
 
+    /// Replace the job's limits: kill-on-close always, plus a job-wide
+    /// memory cap and below-normal priority for every process in it.
+    pub(super) fn set_limits(job: &JobHandle, memory_bytes: Option<u64>, low_priority: bool) -> bool {
+        // SAFETY: zeroed is a valid all-defaults limit block, as in create_job.
+        let mut limits: ExtendedLimitInformation = unsafe { std::mem::zeroed() };
+        limits.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if low_priority {
+            limits.basic.limit_flags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+            limits.basic.priority_class = BELOW_NORMAL_PRIORITY_CLASS;
+        }
+        if let Some(memory) = memory_bytes {
+            limits.basic.limit_flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            limits.job_memory_limit = usize::try_from(memory).unwrap_or(usize::MAX);
+        }
+        unsafe {
+            SetInformationJobObject(
+                job.0,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                ptr::from_ref(&limits).cast::<c_void>(),
+                u32::try_from(std::mem::size_of::<ExtendedLimitInformation>()).unwrap_or(0),
+            ) != 0
+        }
+    }
+
+    pub(super) fn peak_memory(job: &JobHandle) -> Option<u64> {
+        // SAFETY: the kernel fills the zeroed block of the declared size.
+        let mut limits: ExtendedLimitInformation = unsafe { std::mem::zeroed() };
+        let mut returned = 0_u32;
+        let queried = unsafe {
+            QueryInformationJobObject(
+                job.0,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                ptr::from_mut(&mut limits).cast::<c_void>(),
+                u32::try_from(std::mem::size_of::<ExtendedLimitInformation>()).unwrap_or(0),
+                &raw mut returned,
+            )
+        };
+        (queried != 0).then_some(limits.peak_job_memory_used as u64)
+    }
+
     pub(super) fn assign(job: &JobHandle, child: &Child) -> bool {
         assign_handle(job, child.as_raw_handle())
     }
@@ -276,6 +347,20 @@ mod platform {
             .lines()
             .filter_map(|line| line.trim().parse::<u32>().ok())
             .collect()
+    }
+
+    /// `renice -n 10 -g <leader>`: the whole process group, like the job.
+    pub(super) fn lower_group_priority(leader: u32) -> bool {
+        if leader <= 1 || leader > i32::MAX as u32 {
+            return false;
+        }
+        Command::new("renice")
+            .args(["-n", "10", "-g", &leader.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
     }
 
     pub(super) fn terminate_process_group(leader: u32) {

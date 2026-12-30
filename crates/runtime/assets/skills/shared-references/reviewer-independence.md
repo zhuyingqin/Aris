@@ -1,78 +1,44 @@
 # Reviewer Independence Protocol
 
-## Core Principle
+**Content reaches the reviewer unfiltered. The executor points to files and sets
+the task; the reviewer reads and judges on its own.** If the executor summarizes
+or interprets first, the reviewer judges the executor's framing instead of the
+work, and the correlated blind spots that independent review exists to break come
+back.
 
-**Content must reach the reviewer unfiltered. The executor points to files and sets the review task; the reviewer reads and judges independently.**
+Applies to every `LlmReview` call that critiques, scores, audits or gates work.
 
-Cross-model adversarial collaboration only works if the reviewer forms its own assessment from primary artifacts. If the executor pre-digests, summarizes, or interprets content before passing it to the reviewer, the reviewer is evaluating the executor's framing — not the actual work. This re-introduces the correlated blind spots that heterogeneous review is designed to avoid.
+## May be passed
 
-## What CAN be passed to the reviewer
+- Role and review objective ("review as a NeurIPS reviewer", "score 1-10 on clarity")
+- File paths for the reviewer to read itself
+- Structural metadata ("experiments are in `experiments/`") and venue constraints
+- In a follow-up round: the reviewer's own earlier response, quoted verbatim, and
+  the list of changed files or the diff
 
-- **Role/persona** — e.g., "Review as a NeurIPS-level reviewer"
-- **Review objective** — e.g., "Evaluate publishability", "Check code correctness", "Score 1-10 on clarity"
-- **File paths** — let the reviewer read file contents directly
-- **Structural metadata** — e.g., "The paper has 8 sections", "Experiments are in experiments/"
-- **Venue constraints** — e.g., "ICLR format, 9-page limit"
+## Must not be passed
 
-## What CANNOT be passed (counts as "subjective interference")
+- The executor's summary, paraphrase or extracted key findings
+- The executor's interpretation, conclusions or recommendations
+- Claims about what was fixed ("I fixed X, Y, Z"); give the diff instead
+- Leading questions ("Is this trade-off reasonable?") or assertions of strengths
+- Upstream conclusions presented as settled: when the work rests on an earlier
+  phase's claim, give the path to that artifact and ask the reviewer to check it
 
-- ❌ Executor's summary or paraphrase of file contents
-- ❌ Executor's interpretation of results (e.g., "I think the problem is...", "This suggests...")
-- ❌ Executor's recommendations or conclusions (e.g., "I suggest changing...", "The likely cause is...")
-- ❌ Key findings or bullet points extracted by the executor
-- ❌ Leading questions (e.g., "Is this publishable?", "Is this trade-off reasonable?")
-- ❌ Previous review rounds' feedback or critique (let the reviewer assess the current state fresh)
-- ❌ Executor's description of what was changed since last round (e.g., "I fixed X, Y, Z")
-- ❌ Statements asserting the current approach's strengths
-
-## Why this matters
-
-| With filtering | Without filtering |
-|---|---|
-| Reviewer sees executor's framing | Reviewer sees raw artifacts |
-| Correlated blind spots persist | Genuinely independent assessment |
-| Executor can "coach" favorable review | Review probes real weaknesses |
-| Defeats the purpose of cross-model | Achieves adversarial collaboration |
-
-## Correct pattern
+## Pattern
 
 ```
 LlmReview:
   prompt: |
-    Review the following research project as a senior ML reviewer.
-
-    Files to read:
+    Review this project as a senior ML reviewer. Read the files yourself:
     - Proposal: /path/to/PROPOSAL.md
-    - Experiment results: /path/to/EXPERIMENT_LOG.md
-    - Paper draft: /path/to/paper/main.tex
-    - Code: /path/to/src/
-
-    Please read all files yourself and provide a complete review.
-    Score 1-10 on: novelty, soundness, clarity, significance.
+    - Results: /path/to/EXPERIMENT_LOG.md
+    - Draft: /path/to/paper/main.tex
+    Score 1-10 on novelty, soundness, clarity, significance, with reasons.
 ```
 
-## Incorrect pattern
+Wrong: "The main contribution is a loss that improves by 15%; I noticed the
+ablation is incomplete; here is my summary... Is this publishable?"
 
-```
-LlmReview:
-  prompt: |
-    The main contribution is a new loss function that improves by 15%.
-    However, I noticed the ablation is incomplete.
-    Here's my summary of the key results: [...]
-    Please review whether this is publishable.
-```
-
-## When to apply
-
-This protocol applies to ALL cross-model review calls in ARIS:
-- `/research-review` — paper review
-- `/auto-review-loop` — iterative review
-- `/paper-plan` — outline review
-- `/paper-write` — section review
-- `/paper-figure` — figure quality review
-- `/rebuttal` — stress test
-- Any skill that sends artifacts to `LlmReview`
-
-## Exception
-
-Multi-round review within the SAME thread (a continued reviewer thread) may reference the reviewer's own previous feedback to check resolution — but still must not include executor interpretations of that feedback.
+Experiments follow the same rule (`experiment-integrity.md`); loops follow it at
+their stop gate (`acceptance-gate.md`).

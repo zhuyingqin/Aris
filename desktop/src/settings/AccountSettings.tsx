@@ -30,6 +30,7 @@ interface Props {
   purchaseOpen: boolean;
   onPurchaseOpenChange: (open: boolean) => void;
   onRefreshAccount: () => Promise<void>;
+  renderHeader: (actions: ReactNode) => ReactNode;
   children?: ReactNode;
 }
 
@@ -41,6 +42,7 @@ export default function AccountSettings({
   purchaseOpen,
   onPurchaseOpenChange,
   onRefreshAccount,
+  renderHeader,
   children,
 }: Props) {
   const setError = useStore((state) => state.setError);
@@ -169,34 +171,32 @@ export default function AccountSettings({
   const canGoPrevUsageLogPage = usageLogPage > 1 && !usageLoading;
   const canGoNextUsageLogPage = usageLogPage < usageLogPageCount && !usageLoading;
 
-  return (
-    <div className="sp-account-section sp-account-usage-section">
-      <div className="sp-section-head">
-        <div className="sp-section-head-text">
-          <div className="sp-section-title">{SETTINGS_LAYOUT_COPY[language].accountOverview}</div>
-        </div>
-        <div className="sp-update-actions">
-          {account && hasNativeBackend() && <button className="sp-btn sp-btn-primary" onClick={() => onPurchaseOpenChange(true)} type="button">
-            <SvgIcon name="credit" size={13} />
-            {paidMembership ? tr(language, "会员升级", "Upgrade membership", "Mejorar membresía") : tr(language, "购买会员", "Buy membership", "Comprar membresía")}
-          </button>}
-          <button className="sp-btn sp-btn-secondary" onClick={refreshUsage} disabled={accountPageRefreshing} type="button">
-            <SvgIcon name={accountPageRefreshing ? "spinner" : "refresh"} size={13} />
-            {accountPageRefreshing ? copy.authRefreshing : copy.authRefresh}
-          </button>
-          {account && <button className="sp-btn sp-btn-secondary" onClick={() => void openExternalUrl(changePasswordUrl(language))} type="button">
-            <SvgIcon name="shieldCheck" size={13} />
-            {copy.authChangePassword}
-          </button>}
-          <button className="sp-btn sp-btn-secondary" onClick={logout} type="button">
-            <SvgIcon name="close" size={13} />
-            {copy.authLogout}
-          </button>
-        </div>
-      </div>
+  const header = renderHeader(
+    <div className="sp-profile-actions">
+      {account && hasNativeBackend() && <button className="sp-btn sp-btn-primary" onClick={() => onPurchaseOpenChange(true)} type="button">
+        <SvgIcon name="credit" size={13} />
+        {paidMembership ? tr(language, "会员升级", "Upgrade membership", "Mejorar membresía") : tr(language, "购买会员", "Buy membership", "Comprar membresía")}
+      </button>}
+      <button className="sp-btn sp-btn-secondary" onClick={refreshUsage} disabled={accountPageRefreshing} type="button">
+        <SvgIcon name={accountPageRefreshing ? "spinner" : "refresh"} size={13} />
+        <span className="sp-profile-refresh-label" data-refreshing={copy.authRefreshing}>{accountPageRefreshing ? copy.authRefreshing : copy.authRefresh}</span>
+      </button>
+      {account && <button className="sp-btn sp-btn-secondary" onClick={() => void openExternalUrl(changePasswordUrl(language))} type="button">
+        <SvgIcon name="shieldCheck" size={13} />
+        {copy.authChangePassword}
+      </button>}
+      <button className="sp-btn sp-btn-secondary" onClick={logout} type="button">
+        <SvgIcon name="close" size={13} />
+        {copy.authLogout}
+      </button>
+    </div>
+  );
 
+  const overview = (
+    <div className="sp-account-section sp-account-usage-section">
       {account ? (
         <>
+          <div className="sp-section-title">{SETTINGS_LAYOUT_COPY[language].accountOverview}</div>
           <div className="sp-usage-hero">
             <article className="sp-usage-quota-card account">
               <div className="sp-usage-quota-head">
@@ -330,4 +330,6 @@ export default function AccountSettings({
       ) : null}
     </div>
   );
+
+  return <>{header}{overview}</>;
 }

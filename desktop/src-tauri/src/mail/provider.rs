@@ -252,6 +252,7 @@ pub fn read(account_id: &str, message_id: &str) -> Result<MailMessageFull, Strin
 }
 
 pub fn modify(account_id: &str, message_id: &str, patch: &MailModifyPatch) -> Result<(), String> {
+    ensure_writable(account_id)?;
     let session = resolve(account_id)?;
     backend(session.provider).modify(session.tool_token(), message_id, patch)?;
     if let Some(mut message) = cache::load_message(account_id, message_id) {
@@ -266,7 +267,15 @@ pub fn modify(account_id: &str, message_id: &str, patch: &MailModifyPatch) -> Re
     Ok(())
 }
 
+fn ensure_writable(account_id: &str) -> Result<(), String> {
+    if store::get_account(account_id).is_some_and(|a| a.read_only) {
+        return Err("Read-only mail connection".into());
+    }
+    Ok(())
+}
+
 pub fn send(account_id: &str, draft: &MailDraft) -> Result<(), String> {
+    ensure_writable(account_id)?;
     let session = resolve(account_id)?;
     backend(session.provider).send(session.tool_token(), draft)
 }

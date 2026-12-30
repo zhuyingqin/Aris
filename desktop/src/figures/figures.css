@@ -469,3 +469,4 @@
   .figure-raster-controls{flex:0 0 auto;max-width:none}
   .figure-raster-caption{padding-bottom:10px}
 }
+.figure-resolution-short{color:var(--fig-warn)}

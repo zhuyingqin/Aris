@@ -244,3 +244,20 @@ fn docx_candidates_preserve_render_failure_signals_without_treating_pending_revi
         }
     }
 }
+
+#[test]
+fn a_compute_job_that_did_not_succeed_reports_failure() {
+    for status in ["failed", "timed_out", "cancelled", "lost"] {
+        assert!(
+            tool_output_reports_failure(
+                "ComputeJobSubmit",
+                &payload(json!({ "job": { "status": status }, "stdout": "" }))
+            ),
+            "{status} should be a failed call"
+        );
+    }
+    assert!(!tool_output_reports_failure(
+        "ComputeJobSubmit",
+        &payload(json!({ "job": { "status": "succeeded" }, "stderr": "error: warning text" }))
+    ));
+}

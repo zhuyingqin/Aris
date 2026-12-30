@@ -29,10 +29,11 @@ pub use code_bridge::{
     CODE_BRIDGE_URL_ENV,
 };
 pub use compute::{
-    ComputeArtifact, ComputeJobEvent, ComputeJobEventPayload, ComputeJobRequest, ComputeJobStatus,
-    ComputeLogStream, ComputeNodeCapabilities, ComputeResourceLimits, ComputeResultManifest,
+    worker_enforces_memory_limit, worker_supports_resource_status, ComputeArtifact, ComputeGpuStatus, ComputeJobEvent,
+    ComputeJobEventPayload, ComputeJobRequest, ComputeJobStatus, ComputeLogStream,
+    ComputeNodeCapabilities, ComputeResourceLimits, ComputeResourceStatus, ComputeResultManifest,
     ComputeWireMessage, ComputeWorkload, COMPUTE_MAX_ARTIFACT_CHUNK_BYTES,
-    COMPUTE_MAX_LOG_CHUNK_BYTES,
+    COMPUTE_MAX_LOG_CHUNK_BYTES, MEMORY_LIMIT_MIN_WORKER_VERSION, RESOURCE_STATUS_MIN_WORKER_VERSION,
 };
 pub use control::{
     ChatMessageActivity, ChatMessageEvent, ChatModelOption, ChatSessionEvent, ChatSessionSummary,
