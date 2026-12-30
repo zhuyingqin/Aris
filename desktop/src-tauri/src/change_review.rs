@@ -281,6 +281,44 @@ mod tests {
     }
 
     #[test]
+    fn partial_workspace_patch_projects_exact_diffs_only_for_committed_files() {
+        use serde_json::{json, Value};
+        let root = tempfile::tempdir().unwrap();
+        let execution = runtime::ProjectExecutionContext::new(root.path())
+            .with_env(runtime::ARIS_WORKSPACE_ROOT_ENV, root.path());
+        let context = tools::ToolRunContext {
+            session_id: Some("batch-review".into()),
+            turn_id: Some("turn".into()),
+            tool_use_id: Some("call".into()),
+            project_execution_context: Some(execution.clone()),
+            ..Default::default()
+        };
+        let files = runtime::with_project_execution_context(&execution, || {
+            ["a.md", "b.md", "stale.md"].map(|path| {
+                std::fs::write(root.path().join(path), "before\n").unwrap();
+                json!({
+                    "path": path, "expected_revision": runtime::file_revision(path).unwrap(),
+                    "edits": [{"old_string":"before", "new_string":"after"}]
+                })
+            })
+        });
+        std::fs::write(root.path().join("stale.md"), "external\n").unwrap();
+        let output = tools::execute_tool_with_context("WorkspacePatch", &json!({"files":files}), context).unwrap();
+        let reviewed = super::tool_output_for_review(root.path(), "batch-review", "call", &output);
+        let value: Value = serde_json::from_str(&reviewed).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["unpublished"], json!(["stale.md"]));
+        let changes = value["changes"].as_object().unwrap();
+        assert_eq!(changes.len(), 2);
+        for (path, change) in changes {
+            assert!(!path.ends_with("stale.md"));
+            assert_eq!(change["audit"]["availability"], "exact");
+            let diff = change["audit"]["unifiedDiff"].as_str().unwrap();
+            assert!(diff.contains("-before") && diff.contains("+after"), "{diff}");
+        }
+    }
+
+    #[test]
     fn native_docx_changes_project_an_explicit_text_preview_into_review() {
         let root = tempfile::tempdir().unwrap();
         let execution = runtime::ProjectExecutionContext::new(root.path())

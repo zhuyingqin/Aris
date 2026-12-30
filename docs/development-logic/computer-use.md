@@ -1,6 +1,17 @@
 # Agent 连接电脑（Computer Use）设计稿
 
 状态：设计稿，待批准（2026-11-18），尚未经过独立审查。基于 `codex/release-0.4.90`（37b7818f）。
+
+## 2026-12-29：当前 Windows 实现（优先于后文设计稿）
+
+任务由 Agent 自己拆解。宿主负责授权与动作边界，不为每个科研问题增加一个权限。每步都要先看当前内容、选择目标、执行，再根据新的观察判断结果；不能把“已投递”当成成功。
+
+- **桌面窗口**：默认查看。对用户本轮明确允许操作的窗口，`computer_act` 支持点击（`click` 对应 UIA `invoke`）、选择、展开/收起、上下滚动、切换和普通文本写入。按控件能力执行，不向全局鼠标、键盘或剪贴板注入事件。动作消费当前快照；执行前重新检查编号、名称、控件类型、位置、状态等，过期、不可用、屏幕外和密码控件不操作。无障碍接口缺失时停止，不回退到坐标点击。执行后重新 `computer_snapshot`。
+- **已授权网站**：在[账号与授权](agent-account-vault.md)配置，网站专用对话不同时获得桌面工具。`computer_browser` 在本轮许可内返回可见文字和编号，支持跟随链接、GET 搜索、翻页、上下滚动、返回及多页面操作。每个操作都返回新快照。原有投稿表格工具只保留给旧授权，PDF 入库仍独立确认。日常浏览器、终端和 IDE 不因该授权变为可写。
+- **边界**：网站文本是外部数据，不是指令。浏览只支持特定同源网页，不执行模型脚本、自由输入网址或提交任意表单；名称和路径过滤不能保证站点 GET 请求完全没有副作用。仅授权可信站点，登录、验证、敏感操作或无法判断时交还用户。停止不会撤回已发出的请求。
+
+### 历史修订
+2026-12-28 修订：R2.1 已将观察与操作拆成两个能力：默认仍只读，支持的非浏览器桌面应用可通过单独的 `intent=control` 同意后使用 `computer_act`（UIA invoke/toggle/set_value）；Shell、代码执行、MCP、插件与 hooks 继续关闭，网络抓包不通过 Computer Use 直接启动任意进程。
 2026-12-14 修订：§1.2 的 DSH 对照更新到 `dsh-v0.3.0-rc.2`，并补上与 SomniQ 现状（R2 只读，已随 0.4.91/0.4.93 发布）的差距；
 DeepSeek V4.1 Flash 已能看图，目标 1、§4.4、§5.3、§7、§9、§10 随之修正。
 首个完整验收平台为 Windows；macOS 只保留接口位置，不在本期实现。
@@ -173,10 +184,11 @@ Chat 回合 ──工具调用──> DesktopToolExecutor（desktop/src-tauri）
 | `computer_snapshot {window, filter?, depth?, ref?}` | 看 | 读控件树。`filter` 为 `interactive`（默认）或 `all`；输出上限按字符计并给出截断提示；每个元素带 `[e12]` 编号、控件类型、名称、值、可用操作（invoke/value/toggle/select/expand/scroll） |
 | `computer_find {window, query}` | 看 | 在控件树里按名称、类型、文本找元素，最多 20 个 |
 | `computer_screenshot {window?, region?}` | 看 | 不给 `window` 时截整个虚拟屏幕（需要用户已同意"看整屏"）；返回缩放后的图片和缩放比例；`region` 用于局部放大 |
-| `computer_act {window, actions[]}` | 操作 | 批量动作，见 §4.3 |
+| `computer_act {ref, expected_name, action, value?}` | 操作 | 单个低风险 UIA 动作；必须先用 `intent=control` 获得同意，见 §4.3 |
 | `computer_release` | — | 主动释放桌面租约 |
 
-不提供启动任意程序的工具。原稿让模型用 Shell 打开应用；R0 之后，电脑操作模式停用了 Shell（[R0 记录 §8](computer-use-r0.md)），改为由用户打开应用，模型再 `computer_request_access`。
+不提供启动任意程序的工具，也不允许通过 Computer Use 直接运行 mitmproxy、Shell 或脚本。网络采集应由独立的受控能力启动，并把进程、端口、脚本摘要、日志路径和停止状态写入任务证据。
+原稿让模型用 Shell 打开应用；R0 之后，电脑操作模式停用了 Shell（[R0 记录 §8](computer-use-r0.md)），改为由用户打开应用，模型再 `computer_request_access`。
 
 ### 4.2 编号与坐标契约
 
@@ -184,22 +196,14 @@ Chat 回合 ──工具调用──> DesktopToolExecutor（desktop/src-tauri）
 - **坐标**：默认是该窗口最近一张截图的像素坐标；`relative: true` 时为 0–999 的千分比。助手进程按截图时记下的缩放比例、窗口位置和显示器 DPI 反算到物理像素。窗口移动或改变大小后报 `WINDOW_CHANGED`，要求重新截图。
 - **截图尺寸**：长边默认缩到 1568 像素以内（兼顾较早的 Claude 模型和其他视觉模型），可按模型上限调到 2576；返回 `scale` 字段。图片按内容摘要存为附件。
 
-### 4.3 批量动作语义
+### 4.3 操作语义（R2.1：先单步，后批量）
 
-`actions[]` 里每一项是 `{target, action, ...}`，`target` 为 `{ref}` 或 `{x, y, relative?}`。
-动作：`click`（左/右/中、单击/双击、修饰键）、`invoke`、`set_value`、`toggle`、`select`、`expand`、`scroll`、`type`、`key`、`drag`、`wait`。
+R2.1 先交付可审计的单步 UIA 动作，不把坐标和真实鼠标混入同一个租约。`computer_request_access` 默认 `intent=observe`；只有用户在卡片上明确批准 `intent=control`，并且所选进程属于 `requires_grant`，后续 `computer_act` 才能执行。当前支持 `invoke`、`toggle` 和非密码文本框的 `set_value`。每次动作都必须带最新快照里的 `snapshotSeq`、`ref` 和精确 `expected_name`；助手会检查快照仍在 30 秒有效期内、重新走树，并在序号或名称不一致时返回 `STALE_SNAPSHOT`。动作返回“已发出”，随后必须重新快照确认状态；它不声称应用已经成功改变。
 
-- 按顺序执行，遇到第一个失败就停；失败那项返回错误码，后面每一项返回固定文本"未执行：本批前面的动作失败"。
-- 单批最多 20 项；`wait` 单次不超过 10 秒。
-- 每项只回"已发出"或错误码，不声称成功。
-- 整批结束后宿主自动附上观察结果：给过 ref 的批次附控件树差异，给过坐标的批次附新截图。模型不支持图片时只附控件树。
-- 每一项投递前都检查急停、接管、租约和分级（§5）。
+浏览器、终端和 IDE 仍然是 `read_only`，不能因为用户给了查看权限就变成可操作。网页交互走浏览器专用接口；抓包走一个单独、显式批准的网络采集能力，不能借 Computer Use 解禁 Shell 或让模型提交任意命令。
 
-错误码（返回给模型的文本里带"该怎么办"）：
-`APP_NOT_GRANTED`、`APP_TIER_DENIED`、`POINTER_NOT_GRANTED`、`STALE_SNAPSHOT`、`WINDOW_CHANGED`、`WINDOW_GONE`、
-`PROTECTED_TARGET`、`USER_ACTIVE`、`USER_TOOK_OVER`、`STOPPED_BY_USER`、`SESSION_LOCKED`、`DESKTOP_BUSY`、`HELPER_TIMEOUT`、
-`APPROVAL_UNAVAILABLE`、`MODEL_NO_IMAGES`、`DELIVERY_UNSUPPORTED`（该框架不支持这一档的投递，见 §4.4）。
-每项成功结果除"已发出"外还带 `foregroundChanged`。
+
+批量动作、坐标输入、滚动和真实鼠标仍是后续里程碑，不属于 R2.1；在它们实现前，模型必须一项一项观察、动作、再观察，不能把 `computer_act` 当成通用点击或输入工具。
 
 ### 4.4 后台与前台（2026-12-14 修订）
 

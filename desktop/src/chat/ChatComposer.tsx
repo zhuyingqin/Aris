@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   chatImportAttachment,
   chatImportAttachmentData,
@@ -333,6 +333,8 @@ interface Props {
   contextMax?: number | null;
   compactionBudget?: number | null;
   attachmentsEnabled?: boolean;
+  /** Hide optional footer controls for compact contexts such as side tasks. */
+  hideFooterTools?: boolean;
   gitWorkspace?: GitWorkspaceSnapshot | null;
   onOpenGit?: () => void;
   onRefreshGit?: () => void | Promise<void>;
@@ -341,6 +343,7 @@ interface Props {
   onCreateGitBranch?: (branch: string) => void | Promise<void>;
   /** The window header shows permission, computer use, Git and context, so the toolbar leaves them out. */
   sessionControlsInHeader?: boolean;
+  showAiNotice?: boolean;
 }
 
 function ChatComposer({
@@ -385,6 +388,7 @@ function ChatComposer({
   contextMax,
   compactionBudget,
   attachmentsEnabled = true,
+  hideFooterTools = false,
   gitWorkspace,
   onOpenGit,
   onRefreshGit,
@@ -392,11 +396,13 @@ function ChatComposer({
   onSwitchGitBranch,
   onCreateGitBranch,
   sessionControlsInHeader = false,
+  showAiNotice = false,
 }: Props) {
   const language = useStore((state) => state.language);
   const uiTextScale = useStore((state) => state.uiFontMode === "manual" ? state.uiFontSize : state.uiRecommendedFontSize);
   const readingStyle = useAppearance(({ value }) => `${value.font}:${value.bodySize}:${value.lineHeight}:${value.readingWidth}`);
   const copy = CHAT_COPY[language];
+  const aiNoticeId = useId();
   const modelGroups = useMemo(
     () => {
       const options = modelOptions ?? [];
@@ -889,6 +895,7 @@ function ChatComposer({
           ref={textareaRef}
           value={input}
           aria-busy={busy}
+          aria-describedby={showAiNotice ? aiNoticeId : undefined}
           placeholder={!ready ? copy.configurePlaceholder : busy && !editing ? copy.queuePlaceholder : copy.messagePlaceholder}
           onCompositionStart={macIme.onCompositionStart}
           onCompositionEnd={macIme.onCompositionEnd}
@@ -954,50 +961,52 @@ function ChatComposer({
           }}
         />
         <div className="chat-input-footer">
-          <div className="chat-footer-left">
-            {!sessionControlsInHeader && permission != null && onPermissionChange && (
-              <PermissionMenu permission={permission} disabled={Boolean(permissionBusy) || busy} onChange={onPermissionChange} />
-            )}
-            {permission != null && !onPermissionChange && (
-              <span className={`chat-pill chat-perm-pill chat-perm-static chat-perm-${permission.mode}`} title={permission.description ?? undefined}>
-                <SvgIcon name="shieldCheck" size={12} />
-                {permission.label}
-              </span>
-            )}
-            <button
-              type="button"
-              className="chat-upload-btn"
-              onClick={() => void chooseNativeFiles()}
-              disabled={busy || !attachmentsEnabled}
-              title={attachmentsEnabled
-                ? copy.attachFiles
-                : (tr(language, "远程 Agent 暂不支持附件", "Remote agents don't support attachments yet", "El agente remoto aún no admite adjuntos"))}
-              aria-label={copy.attachFiles}
-            >
-              <SvgIcon name="plus" size={16} />
-            </button>
-            {computerUse && computerUse.showToggle !== false && (
-              <ComputerUsePill
-                language={language}
-                compact={!computerUse.enabled}
-                enabled={computerUse.enabled}
-                // Fixed for a running turn: the backend refuses the switch then.
-                disabled={computerUse.busy || busy}
-                onChange={computerUse.onChange}
-              />
-            )}
-            {!sessionControlsInHeader && gitWorkspace !== undefined && (
-              <GitMenu
-                repository={gitWorkspace}
-                placement="footer"
-                onOpenGit={onOpenGit}
-                onRefreshGit={onRefreshGit}
-                onInitializeGit={onInitializeGit}
-                onSwitchGitBranch={onSwitchGitBranch}
-                onCreateGitBranch={onCreateGitBranch}
-              />
-            )}
-          </div>
+          {!hideFooterTools && (
+            <div className="chat-footer-left">
+              {!sessionControlsInHeader && permission != null && onPermissionChange && (
+                <PermissionMenu permission={permission} disabled={Boolean(permissionBusy) || busy} onChange={onPermissionChange} />
+              )}
+              {permission != null && !onPermissionChange && (
+                <span className={`chat-pill chat-perm-pill chat-perm-static chat-perm-${permission.mode}`} title={permission.description ?? undefined}>
+                  <SvgIcon name="shieldCheck" size={12} />
+                  {permission.label}
+                </span>
+              )}
+              <button
+                type="button"
+                className="chat-upload-btn"
+                onClick={() => void chooseNativeFiles()}
+                disabled={busy || !attachmentsEnabled}
+                title={attachmentsEnabled
+                  ? copy.attachFiles
+                  : (tr(language, "远程 Agent 暂不支持附件", "Remote agents don't support attachments yet", "El agente remoto aún no admite adjuntos"))}
+                aria-label={copy.attachFiles}
+              >
+                <SvgIcon name="plus" size={16} />
+              </button>
+              {computerUse && computerUse.showToggle !== false && (
+                <ComputerUsePill
+                  language={language}
+                  compact={!computerUse.enabled}
+                  enabled={computerUse.enabled}
+                  // Fixed for a running turn: the backend refuses the switch then.
+                  disabled={computerUse.busy || busy}
+                  onChange={computerUse.onChange}
+                />
+              )}
+              {!sessionControlsInHeader && gitWorkspace !== undefined && (
+                <GitMenu
+                  repository={gitWorkspace}
+                  placement="footer"
+                  onOpenGit={onOpenGit}
+                  onRefreshGit={onRefreshGit}
+                  onInitializeGit={onInitializeGit}
+                  onSwitchGitBranch={onSwitchGitBranch}
+                  onCreateGitBranch={onCreateGitBranch}
+                />
+              )}
+            </div>
+          )}
           <div className="chat-footer-right">
             {!sessionControlsInHeader && contextMax != null && contextMax > 0 && (
               <ContextRing used={contextUsed ?? 0} max={contextMax} budget={compactionBudget} />
@@ -1132,6 +1141,7 @@ function ChatComposer({
           </div>
         </div>
       </div>
+      {showAiNotice && <p className="chat-ai-notice" id={aiNoticeId}>{copy.aiNotice}</p>}
     </div>
   );
 }

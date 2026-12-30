@@ -67,6 +67,8 @@ describe("ComputerUsePill", () => {
     render(<ComputerUsePill language="cn" enabled disabled={false} onChange={vi.fn()} />);
     const title = screen.getByRole("button", { name: /电脑操作/ }).getAttribute("title") ?? "";
     expect(title).toContain("电脑操作模式已开启");
+    expect(title).toContain("账号与授权");
+    expect(title).toContain("自主浏览");
     expect(title).toContain("Shell、代码执行、MCP、插件和项目 hooks 已停用");
   });
 
@@ -108,6 +110,33 @@ describe("ComputerAccessCard", () => {
     ],
   };
 
+  it("authorizes a website turn separately from a window or PDF", () => {
+    const respond = vi.fn();
+    const website = {origin:"https://journal.example",name:"Journal",project:"Project",preview:{browse:true as const}};
+    render(<ComputerAccessCard language="cn" request={{...request, intent:"website", website}} onRespond={respond} />);
+    expect(screen.getByText(/60 步或 10 分钟/)).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    fireEvent.click(screen.getByText("允许本轮浏览"));
+    expect(respond).toHaveBeenCalledWith(request.toolUseId,1);
+  });
+  it("shows exactly the local site preview, not a desktop window selector", () => {
+    const respond = vi.fn();
+    const website = {origin:"https://journal.example", name:"My journal",project:"Research"};
+    const card = {...request, toolUseId:"site-one",intent:"website" as const, windows:[],website:{...website,preview:{rows:[{number:"A-1",title:"Paper",status:"Under Review",updated:""}]}}};
+    const {rerender} = render(<ComputerAccessCard language="cn" request={card} onRespond={respond} />);
+    expect(screen.getByText(website.origin)).toBeTruthy();
+    expect(screen.getByText("Under Review")).toBeTruthy();
+    expect(screen.getByText(/gateway.example/)).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    fireEvent.click(screen.getByText("仅发送这次预览"));
+    expect(respond).toHaveBeenCalledWith("site-one",1);
+    rerender(<ComputerAccessCard language="cn" request={{...card, toolUseId:"site-two",website:{...website,preview:{title:"Paper"}}}} onRespond={respond} />);
+    expect(screen.getByText("确认并导入一次")).toBeTruthy();
+    expect(screen.queryByText("Under Review")).toBeNull();
+    fireEvent.click(screen.getByText("拒绝"));
+    expect(respond).toHaveBeenLastCalledWith("site-two",null);
+  });
+
   it("shows the reason, the disclosure and every offered window", () => {
     render(<ComputerAccessCard language="cn" request={request} onRespond={vi.fn()} />);
     expect(screen.getByText("确认草稿里的标题")).toBeTruthy();
@@ -118,6 +147,16 @@ describe("ComputerAccessCard", () => {
     expect(screen.getByText("draft.txt - 记事本")).toBeTruthy();
     expect(screen.getByText("已最小化")).toBeTruthy();
     expect(screen.getByText(/另有 9 个窗口不能被查看/)).toBeTruthy();
+  });
+
+  it("keeps browser windows view-only when the request asks for control", () => {
+    const controlRequest = { ...request, intent: "control" as const, toolUseId: "toolu_control" };
+    render(<ComputerAccessCard language="cn" request={controlRequest} onRespond={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "允许操作所选窗口" })).toBeTruthy();
+    const browser = screen.getByLabelText(/论文页面/);
+    expect((browser as HTMLInputElement).disabled).toBe(true);
+    const notepad = screen.getByLabelText(/draft.txt - 记事本/);
+    expect((notepad as HTMLInputElement).disabled).toBe(false);
   });
 
   it("allows only after a window is picked, and can refuse", () => {

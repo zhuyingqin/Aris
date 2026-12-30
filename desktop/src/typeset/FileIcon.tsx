@@ -9,7 +9,11 @@ export function FileIcon({ path, dir }: { path: string; dir?: boolean }) {
       {dir ? (
         <path d="M2 4.2h4l1.1 1.4H14v6.9a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
       ) : ext === ".pdf" ? (
-        <path d="M4 2.5h5.2L12 5.3v8.2H4zM9.2 2.5v2.8H12M5.8 9.5h4.4M5.8 11.4h2.7" />
+        <>
+          <path className="typeset-file-icon-paper" d="M2.5 1.5h7.1l3.9 3.9v9.1H2.5z" />
+          <path className="typeset-file-icon-fold" d="M9.6 1.5v3.9h3.9" />
+          <path className="typeset-file-icon-pdf-mark" d="M4.3 9.4h7.4M4.3 11.5h5.2" />
+        </>
       ) : ext === ".tex" ? (
         <path d="M3.8 2.5h8.4v11H3.8zM5.8 5.7h4.4M8 5.7v5M6 10.7h4" />
       ) : ext === ".bib" ? (

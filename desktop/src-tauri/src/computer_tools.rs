@@ -1,9 +1,11 @@
-//! Computer-use tools, R2: read-only access to one window the user picks.
+//! Computer-use tools: observe one user-picked window, or perform a small
+//! explicitly approved UIA action on a supported desktop app.
 //!
 //! - The model asks with `computer_request_access`; the user picks a window
 //!   on a card in Chat (titles go to the user only) or refuses.
-//! - The grant is one window, read-only, for the rest of the turn
-//!   (`computer_control` drops it when the turn ends or is stopped).
+//! - The grant is one window for the rest of the turn; it is read-only by
+//!   default and only gains low-risk UIA actions when the user explicitly
+//!   approves `intent=control` (`computer_control` drops it when the turn ends).
 //! - `computer_snapshot` / `computer_find` / `computer_screenshot` read that
 //!   window through the `somniq-computer` helper process; `computer_release`
 //!   ends the grant early.
@@ -32,8 +34,9 @@ pub(crate) const REQUEST_ACCESS: &str = "computer_request_access";
 pub(crate) const SNAPSHOT: &str = "computer_snapshot";
 pub(crate) const FIND: &str = "computer_find";
 pub(crate) const SCREENSHOT: &str = "computer_screenshot";
+pub(crate) const ACT: &str = "computer_act";
 pub(crate) const RELEASE: &str = "computer_release";
-pub(crate) const TOOL_NAMES: [&str; 5] = [REQUEST_ACCESS, SNAPSHOT, FIND, SCREENSHOT, RELEASE];
+pub(crate) const TOOL_NAMES: [&str; 6] = [REQUEST_ACCESS, SNAPSHOT, FIND, SCREENSHOT, ACT, RELEASE];
 
 const ACCESS_REQUEST_EVENT: &str = "computer-access-request";
 const ACCESS_RESOLVED_EVENT: &str = "computer-access-resolved";
@@ -57,11 +60,12 @@ pub(crate) fn tool_specs() -> Vec<tools::ToolSpec> {
     vec![
         tools::ToolSpec {
             name: REQUEST_ACCESS,
-            description: "Ask the user to let you look at one window on their computer. SomniQ shows the user a card listing their open windows; they pick one and allow it, or refuse. You never see that list. Access is read-only, covers that single window, and ends when this turn ends or you call computer_release. Calling again replaces the current window. Give a short, concrete reason; the user reads it. If the user refuses, do not try to reach the same window another way.",
+            description: "Ask the user to let you view one window, or explicitly operate one supported desktop app. SomniQ shows the user a card listing eligible windows; they pick one and approve or refuse. You never see that list. Default intent is observe. For intent=control, approval also permits only the separate computer_act UI Automation actions on an unknown/allowlisted desktop app; browsers, terminals and IDEs remain view-only. The grant covers one window and ends with this turn or computer_release. Calling again replaces it. Give a short, concrete reason; the user reads it. If refused, do not try another tool to reach the same app.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "reason": { "type": "string", "description": "Why you need to see a window, in one or two sentences the user will read." }
+                    "reason": { "type": "string", "description": "Why you need to see or operate a window, in one or two sentences the user will read." },
+                    "intent": { "type": "string", "enum": ["observe", "control"], "description": "Use observe unless you need the separately approved computer_act tool." }
                 },
                 "required": ["reason"],
                 "additionalProperties": false
@@ -70,7 +74,7 @@ pub(crate) fn tool_specs() -> Vec<tools::ToolSpec> {
         },
         tools::ToolSpec {
             name: SNAPSHOT,
-            description: "Read the control tree of the window the user granted: one line per element such as `[e12] Button \"Save\" [invoke]`, with the values of text fields (password fields are never read). `filter`: `interactive` (default: controls, focusable and text elements) or `all`. `ref`: read only the subtree under that element of your previous snapshot (refused as stale if the window changed). `max_chars`: output budget, default 12000. Element numbers are only for reading in this release; nothing can be clicked or typed.",
+            description: "Read the control tree of the window the user granted: one line per element such as `[e12] Button \"Save\" [invoke]`, with the values of text fields (password fields are never read). `filter`: `interactive` (default: controls, focusable and text elements) or `all`. `ref`: read only the subtree under that element of your previous snapshot (refused as stale if the window changed). `max_chars`: output budget, default 12000. With a control grant use a fresh snapshotSeq and ref for one computer_act, then observe again.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -119,6 +123,23 @@ pub(crate) fn tool_specs() -> Vec<tools::ToolSpec> {
             required_permission: PermissionMode::ReadOnly,
         },
         tools::ToolSpec {
+            name: ACT,
+            description: "Perform one low-risk UI Automation action on the granted desktop app. First call computer_request_access with intent=control, then take a fresh computer_snapshot and use its snapshotSeq, a ref and the exact expected_name from that snapshot. Use click (alias invoke) for [invoke], select for [select], expand or collapse for [expand], scroll_up or scroll_down for [scroll], toggle for [toggle], set_value for writable non-password [value]. Use an empty expected_name only for an unnamed scroll container. This never operates browsers, terminals or IDEs, never uses coordinates or the real mouse, and never claims the app accepted the change; inspect again after the action. One action per call; stale refs fail safely.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ref": { "type": "integer", "minimum": 1 },
+                    "snapshot_seq": { "type": "integer", "minimum": 1, "description": "snapshotSeq returned by the latest computer_snapshot." },
+                    "expected_name": { "type": "string", "description": "Exact control name from the latest snapshot." },
+                    "action": { "type": "string", "enum": ["click", "invoke", "toggle", "set_value", "select", "expand", "collapse", "scroll_up", "scroll_down"] },
+                    "value": { "type": "string", "description": "Required only for set_value; never use for passwords." }
+                },
+                "required": ["ref", "snapshot_seq", "expected_name", "action"],
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::ReadOnly,
+        },
+        tools::ToolSpec {
             name: RELEASE,
             description: "Stop looking at the granted window before the turn ends.",
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
@@ -151,6 +172,7 @@ pub(crate) fn execute(
         SNAPSHOT => snapshot(context, &input),
         FIND => find(context, &input),
         SCREENSHOT => screenshot(context, &input),
+        ACT => act(context, &input),
         RELEASE => Ok(release(context)),
         other => Err(CuError::new("UNKNOWN_TOOL", format!("{other} is not a computer tool"))),
     };
@@ -179,6 +201,8 @@ impl CuError {
         }
         let hint = match self.code.as_str() {
             "NOT_GRANTED" => " Call computer_request_access first.",
+            "ACTION_NOT_GRANTED" => " Ask again with intent=control; read-only grants cannot act.",
+            "APP_TIER_DENIED" => " This app is view-only here; use a dedicated browser/tool integration instead.",
             "ACCESS_DENIED" => " Do not try to reach this window through any other tool.",
             "WINDOW_GONE" | "WINDOW_CHANGED" => " The grant has ended; ask again if you still need a window.",
             "STALE_SNAPSHOT" => " Take a new computer_snapshot without `ref`.",
@@ -437,47 +461,35 @@ fn record(session_id: &str, kind: &str, payload: Value) {
     crate::chat_events::record_event(session_id, kind, payload);
 }
 
-fn request_access(context: &ComputerToolContext<'_>, input: &Value) -> Result<ToolOutput, CuError> {
-    if !context.approval_available {
-        return Err(CuError::new(
-            "APPROVAL_UNAVAILABLE",
-            "这个回合没有人在这台电脑前批准查看窗口",
-        ));
-    }
-    if context.tool_use_id.is_empty() {
-        return Err(CuError::new("APPROVAL_UNAVAILABLE", "the tool call has no id to answer"));
-    }
-    let reason: String = input["reason"]
-        .as_str()
-        .map(str::trim)
-        .filter(|reason| !reason.is_empty())
-        .ok_or_else(|| CuError::new("BAD_INPUT", "`reason` is required"))?
-        .chars()
-        .take(300)
-        .collect();
-    // "Calling again replaces the current window": the earlier grant ends
-    // now, so a refusal (or a failure below) does not leave it in force.
-    if let Some(previous) = computer_control::grant_for(context.app, context.session_id) {
-        computer_control::clear_grant(context.app, context.session_id);
-        record(
-            context.session_id,
-            "computer_access",
-            json!({ "decision": "replaced", "exe": previous.exe }),
-        );
-    }
-    let listed = helper_request(json!({ "op": "list_windows" }), Duration::from_secs(10), context.cancelled)?;
-    let windows: Vec<Value> = listed["windows"].as_array().cloned().unwrap_or_default();
-    if windows.is_empty() {
-        return Err(CuError::new("NO_WINDOWS", "没有可以查看的窗口"));
-    }
+// Same chat-only channel as window grants. A website card has a random,
+// host-generated id and approves one frozen preview, not an HWND grant.
+pub(crate) fn confirm_site(
+    context: &ComputerToolContext<'_>, preview: Value, valid: impl Fn() -> bool,
+) -> bool {
+    if !context.approval_available || stopped(context.cancelled) || !valid() { return false; }
     let payload = json!({
-        "sessionId": context.session_id,
-        "toolUseId": context.tool_use_id,
-        "reason": reason,
-        "model": context.model_label,
-        "windows": windows,
-        "hiddenByPolicy": listed["hiddenByPolicy"],
+        "sessionId":context.session_id, "toolUseId":context.tool_use_id,
+        "intent":"website", "model":context.model_label, "website":preview,
+        "windows":[], "reason":""
     });
+    let start = Instant::now();
+    // Check cancellation on each poll, but do not decrypt the vault and
+    // rescan chat metadata five times a second while the user reads.
+    let last = std::cell::Cell::new(start);
+    let allowed = matches!(wait_for_consent(context, payload, || {
+        if last.get().elapsed() < Duration::from_secs(2) { return true; }
+        last.set(Instant::now());
+        start.elapsed() < Duration::from_secs(180) && valid()
+    }), Ok(Some(1))) && start.elapsed() < Duration::from_secs(180) && !stopped(context.cancelled) && valid();
+    record(context.session_id, "computer_access", json!({
+        "intent":"website", "decision":if allowed { "allowed" } else { "denied" }
+    }));
+    allowed
+}
+
+fn wait_for_consent(
+    context: &ComputerToolContext<'_>, payload: Value, valid: impl Fn() -> bool,
+) -> Result<Option<isize>, CuError> {
     let (sender, receiver) = mpsc::channel();
     let key = pending_key(context.session_id, context.tool_use_id);
     pending_access()
@@ -505,7 +517,7 @@ fn request_access(context: &ComputerToolContext<'_>, input: &Value) -> Result<To
         match receiver.recv_timeout(Duration::from_millis(200)) {
             Ok(decision) => break decision,
             Err(RecvTimeoutError::Timeout) => {
-                if stopped(context.cancelled) {
+                if stopped(context.cancelled) || !valid() {
                     resolved();
                     return Err(CuError::new("INTERRUPTED", "stopped by the user"));
                 }
@@ -517,6 +529,57 @@ fn request_access(context: &ComputerToolContext<'_>, input: &Value) -> Result<To
         }
     };
     resolved();
+    Ok(decision)
+}
+
+fn request_access(context: &ComputerToolContext<'_>, input: &Value) -> Result<ToolOutput, CuError> {
+    if !context.approval_available {
+        return Err(CuError::new(
+            "APPROVAL_UNAVAILABLE",
+            "这个回合没有人在这台电脑前批准查看窗口",
+        ));
+    }
+    if context.tool_use_id.is_empty() {
+        return Err(CuError::new("APPROVAL_UNAVAILABLE", "the tool call has no id to answer"));
+    }
+    let reason: String = input["reason"]
+        .as_str()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .ok_or_else(|| CuError::new("BAD_INPUT", "`reason` is required"))?
+        .chars()
+        .take(300)
+        .collect();
+    let intent = match input["intent"].as_str().unwrap_or("observe") {
+        "observe" => "observe",
+        "control" => "control",
+        other => return Err(CuError::new("BAD_INPUT", format!("unknown intent: {other}"))),
+    };
+    // "Calling again replaces the current window": the earlier grant ends
+    // now, so a refusal (or a failure below) does not leave it in force.
+    if let Some(previous) = computer_control::grant_for(context.app, context.session_id) {
+        computer_control::clear_grant(context.app, context.session_id);
+        record(
+            context.session_id,
+            "computer_access",
+            json!({ "decision": "replaced", "exe": previous.exe }),
+        );
+    }
+    let listed = helper_request(json!({ "op": "list_windows" }), Duration::from_secs(10), context.cancelled)?;
+    let windows: Vec<Value> = listed["windows"].as_array().cloned().unwrap_or_default();
+    if windows.is_empty() {
+        return Err(CuError::new("NO_WINDOWS", "没有可以查看的窗口"));
+    }
+    let payload = json!({
+        "sessionId": context.session_id,
+        "toolUseId": context.tool_use_id,
+        "reason": reason,
+        "intent": intent,
+        "model": context.model_label,
+        "windows": windows,
+        "hiddenByPolicy": listed["hiddenByPolicy"],
+    });
+    let decision = wait_for_consent(context, payload, || true)?;
     let Some(hwnd) = decision else {
         record(
             context.session_id,
@@ -530,12 +593,19 @@ fn request_access(context: &ComputerToolContext<'_>, input: &Value) -> Result<To
         .iter()
         .find(|window| window["hwnd"].as_i64() == Some(hwnd as i64))
         .ok_or_else(|| CuError::new("ACCESS_DENIED", "所选窗口不在请求列表中"))?;
+    if intent == "control" && offered["tier"].as_str() != Some("requires_grant") {
+        return Err(CuError::new(
+            "APP_TIER_DENIED",
+            "该应用只允许查看；网页、终端和 IDE 不能通过 Computer Use 操作",
+        ));
+    }
     // Checked like every later read: what the card showed is what was agreed.
     let shown = Grant {
         hwnd,
         pid: u32::try_from(offered["pid"].as_u64().unwrap_or(0)).unwrap_or(0),
         exe: offered["exe"].as_str().unwrap_or_default().to_string(),
         title: offered["title"].as_str().unwrap_or_default().to_string(),
+        can_act: intent == "control",
     };
     let current = helper_request(json!({ "op": "window", "hwnd": hwnd }), Duration::from_secs(5), context.cancelled)?;
     let grant = match check_grant(&shown, &current) {
@@ -545,12 +615,15 @@ fn request_access(context: &ComputerToolContext<'_>, input: &Value) -> Result<To
     record(
         context.session_id,
         "computer_access",
-        json!({ "decision": "allowed", "reason": reason, "exe": grant.exe, "title": grant.title }),
+        json!({ "decision": "allowed", "intent": intent, "reason": reason, "exe": grant.exe, "title": grant.title }),
     );
     computer_control::set_grant(context.app, context.session_id, grant.clone());
     Ok(ToolOutput::text(format!(
-        "用户允许查看窗口：{}「{}」。只读，本回合内有效；可用 computer_snapshot、computer_find、computer_screenshot 查看，用完可调用 computer_release。",
-        grant.exe, grant.title
+        "用户允许{}窗口：{}「{}」。本回合内有效；可用 computer_snapshot、computer_find、computer_screenshot{}，用完可调用 computer_release。",
+        if grant.can_act { "操作" } else { "查看" },
+        grant.exe,
+        grant.title,
+        if grant.can_act { " 或 computer_act（仅低风险 UIA 动作）" } else { " 查看" }
     )))
 }
 
@@ -819,6 +892,72 @@ fn screenshot(context: &ComputerToolContext<'_>, input: &Value) -> Result<ToolOu
         reported_error: false,
         evidence_text: None,
     })
+}
+
+fn act(context: &ComputerToolContext<'_>, input: &Value) -> Result<ToolOutput, CuError> {
+    let grant = granted_window(context)?;
+    if !grant.can_act {
+        return Err(CuError::new(
+            "ACTION_NOT_GRANTED",
+            "当前窗口只获得了查看权限；重新调用 computer_request_access 并把 intent 设为 control",
+        ));
+    }
+    let reference = element_ref(&input["ref"])
+        .ok_or_else(|| CuError::new("BAD_INPUT", "`ref` is required"))?;
+    let expected_name = input["expected_name"]
+        .as_str()
+        .ok_or_else(|| CuError::new("BAD_INPUT", "`expected_name` is required"))?;
+    let snapshot_seq = input["snapshot_seq"]
+        .as_u64()
+        .filter(|seq| *seq > 0)
+        .ok_or_else(|| CuError::new("BAD_INPUT", "`snapshot_seq` is required"))?;
+    let action = input["action"]
+        .as_str()
+        .filter(|action| matches!(*action, "click" | "invoke" | "toggle" | "set_value" | "select" | "expand" | "collapse" | "scroll_up" | "scroll_down"))
+        .ok_or_else(|| CuError::new("BAD_INPUT", "Unsupported desktop control action"))?;
+    if expected_name.trim().is_empty() && !matches!(action, "scroll_up" | "scroll_down") {
+        return Err(CuError::new("BAD_INPUT", "Only a scroll container may be unnamed"));
+    }
+    if action != "set_value" && input.get("value").is_some() {
+        return Err(CuError::new("BAD_INPUT", "Only set_value accepts value"));
+    }
+    let action = if action == "click" { "invoke" } else { action };
+    if action == "set_value" && !input["value"].is_string() {
+        return Err(CuError::new("BAD_INPUT", "set_value requires `value`"));
+    }
+    let mut op = json!({
+        "op": "act",
+        "hwnd": grant.hwnd,
+        "ref": reference,
+        "expectedName": expected_name,
+        "snapshotSeq": snapshot_seq,
+        "action": action,
+    });
+    if action == "set_value" {
+        let value = input["value"].as_str().unwrap_or_default();
+        if value.chars().count() > 4_000 {
+            return Err(CuError::new("BAD_INPUT", "value is too long"));
+        }
+        op["value"] = json!(value);
+    }
+    let result = helper_request(op, Duration::from_secs(15), context.cancelled)?;
+    record(
+        context.session_id,
+        "computer_action",
+        json!({
+            "tool": "act",
+            "action": action,
+            "ref": reference,
+            "snapshotSeq": snapshot_seq,
+            "expectedName": expected_name,
+            "exe": grant.exe,
+            "target": result["targetName"],
+        }),
+    );
+    Ok(ToolOutput::text(format!(
+        "{}\n已发出动作：{} → e{}「{}」。助手只确认动作已投递，没有声称应用已经接受；请重新调用 computer_snapshot 验证。",
+        header(&grant), action, reference, expected_name
+    )))
 }
 
 fn release(context: &ComputerToolContext<'_>) -> ToolOutput {

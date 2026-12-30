@@ -24,7 +24,9 @@ pub struct UsageLogEntry {
     pub provider: String,
     pub input_tokens: u32,
     pub output_tokens: u32,
+    #[serde(default)]
     pub cache_creation_input_tokens: u32,
+    #[serde(default)]
     pub cache_read_input_tokens: u32,
     /// Wall-clock duration of **this request** in milliseconds — request sent
     /// to response complete, retries included. `0` when the timing was not

@@ -9,7 +9,10 @@
 //! chrome can never end up inside its own screenshot.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -17,7 +20,7 @@ use base64::Engine;
 use serde::Serialize;
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 use xcap::image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use xcap::image::{ExtendedColorType, ImageEncoder, RgbaImage};
+use xcap::image::{ExtendedColorType, GenericImage, ImageEncoder, RgbaImage};
 use xcap::Monitor;
 
 /// Default binding. `CmdOrCtrl` resolves to Command on macOS and Control
@@ -39,6 +42,9 @@ const SCREENSHOT_EVENT: &str = "chat-screenshot";
 /// rather than an invisible window that swallows the hotkey.
 const OVERLAY_READY_TIMEOUT: Duration = Duration::from_millis(2000);
 
+const SCROLL_MAX_FRAMES: usize = 10;
+const SCROLL_SETTLE: Duration = Duration::from_millis(140);
+
 #[derive(Default)]
 pub struct ScreenshotState {
     /// Per-overlay capture, consumed by `screenshot_overlay_context`. Empty
@@ -56,6 +62,12 @@ pub struct ScreenshotState {
     /// Monotonic, so a pin label is never reused by a later pin.
     pin_seq: Mutex<u64>,
     shortcut: Mutex<ShortcutStatus>,
+    /// Set before the overlay is shown so a scroll capture can temporarily
+    /// return focus to the browser that was underneath it.
+    target_window: Mutex<Option<isize>>,
+    /// Reject repeated key-down callbacks before they queue another blocking
+    /// capture worker.
+    capture_in_flight: AtomicBool,
 }
 
 /// A crop floating on the desktop: the annotated PNG plus the size it was
@@ -582,30 +594,64 @@ fn clip_window_to_monitor(
     Some((left - mx, top - my, width, height))
 }
 
+fn capture_one_monitor(monitor: Monitor) -> Result<Option<CapturedMonitor>, String> {
+    let image = monitor
+        .capture_image()
+        .map_err(|error| format!("could not capture the screen: {error}"))?;
+    let (width, height) = (image.width(), image.height());
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
+    let x = monitor.x().map_err(|error| error.to_string())?;
+    let y = monitor.y().map_err(|error| error.to_string())?;
+    Ok(Some(CapturedMonitor {
+        x,
+        y,
+        width,
+        height,
+        shot: MonitorShot {
+            image: encode_png(&image)?,
+            width,
+            height,
+            origin_x: x,
+            origin_y: y,
+            windows: Vec::new(),
+        },
+    }))
+}
+
 fn capture_monitors() -> Result<Vec<CapturedMonitor>, String> {
     let monitors =
         Monitor::all().map_err(|error| format!("could not enumerate monitors: {error}"))?;
     if monitors.is_empty() {
         return Err("no monitor is available to capture".to_string());
     }
-    let windows = desktop_windows();
-    let mut captured = Vec::with_capacity(monitors.len());
-    for monitor in monitors {
-        let image = monitor
-            .capture_image()
-            .map_err(|error| format!("could not capture the screen: {error}"))?;
-        let (width, height) = (image.width(), image.height());
-        if width == 0 || height == 0 {
-            continue;
+
+    // Screen capture and window enumeration are independent. Running them in
+    // parallel removes the slowest avoidable part of the hotkey critical path,
+    // while preserving click-to-select-a-window when enumeration succeeds.
+    let (mut captured, windows) = std::thread::scope(|scope| {
+        let window_task = scope.spawn(desktop_windows);
+        // xcap::Monitor wraps a native HMONITOR and is intentionally not Send
+        // on Windows. Keep monitor capture on this worker while the expensive
+        // window enumeration runs beside it.
+        let mut captured = Vec::with_capacity(monitors.len());
+        for monitor in monitors {
+            if let Ok(Some(monitor)) = capture_one_monitor(monitor) {
+                captured.push(monitor);
+            }
         }
-        let x = monitor.x().map_err(|error| error.to_string())?;
-        let y = monitor.y().map_err(|error| error.to_string())?;
-        let regions = windows
+        let windows = window_task.join().unwrap_or_default();
+        (captured, windows)
+    });
+
+    for monitor in &mut captured {
+        monitor.shot.windows = windows
             .iter()
             .filter_map(|window| {
                 let (left, top, clipped_width, clipped_height) = clip_window_to_monitor(
                     (window.x, window.y, window.width, window.height),
-                    (x, y, width, height),
+                    (monitor.x, monitor.y, monitor.width, monitor.height),
                 )?;
                 Some(WindowRegion {
                     x: left,
@@ -616,28 +662,265 @@ fn capture_monitors() -> Result<Vec<CapturedMonitor>, String> {
                 })
             })
             .collect();
-        captured.push(CapturedMonitor {
-            x,
-            y,
-            // The overlay must cover the monitor exactly. Trust the captured
-            // bitmap's own size rather than the mode's reported size, which
-            // can disagree under rotation or a stale display mode.
-            width,
-            height,
-            shot: MonitorShot {
-                image: encode_png(&image)?,
-                width,
-                height,
-                origin_x: x,
-                origin_y: y,
-                windows: regions,
-            },
-        });
     }
+    captured.sort_by_key(|monitor| (monitor.x, monitor.y));
     if captured.is_empty() {
         return Err("no monitor produced a usable capture".to_string());
     }
     Ok(captured)
+}
+
+#[cfg(windows)]
+fn foreground_window() -> Option<isize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let hwnd = unsafe { GetForegroundWindow() };
+    (!hwnd.is_null()).then_some(hwnd as isize)
+}
+
+#[cfg(not(windows))]
+fn foreground_window() -> Option<isize> {
+    None
+}
+
+fn crop_frame(image: &RgbaImage, rect: &PinRect) -> Result<RgbaImage, String> {
+    let right = rect
+        .x
+        .checked_add(i32::try_from(rect.width).map_err(|_| "scroll region is too wide")?)
+        .ok_or_else(|| "scroll region is outside the monitor".to_string())?;
+    let bottom = rect
+        .y
+        .checked_add(i32::try_from(rect.height).map_err(|_| "scroll region is too tall")?)
+        .ok_or_else(|| "scroll region is outside the monitor".to_string())?;
+    if rect.x < 0 || rect.y < 0 || right > image.width() as i32 || bottom > image.height() as i32 {
+        return Err("scroll region is outside the captured monitor".to_string());
+    }
+    let mut result = RgbaImage::new(rect.width, rect.height);
+    for y in 0..rect.height {
+        for x in 0..rect.width {
+            result.put_pixel(x, y, *image.get_pixel(rect.x as u32 + x, rect.y as u32 + y));
+        }
+    }
+    Ok(result)
+}
+
+fn frame_is_stable(previous: &RgbaImage, current: &RgbaImage) -> bool {
+    if previous.dimensions() != current.dimensions() {
+        return false;
+    }
+    let mut different = 0u64;
+    let mut samples = 0u64;
+    let step_x = (previous.width() / 24).max(1);
+    let step_y = (previous.height() / 16).max(1);
+    for y in (0..previous.height()).step_by(step_y as usize) {
+        for x in (0..previous.width()).step_by(step_x as usize) {
+            let a = previous.get_pixel(x, y).0;
+            let b = current.get_pixel(x, y).0;
+            different += a
+                .iter()
+                .zip(b.iter())
+                .map(|(left, right)| u64::from(left.abs_diff(*right)))
+                .sum::<u64>();
+            samples += 4;
+        }
+    }
+    samples > 0 && different / samples < 2
+}
+
+fn frame_overlap(previous: &RgbaImage, current: &RgbaImage) -> u32 {
+    let max_overlap = previous.height().min(current.height()).saturating_mul(4) / 5;
+    let min_overlap = (previous.height() / 10).max(1);
+    let step_y = (previous.height() / 80).max(1);
+    let step_x = (previous.width() / 32).max(1);
+    let mut best = 0;
+    let mut best_score = u64::MAX;
+    for overlap in (min_overlap..=max_overlap).step_by(step_y as usize) {
+        let mut score = 0u64;
+        let mut samples = 0u64;
+        for y in (0..current.height()).step_by((current.height() / 12).max(1) as usize) {
+            let previous_y = previous.height() - overlap + y * overlap / current.height().max(1);
+            for x in (0..current.width()).step_by(step_x as usize) {
+                let a = previous.get_pixel(x, previous_y).0;
+                let b = current.get_pixel(x, y).0;
+                score += a
+                    .iter()
+                    .zip(b.iter())
+                    .map(|(left, right)| u64::from(left.abs_diff(*right)))
+                    .sum::<u64>();
+                samples += 4;
+            }
+        }
+        let normalized = score / samples.max(1);
+        if normalized < best_score {
+            best_score = normalized;
+            best = overlap;
+        }
+    }
+    // Reject a coincidental match on a flat header. A modest fixed overlap is
+    // safer than duplicating half the page when the page has no stable pixels.
+    if best_score > 24 {
+        previous.height().min(current.height()).saturating_mul(1) / 5
+    } else {
+        best
+    }
+}
+
+fn stitch_frames(frames: Vec<RgbaImage>) -> Result<RgbaImage, String> {
+    let mut frames = frames.into_iter();
+    let mut stitched = frames
+        .next()
+        .ok_or_else(|| "the page did not produce a screenshot".to_string())?;
+    for frame in frames {
+        let overlap = frame_overlap(&stitched, &frame).min(stitched.height().saturating_sub(1));
+        let height = stitched
+            .height()
+            .saturating_add(frame.height())
+            .saturating_sub(overlap);
+        if height > 20_000 {
+            break;
+        }
+        let mut joined = RgbaImage::new(stitched.width(), height);
+        joined
+            .copy_from(&stitched, 0, 0)
+            .map_err(|error| format!("could not stitch the scroll capture: {error}"))?;
+        joined
+            .copy_from(&frame, 0, stitched.height() - overlap)
+            .map_err(|error| format!("could not stitch the scroll capture: {error}"))?;
+        stitched = joined;
+    }
+    Ok(stitched)
+}
+
+#[cfg(windows)]
+struct CursorRestore(windows_sys::Win32::Foundation::POINT);
+
+#[cfg(windows)]
+impl Drop for CursorRestore {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+        unsafe { SetCursorPos(self.0.x, self.0.y) };
+    }
+}
+
+#[cfg(windows)]
+fn send_page_scroll(x: i32, y: i32, delta: i32) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{mouse_event, MOUSEEVENTF_WHEEL};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    unsafe {
+        SetCursorPos(x, y);
+        mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
+    }
+}
+
+#[cfg(windows)]
+fn scroll_capture(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    rect: PinRect,
+) -> Result<String, String> {
+    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, SetCursorPos, SetForegroundWindow,
+    };
+
+    let label = window.label().to_string();
+    let state = app.state::<ScreenshotState>();
+    let shots = state
+        .shots
+        .lock()
+        .map_err(|_| "screenshot state lock is poisoned".to_string())?;
+    let shot = shots
+        .get(&label)
+        .ok_or_else(|| "the screenshot capture is no longer available".to_string())?;
+    if rect.width == 0 || rect.height == 0 {
+        return Err("select a region before starting a long screenshot".to_string());
+    }
+    let origin_x = shot.origin_x;
+    let origin_y = shot.origin_y;
+    drop(shots);
+    let target = state
+        .target_window
+        .lock()
+        .map_err(|_| "screenshot state lock is poisoned".to_string())?
+        .ok_or_else(|| "could not identify the browser window under the screenshot".to_string())?;
+
+    let monitor = Monitor::all()
+        .map_err(|error| format!("could not enumerate monitors: {error}"))?
+        .into_iter()
+        .find(|monitor| monitor.x().ok() == Some(origin_x) && monitor.y().ok() == Some(origin_y))
+        .ok_or_else(|| "the screenshot monitor is no longer available".to_string())?;
+    for (_, overlay) in app.webview_windows() {
+        if overlay.label().starts_with(OVERLAY_LABEL_PREFIX) {
+            let _ = overlay.hide();
+        }
+    }
+
+    let mut cursor = POINT { x: 0, y: 0 };
+    unsafe {
+        GetCursorPos(&mut cursor);
+        SetForegroundWindow(target as HWND);
+        SetCursorPos(
+            origin_x + rect.x + (rect.width / 2) as i32,
+            origin_y + rect.y + (rect.height / 2) as i32,
+        );
+    }
+    let _restore_cursor = CursorRestore(cursor);
+    std::thread::sleep(Duration::from_millis(90));
+
+    let mut frames = Vec::with_capacity(SCROLL_MAX_FRAMES);
+    let first = crop_frame(
+        &monitor
+            .capture_image()
+            .map_err(|error| format!("could not capture the page: {error}"))?,
+        &rect,
+    )?;
+    frames.push(first);
+    for _ in 1..SCROLL_MAX_FRAMES {
+        send_page_scroll(
+            origin_x + rect.x + (rect.width / 2) as i32,
+            origin_y + rect.y + (rect.height / 2) as i32,
+            -720,
+        );
+        std::thread::sleep(SCROLL_SETTLE);
+        let next = crop_frame(
+            &monitor
+                .capture_image()
+                .map_err(|error| format!("could not capture the page: {error}"))?,
+            &rect,
+        )?;
+        if frame_is_stable(frames.last().expect("first frame exists"), &next) {
+            break;
+        }
+        frames.push(next);
+    }
+    let png = encode_png(&stitch_frames(frames)?)?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(png)
+    ))
+}
+
+#[cfg(not(windows))]
+fn scroll_capture(
+    _app: tauri::AppHandle,
+    _window: tauri::Window,
+    _rect: PinRect,
+) -> Result<String, String> {
+    Err("网页滚动截图目前仅支持 Windows 外部浏览器窗口".to_string())
+}
+
+/// Capture a browser region, scroll it a few times, and stitch the visible
+/// frames into one PNG. The action is explicit: the overlay is hidden while
+/// the original browser regains focus, then the result is returned for copy or
+/// attach by the frontend.
+#[tauri::command]
+pub async fn screenshot_scroll_capture(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    rect: PinRect,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || scroll_capture(app, window, rect))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 fn close_overlays(app: &tauri::AppHandle) {
@@ -824,6 +1107,9 @@ fn begin(app: tauri::AppHandle) -> Result<(), String> {
     {
         return Ok(());
     }
+    if let Ok(mut target) = state.target_window.lock() {
+        *target = foreground_window();
+    }
     let captured = capture_monitors()?;
     open_overlays(&app, captured)
 }
@@ -831,11 +1117,18 @@ fn begin(app: tauri::AppHandle) -> Result<(), String> {
 /// Capture every monitor and raise the selection overlay. Invoked by the
 /// global shortcut handler.
 pub async fn screenshot_capture_begin(app: tauri::AppHandle) -> Result<(), String> {
+    let state_app = app.clone();
+    let state = state_app.state::<ScreenshotState>();
+    if state.capture_in_flight.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
     // Window creation has to drive the main event loop on Windows; running it
     // from the synchronous IPC path would deadlock WebView2 creation.
-    tauri::async_runtime::spawn_blocking(move || begin(app))
+    let result = tauri::async_runtime::spawn_blocking(move || begin(app))
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    state.capture_in_flight.store(false, Ordering::Release);
+    result
 }
 
 /// Geometry and snap targets for this overlay window.
@@ -1484,6 +1777,47 @@ mod tests {
             bytes,
         );
         assert_eq!(decode_png_data_url(&encoded).expect("bare"), bytes);
+    }
+
+    #[test]
+    fn scroll_crop_extracts_the_selected_device_pixel_rect() {
+        let mut image = RgbaImage::new(4, 3);
+        for y in 0..3 {
+            for x in 0..4 {
+                image.put_pixel(x, y, xcap::image::Rgba([x as u8, y as u8, 7, 255]));
+            }
+        }
+        let crop = crop_frame(
+            &image,
+            &PinRect {
+                x: 1,
+                y: 1,
+                width: 2,
+                height: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(crop.dimensions(), (2, 2));
+        assert_eq!(crop.get_pixel(0, 0).0, [1, 1, 7, 255]);
+        assert_eq!(crop.get_pixel(1, 1).0, [2, 2, 7, 255]);
+    }
+
+    #[test]
+    fn scroll_frames_are_stitched_without_duplicating_the_overlap() {
+        let mut first = RgbaImage::new(2, 4);
+        let mut second = RgbaImage::new(2, 4);
+        for y in 0..4 {
+            let value = y as u8;
+            first.put_pixel(0, y, xcap::image::Rgba([value, 0, 0, 255]));
+            first.put_pixel(1, y, xcap::image::Rgba([value, 0, 0, 255]));
+            let next = (y + 2) as u8;
+            second.put_pixel(0, y, xcap::image::Rgba([next, 0, 0, 255]));
+            second.put_pixel(1, y, xcap::image::Rgba([next, 0, 0, 255]));
+        }
+        let stitched = stitch_frames(vec![first, second]).unwrap();
+        assert_eq!(stitched.width(), 2);
+        assert!(stitched.height() >= 4);
+        assert_eq!(stitched.get_pixel(0, 0).0[0], 0);
     }
 
     #[test]

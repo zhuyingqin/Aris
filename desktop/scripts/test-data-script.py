@@ -9,18 +9,167 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BINARY = ROOT / 'target/debug/examples/token_replay'
+BINARY = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'debug/examples/token_replay'
 
 
 def replay(files, code, sources=None, **opts):
     names = [f'f{i}.json' for i in range(len(files))] if sources is None else sources
+    paths = opts.pop('paths', None)
     req = dict(mode='script', files=files, input=dict(sources=names, code=code), **opts)
+    if paths is not None:
+        req['input']['paths'] = paths
     proc = subprocess.run([str(BINARY)], input=json.dumps(req) + '\n', text=True, encoding='utf8',
                           capture_output=True, check=True, timeout=14)
     return json.loads(proc.stdout)
 
 
 class SandboxTests(unittest.TestCase):
+    def test_async_order_merge_refresh_and_wave_boundaries(self):
+        r = replay([[]], """
+            const path='docs/doc0.md';
+            const a=await Promise.all([{path,limit:1},{limit:1,path},{path,offset:1},
+                {path,refresh:true},{path,refresh:true}].map(tools.async.read));
+            const b=await tools.async.read({path,limit:1});
+            return [...a,b].map(x=>[x.data.file.content,x.evidenceId]);
+        """, paths=['docs'],documents=['a\nb'])
+        self.assertFalse(r['isError'],r)
+        self.assertEqual(r['nativeCalls'],5)
+        self.assertEqual(r['output']['metrics']['merged'],1)
+        self.assertEqual(r['output']['result'],[[x,f'script:read_file:{i+1}']
+                         for i,x in enumerate(['a','a','b','a\nb','a\nb','a'])])
+        self.assertEqual(len(r['audit']),6)
+
+    def test_async_scopes_mixed_tools_errors_and_limits(self):
+        r = replay([[{'x':7}]], """
+            const q=await Promise.all([tools.async.query({source:'f0.json'}),
+                tools.async.read({path:'docs/doc0.md'}),tools.async.read({path:'f0.json'}),
+                tools.async.batch({operations:[{kind:'read',path:'f0.json'}]}),
+                tools.async.glob({path:'docs',pattern:'**/*'})]);
+            return [q[0].data.items[0].data.x,q[1].data.file.content,q[2].isError,q[3].isError,q[4].data.filenames];
+        """,paths=['docs'],documents=['ok'])
+        self.assertTrue(r['isError'])
+        self.assertEqual(r['output']['result'],[7,'ok',True,True,['docs/doc0.md']])
+        self.assertEqual([a['error'] for a in r['audit']],[False,False,True,True,False])
+        self.assertEqual(r['nativeCalls'],3)
+        r=replay([[]],"return await Promise.all(Array.from({length:33},()=>tools.async.read({path:'docs/doc0.md'})))",paths=['docs'],documents=['x'])
+        self.assertTrue(r['isError'])
+        self.assertEqual(r['nativeCalls'],0)
+        self.assertIn('limit',str(r['output']['errors']))
+        r=replay([[]],"const a=await Promise.all([0,1,2,3].map(i=>tools.async.read({path:`docs/doc${i}.md`})));return a.map(r=>r.data.file.content.length)",paths=['docs'],documents=['x'*300000]*4)
+        self.assertEqual(r['output']['result'],[300000]*4,r['output']['errors'])
+
+    def test_store_load_scope_rollback_revision_and_size(self):
+        code="store('n',tools.read({path:'docs/doc0.md'}).data.file.content.length);return true;"
+        def run(first=code,scope='docs',**opts):
+            return replay([[]],first,paths=['docs'],documents=['olddata'],sources=[],
+                          next=[dict(paths=[scope],code="return load('n')")],**opts)
+        r=run()
+        self.assertFalse(r['isError'],r)
+        self.assertEqual((r['nativeCalls'],r['output']['result'],r['output']['loadedFrom']),(1,7,['script']))
+        for r in [run(scope='.'),run(changeDocument=True),run(code.replace('return true;',"throw Error('fail')")),
+                  run(code.replace('return true;',"tools.read({path:'bad'}); return true;")),
+                  run(code.replace('return true;',"store('n','x'.repeat(4097));return true;")),
+                  run("tools.glob({path:'docs',pattern:'*'});store('n',7);return true;")]:
+            self.assertTrue(r['isError'],r)
+            self.assertIsNone(r['output']['result'])
+        r=replay([[{'x':7}]],"store('score',rows('f0.json')[0].data);return true;",
+                 next=[dict(sources=['f0.json'],code="return load('score').x")])
+        self.assertEqual(r['output']['result'],7,r)
+
+    def test_workspace_six_files_eight_occurrences(self):
+        docs = ['学号：待填 学号：待填', '学号：待填\n学号：待填'] + ['学号：待填'] * 4
+        r = replay([[]], """
+            const files = tools.glob({path:'docs',pattern:'**/*'});
+            const hits = tools.grep({path:'docs',pattern:'学号',output_mode:'content'});
+            if ([files,hits].some(r => r.status!=='complete')) throw Error('incomplete');
+            const byFile = new Map(files.data.filenames.map(p=>[p,[]]));
+            for(const m of hits.data.matches) {
+                for (const _ of m.text.match(/学号/g)) byFile.get(m.path).push(m.line);
+            }
+            return [...byFile].sort();
+        """, paths=['docs'], sources=[], documents=docs)
+        self.assertFalse(r['isError'],r)
+        self.assertEqual([entry['tool'] for entry in r['audit']],['glob_search','grep_search'])
+        self.assertEqual([lines for path,lines in r['output']['result']],[[1,1],[1,2]]+[[1]]*4)
+        self.assertNotIn('待填',str(r))
+
+    def test_workspace_six_tool_chain_and_large_intermediate(self):
+        docs = ['a'*120000+'END','SCORE=3']
+        r = replay([[{'x':3}]], """
+            const files = tools.glob({path:'docs',pattern:'*.md'}).data.filenames.sort();
+            const a = tools.read({path:files[0]});
+            const matches = tools.grep({path:'docs',pattern:'SCORE',output_mode:'count'}).data.counts;
+            const b = tools.readMany({requests:matches.map(({path})=>({path}))});
+            const batch = tools.batch({operations:[{kind:'search_context',path:'docs',patterns:['SCORE']}]});
+            const score = tools.query({source:'f0.json'}).data.items[0].data.x;
+            return [a.status,a.data.file.content.length,a.data.file.content.endsWith('END'),
+                b.data.results[0].result.file.content===('SCORE='+score),
+                batch.data.results[0].result.files[0].matchedLines, batch.data.readMetrics.snapshotHits];
+        """, paths=['docs'], documents=docs)
+        self.assertFalse(r['isError'],r)
+        self.assertEqual(r['output']['result'][:5], ['complete',120003,True,True,[1]])
+        self.assertGreater(r['output']['result'][5],0)
+        self.assertLess(len(str(r['output'])),1600)
+        self.assertEqual(len(r['audit']),6)
+        self.assertEqual(len(set(q['id'] for q in r['audit'])),6)
+
+    def test_workspace_scope_catalog_and_no_nested_writes(self):
+        for expr in ["tools.read({path:'f0.json'})", "tools.read({path:'docs/../f0.json'})",
+                     "tools.readMany({requests:[{path:'f0.json'}]})",
+                     "tools.batch({operations:[{kind:'read',path:'f0.json'}]})",
+                     "tools.batch({operations:[{kind:'write',path:'docs/doc0.md'}]})",
+                     "tools.grep({pattern:'private'})", "tools.glob({path:'docs',pattern:'../*'})",
+                     "tools.query({source:'f0.json'})"]:
+            with self.subTest(expr=expr):
+                r=replay([[{'private':123}]], 'return '+expr+';', sources=[],paths=['docs'],documents=['ok'])
+                self.assertTrue(r['isError'],r)
+                self.assertTrue(r['audit'][0]['error'])
+                self.assertNotIn('private', str(r['output']))
+        r=replay([[]],"return tools.read({path:'docs/doc0.md'});",paths=['docs'],documents=['private'],omitTool='read_file')
+        self.assertTrue(r['isError'],r)
+        self.assertNotIn('private',str(r))
+
+    def test_workspace_pagination_and_limits(self):
+        r=replay([[]],"""
+            const input={pattern:'hit',path:'docs',output_mode:'content',head_limit:1};
+            const a=tools.grep(input),b=tools.grep({...input,offset:a.data.nextOffset});
+            return [a.status,a.data.matches[0].line,b.status,b.data.matches[0].line];
+        """,paths=['docs'],documents=['hit\nhit'])
+        self.assertEqual(r['output']['result'],['truncated',1,'complete',2],r)
+        r=replay([[]],"tools.read({path:'docs/doc0.md'});return 'x'.repeat(17000);",paths=['docs'],documents=['ok'])
+        self.assertTrue(r['isError'],r)
+        self.assertIn('16384',str(r['output']['errors']))
+
+    def test_workspace_partial_errors_are_audited_and_not_silenced(self):
+        r = replay([[]], """
+            const r=tools.readMany({requests:[{path:'docs/doc0.md'},{path:'docs/missing.md'}]});
+            return [r.evidenceId,r.status,r.data.results[0].result.file.content,r.data.results[1].error];
+        """, paths=['docs'], documents=['kept'])
+        self.assertTrue(r['isError'],r)
+        self.assertTrue(r['audit'][0]['error'])
+        self.assertEqual(r['output']['result'],['script:read_files:1','unverified','kept','item failed'])
+        for code in ["tools.batch({operations:[{kind:'read',path:'docs/doc0.md'}]})",
+                     "tools.readMany({requests:[{path:'docs/doc0.md'}]})"]:
+            r=replay([[]],'return '+code+';',paths=['docs'],documents=['private'],omitTool='read_file')
+            self.assertTrue(r['isError'],r)
+            self.assertNotIn('private',str(r))
+
+    def test_workspace_window_reuse_and_capabilities(self):
+        r=replay([[]],"""
+            const path='docs/doc0.md';
+            const a=tools.read({path, limit:1});
+            const b=tools.read({path, offset:a.data.file.nextOffset});
+            return [a.status,a.data.file.nextOffset,b.data.file.content,a.data.file.revision===b.data.file.revision,
+                    Object.keys(tools).sort(),typeof require,typeof fetch];
+        """,paths=['docs/doc0.md'],documents=['one\ntwo'])
+        self.assertFalse(r['isError'],r)
+        self.assertEqual(r['output']['result'],['truncated',1,'two',True,
+                         ['batch','glob','grep','query','read','readMany'],'undefined','undefined'])
+        r=replay([[]],"for(let i=0;i<33;i++) tools.read({path:'undeclared.md'}); return true;",paths=['docs'])
+        self.assertTrue(r['isError'])
+        self.assertEqual(len(r['audit']),32)
+        self.assertIn('limit',str(r['output']['errors']))
+
     def test_default_script_route_and_explicit_opt_out(self):
         request = dict(mode='route', model='deepseek-v4.1-flash', optimized=True,
                        text='Compare f0.json and f1.json')

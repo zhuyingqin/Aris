@@ -304,6 +304,7 @@ export default function SideTaskPanel({ taskId, initialTitle, projectId, model, 
           onStop={() => void stopSideTask(sessionId)}
           onCancelEdit={() => undefined}
           onHeightChange={setComposerHeight}
+          hideFooterTools
         />
       </div>
     </aside>

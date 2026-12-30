@@ -144,6 +144,11 @@ pub enum Action {
     Invoke,
     SetValue(String),
     Toggle,
+    Select,
+    Expand,
+    Collapse,
+    ScrollUp,
+    ScrollDown,
 }
 
 impl Action {
@@ -153,6 +158,11 @@ impl Action {
             Self::Invoke => "invoke",
             Self::SetValue(_) => "set_value",
             Self::Toggle => "toggle",
+            Self::Select => "select",
+            Self::Expand => "expand",
+            Self::Collapse => "collapse",
+            Self::ScrollUp => "scroll_up",
+            Self::ScrollDown => "scroll_down",
         }
     }
 }
@@ -346,6 +356,52 @@ pub fn act_on_fixture(
                     "PROTECTED_TARGET",
                     "密码框不接受写入".to_string(),
                 ));
+            }
+            Ok(())
+        })
+    })
+}
+
+/// Performs one explicitly authorized background UIA action on a normal
+/// application window. Browsers, terminals, IDEs and other read-only tiers are
+/// deliberately rejected here; the host must use a dedicated browser/tool
+/// path instead of silently escalating this desktop grant.
+pub fn act_on_window(
+    hwnd: isize,
+    reference: usize,
+    previous: Node,
+    action: Action,
+    limits: WalkLimits,
+) -> Result<ActReport, ProbeError> {
+    let info = window_info(hwnd).ok_or_else(|| gone(hwnd))?;
+    match info.classification.tier {
+        Tier::Protected => {
+            return Err(ProbeError::new(
+                "PROTECTED_TARGET",
+                info.classification.reason.to_string(),
+            ));
+        }
+        Tier::ReadOnly => {
+            return Err(ProbeError::new(
+                "APP_TIER_DENIED",
+                "该应用只允许查看；网页、终端和 IDE 请改用专用工具",
+            ));
+        }
+        Tier::RequiresGrant => {}
+    }
+    let allowed = own_processes(&info);
+    run_on_worker(limits.deadline, move || {
+        ffi::act(hwnd, reference, limits, &allowed, &action, &|node: &Node| {
+            if !crate::snapshot::find_by_ref(&previous, reference)
+                .is_some_and(|target| target.same_action_target(node))
+            {
+                return Err(ProbeError::new(
+                    "STALE_SNAPSHOT",
+                    format!("e{reference} 已改变、不可用或受保护；请重新快照"),
+                ));
+            }
+            if matches!(action, Action::SetValue(_)) && node.value_read_only != Some(false) {
+                return Err(ProbeError::new("PROTECTED_TARGET", "不能确认输入框可写"));
             }
             Ok(())
         })

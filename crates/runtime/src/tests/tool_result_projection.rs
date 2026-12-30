@@ -1,8 +1,9 @@
 use serde_json::{json, Value};
 
 use super::{
-    fold_boundary, project_change_echo, project_tool_results_for_model, FOLD_BATCH_SIZE, FOLD_ENV,
-    KEEP_RECENT_TOOL_RESULTS, MODEL_VIEW_NOTE,
+    apply_frozen_tool_result_views, cache_aware_fold_boundary, fold_boundary,
+    freeze_tool_result_views, project_change_echo, project_tool_results_for_model, FOLD_BATCH_SIZE,
+    FOLD_ENV, KEEP_RECENT_TOOL_RESULTS, MAX_DEFERRED_BYTES, MODEL_VIEW_NOTE,
 };
 use crate::session::{ContentBlock, ConversationMessage, MessageRole};
 
@@ -253,6 +254,90 @@ fn fold_boundary_keeps_recent_results_and_moves_in_batches() {
     );
 }
 
+fn metered_batch(start: usize, reads: u32, output: String) -> Vec<ConversationMessage> {
+    let mut batch = vec![ConversationMessage::assistant_with_usage(
+        vec![],
+        Some(crate::TokenUsage {
+            cache_read_input_tokens: reads,
+            ..Default::default()
+        }),
+    )];
+    batch.push(tool_message(start, "bash", output));
+    batch.extend(
+        (start + 1..start + FOLD_BATCH_SIZE).map(|id| tool_message(id, "bash", "ok".into())),
+    );
+    batch
+}
+
+#[test]
+fn warm_prefix_batches_small_rewrites_without_unfolding_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = crate::ProjectExecutionContext::new(dir.path());
+    let project = |history: &[ConversationMessage]| {
+        let mut request = history.to_vec();
+        crate::with_project_execution_context(&context, || {
+            project_tool_results_for_model(&mut request)
+        });
+        outputs(&request)
+    };
+    let mut history = metered_batch(0, 0, big_stdout(0));
+    history.extend(metered_batch(8, 80_000, big_stdout(8)));
+    history.extend(metered_batch(16, 80_000, big_stdout(16)));
+    let first = project(&history);
+    assert_eq!(parse(&first[0])["status"], "folded");
+    history.extend(metered_batch(24, 80_000, big_stdout(24)));
+    let second = project(&history);
+    history.extend(metered_batch(32, 80_000, big_stdout(32)));
+    let third = project(&history);
+    assert!(second.starts_with(&first));
+    assert!(third.starts_with(&second));
+    assert_eq!(third[8], big_stdout(8));
+    assert_eq!(third[16], big_stdout(16));
+    history.extend(metered_batch(40, 80_000, big_stdout(40)));
+    let fourth = project(&history);
+    assert_eq!(fourth[0], first[0]);
+    for i in [8, 16, 24] {
+        assert_eq!(parse(&fourth[i])["status"], "folded");
+    }
+    assert_eq!(&fourth[32..], &outputs(&history)[32..]);
+}
+
+#[test]
+fn frozen_projection_does_not_move_a_fold_boundary_mid_turn() {
+    let directory = tempfile::tempdir().expect("temporary project");
+    let context = crate::ProjectExecutionContext::new(directory.path());
+    let mut history = metered_batch(0, 0, big_stdout(0));
+    history.extend(metered_batch(8, 80_000, big_stdout(8)));
+    history.extend(metered_batch(16, 80_000, big_stdout(16)));
+
+    let mut first = history.clone();
+    let mut frozen = crate::with_project_execution_context(&context, || {
+        freeze_tool_result_views(&mut first)
+    });
+    let first_outputs = outputs(&first);
+    assert_eq!(parse(&first_outputs[0])["status"], "folded");
+
+    history.extend(metered_batch(24, 80_000, big_stdout(24)));
+    let mut second = history;
+    crate::with_project_execution_context(&context, || {
+        apply_frozen_tool_result_views(&mut second, &mut frozen)
+    });
+    let second_outputs = outputs(&second);
+    assert_eq!(&second_outputs[..first_outputs.len()], &first_outputs);
+    assert_eq!(second_outputs[24], big_stdout(24));
+}
+
+#[test]
+fn deferral_is_bounded_by_observed_reads_and_combined_utf8_bytes() {
+    let mut history = metered_batch(0, 4_000, big_stdout(0));
+    assert_eq!(cache_aware_fold_boundary(&history, 8), 8);
+    let half = "研".repeat(MAX_DEFERRED_BYTES / 6);
+    history.extend(metered_batch(8, 100_000, half.clone()));
+    assert_eq!(cache_aware_fold_boundary(&history, 16), 8);
+    history.extend(metered_batch(16, 100_000, half));
+    assert_eq!(cache_aware_fold_boundary(&history, 24), 24);
+}
+
 #[test]
 fn older_results_fold_to_a_preview_with_their_full_output_on_disk() {
     let directory = tempfile::tempdir().expect("temporary project");
@@ -329,4 +414,84 @@ fn an_existing_artifact_reference_only_shrinks_its_preview() {
         "/elsewhere/tool-output/abc.txt"
     );
     assert!(value["preview"].as_str().unwrap().chars().count() <= 1_500);
+}
+
+#[test]
+fn visible_reads_only_elide_proven_ranges_still_in_this_request() {
+    let first = "A".repeat(500);
+    let middle = "B".repeat(500);
+    let read = |id, start, content: String, rev: &str| {
+        tool_message(id,"read_file",json!({"type":"text","file":{"filePath":"x.md","revision":rev,"startLine":start,"numLines":content.split('\n').count(),"truncated":false,"content":content}}).to_string())
+    };
+    let original = vec![
+        read(1, 2, format!("{first}\n{middle}"), "sha256:one"),
+        read(2, 3, format!("{middle}\nlast"), "sha256:one"),
+        read(3, 3, middle.clone(), "sha256:two"),
+        read(4, 2, first.clone(), "sha256:one"),
+    ];
+    let mut request = original.clone();
+    crate::visible_reads::project(&mut request);
+    let views = outputs(&request);
+    assert!(views[0].contains(&first));
+    assert!(
+        views[1].contains("alreadyVisible")
+            && views[1].contains("last")
+            && !views[1].contains(&middle)
+    );
+    assert!(views[2].contains(&middle));
+    assert!(views[3].contains("call-1") && !views[3].contains(&first));
+    let mut compacted = original[1..].to_vec();
+    crate::visible_reads::project(&mut compacted);
+    assert!(outputs(&compacted)[0].contains(&middle));
+    let mut refresh = original.clone();
+    refresh.insert(
+        1,
+        ConversationMessage {
+            role: MessageRole::Assistant,
+            blocks: vec![ContentBlock::ToolUse {
+                id: "call-2".into(),
+                name: "read_file".into(),
+                input: r#"{"refresh":true}"#.into(),
+            }],
+            usage: None,
+        },
+    );
+    crate::visible_reads::project(&mut refresh);
+    assert!(outputs(&refresh)[1].contains(&middle));
+}
+
+#[test]
+fn visible_search_context_covers_reads_but_respects_per_window_refresh() {
+    let content = "a".repeat(480);
+    let search = tool_message(
+        1,
+        "WorkspaceBatch",
+        json!({"results":[{
+            "ok":true,"kind":"search_context","result":{"truncated":false,"files":[{
+                "filePath":"x.md","revision":"sha256:one",
+                "windows":[{"startLine":2,"endLine":2,"content":content}]
+            }]}
+        }]})
+        .to_string(),
+    );
+    let item = json!({"ok":true,"result":{"type":"text","file":{
+        "filePath":"x.md","revision":"sha256:one","startLine":2,"numLines":1,"truncated":false,"content":content
+    }}});
+    let mut messages = vec![
+        search,
+        ConversationMessage::assistant(vec![ContentBlock::ToolUse {
+            id: "call-2".into(),
+            name: "read_files".into(),
+            input: json!({"requests":[{"refresh":false},{"refresh":true}]}).to_string(),
+        }]),
+        tool_message(2, "read_files", json!({"results":[item,item]}).to_string()),
+    ];
+    crate::visible_reads::project(&mut messages);
+    let value = parse(&outputs(&messages)[1]);
+    let results = &value["results"];
+    assert_eq!(
+        results[0]["result"]["file"]["alreadyVisible"][0]["toolUseId"],
+        "call-1"
+    );
+    assert_eq!(results[1]["result"]["file"]["content"], content);
 }

@@ -18,7 +18,7 @@ import type { ChatTurn } from "../types";
 import { CURRENT_KEY, LEGACY_CURRENT_KEY, LEGACY_SESSIONS_KEY, LEGACY_SESSIONS_KEY_V1, SESSIONS_KEY, makeSession, migrateSession, titleFromTurns } from "./model";
 import type { ChatSession } from "./types";
 
-const HOME_SESSION_ID = "chat-home";
+export const HOME_SESSION_ID = "chat-home";
 const SESSION_PERSIST_DELAY_MS = 250;
 // Streaming deltas can arrive more frequently than the normal debounce. Keep
 // that debounce for ordinary edits, but do not let a busy response defer its

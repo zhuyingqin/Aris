@@ -147,6 +147,10 @@ export interface SettingsProvidersCopy {
   transportChat: string;
   transportHint: string;
   reviewerModel: string;
+  reviewEnabled: string;
+  reviewEnabledOn: string;
+  reviewEnabledOff: string;
+  reviewEnabledHint: string;
   reviewerModelOff: string;
   reviewMode: string;
   reviewModeThread: string;
@@ -206,18 +210,21 @@ export interface SettingsProfileCopy {
   insightDays: string;
   modelsTitle: string;
   modelsHint: string;
-  taskDurationHint: string;
   modelsEmpty: string;
   modelTurns: (n: number) => string;
-  statCumulative: string;
-  statPeak: string;
-  statLongestTask: string;
-  statCurrentStreak: string;
-  statLongestStreak: string;
   tokenUnit: string;
   days: (n: number) => string;
   activityTitle: string;
   modeDaily: string;
+  recentUsage: (days: number) => string;
+  usagePeriod: string;
+  customPeriod: string;
+  startDate: string;
+  endDate: string;
+  invalidPeriod: string;
+  emptyPeriod: string;
+  cacheRate: string;
+  cacheHint: string;
   modeWeekly: string;
   modeCumulative: string;
   activityChartHint: string;
@@ -229,7 +236,7 @@ export interface SettingsProfileCopy {
   insightTools: string;
   topSkillsTitle: string;
   topSkillsEmpty: string;
-  runs: (n: number) => string;
+  skillRunsTitle: string;
   unavailable: string;
   metaHint: string;
   loading: string;
@@ -238,9 +245,6 @@ export interface SettingsProfileCopy {
   compactThousands: (value: string) => string;
   compactHundredMillions: (value: string) => string;
   compactTenThousands: (value: string) => string;
-  durationHoursMinutes: (hours: number, minutes: number) => string;
-  durationMinutes: (minutes: number) => string;
-  durationSeconds: (seconds: number) => string;
 }
 
 export interface SettingsMailCopy {
@@ -483,8 +487,8 @@ export interface SettingsNavCopy {
     account: string;
     models: string;
     memory: string;
+    vault: string;
     mail: string;
-    literature: string;
     remote: string;
     environment: string;
     about: string;
@@ -648,6 +652,10 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       transportChat: "Chat 接口",
       transportHint: "测试连接时检测接口，不支持时自动回退。",
       reviewerModel: "Reviewer 模型",
+      reviewEnabled: "自动 Reviewer",
+      reviewEnabledOn: "开启",
+      reviewEnabledOff: "关闭",
+      reviewEnabledHint: "开启后，执行模型仅在判断有必要时才请求独立复核，例如核对代码、界面或论文是否按要求修改。",
       reviewerModelOff: "关闭 Reviewer 模型",
       reviewMode: "审查方式",
       reviewModeThread: "常驻 Reviewer（默认）",
@@ -666,9 +674,9 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       sectionWebSearchServices: "网络与社区搜索",
       sectionWebSearchServicesSub: "DeepSeek 搜索使用当前 SomniQ 账号；Go、Plus、Pro、千研可用，成功返回结果每次 1 积分，优先使用月度额度",
       summaryModel: "摘要模型",
-      summaryModelHint: "留空自动选择",
+      summaryModelHint: "用于生成对话摘要，默认自动选择。",
       retrievalCardModel: "PDF 检索卡模型",
-      retrievalCardModelHint: "提取 PDF 概念；留空跟随执行模型",
+      retrievalCardModelHint: "提取 PDF 中的关键概念，默认跟随执行模型。",
       retrievalCardFollowExecutor: "跟随执行模型",
       testTesting: TEST_TESTING_LABEL.cn,
       fieldConfigFile: "配置文件",
@@ -719,18 +727,21 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       insightDays: "活跃天数",
       modelsTitle: "模型使用分布",
       modelsHint: "按累计令牌数排序，显示最常用的 6 个模型。",
-      taskDurationHint: "最长已完成回合的耗时，包含工具执行与确认等待；旧记录可能只包含模型请求耗时。",
       modelsEmpty: "尚无模型使用记录。",
       modelTurns: (n) => `${n.toLocaleString()} 个回合`,
-      statCumulative: "累计令牌数",
-      statPeak: "单日峰值令牌数",
-      statLongestTask: "最长任务时长",
-      statCurrentStreak: "当前连续天数",
-      statLongestStreak: "最长连续天数",
       tokenUnit: "令牌",
       days: (n) => `${n} 天`,
       activityTitle: "令牌活动",
       modeDaily: "每日",
+      recentUsage: (days) => `近 ${days} 天`,
+      usagePeriod: "统计时间",
+      customPeriod: "自定义日期",
+      startDate: "开始日期",
+      endDate: "结束日期",
+      invalidPeriod: "请选择有效日期，开始日期不能晚于结束日期。",
+      emptyPeriod: "所选时段暂无用量记录。",
+      cacheRate: "缓存命中率",
+      cacheHint: "缓存读取 Token ÷ 全部输入 Token（含缓存写入和读取）。无输入时显示 —。",
       modeWeekly: "每周",
       modeCumulative: "累计",
       activityChartHint: "悬停查看数值；聚焦图表后可用左右方向键切换日期。",
@@ -742,7 +753,7 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       insightTools: "工具调用",
       topSkillsTitle: "最常用的技能",
       topSkillsEmpty: "尚无技能调用记录。",
-      runs: (n) => `${n} 次运行`,
+      skillRunsTitle: "运行次数",
       unavailable: "暂无数据",
       metaHint: "尚无可读取的技能与工具活动记录，运行后将自动显示。",
       loading: "加载中…",
@@ -751,9 +762,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       compactThousands: (value) => `${value}K`,
       compactHundredMillions: (value) => `${value}亿`,
       compactTenThousands: (value) => `${value}万`,
-      durationHoursMinutes: (hours, minutes) => `${hours} 小时 ${minutes} 分`,
-      durationMinutes: (minutes) => `${minutes} 分`,
-      durationSeconds: (seconds) => `${seconds} 秒`,
     },
     mail: {
       desktopOnly: "请在桌面应用中连接邮箱。",
@@ -1009,8 +1017,8 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
         account: "账户与用量",
         models: "模型服务",
         memory: "智能记忆",
+        vault: "账号与授权",
         mail: "邮箱",
-        literature: "文献库",
         remote: "远程控制",
         environment: "环境",
         about: "关于与环境",
@@ -1155,6 +1163,10 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       transportChat: "Chat API",
       transportHint: "Test connection checks API support; unsupported APIs fall back automatically.",
       reviewerModel: "Reviewer model",
+      reviewEnabled: "Automatic Reviewer",
+      reviewEnabledOn: "On",
+      reviewEnabledOff: "Off",
+      reviewEnabledHint: "The Executor requests an independent check only when needed, for example to verify that code, UI or paper revisions meet your requirements.",
       reviewerModelOff: "Turn off Reviewer model",
       reviewMode: "Review mode",
       reviewModeThread: "Resident Reviewer (default)",
@@ -1173,9 +1185,9 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       sectionWebSearchServices: "Web & community search",
       sectionWebSearchServicesSub: "DeepSeek search uses your SomniQ account. Available to Go, Plus, Pro and Qianyan (千研); 1 credit per search with results, using the monthly allowance first.",
       summaryModel: "Summary model",
-      summaryModelHint: "Leave blank for auto",
+      summaryModelHint: "Summarizes conversations. The model is selected automatically by default.",
       retrievalCardModel: "Retrieval-card model",
-      retrievalCardModelHint: "Extracts PDF concepts; leave blank to follow the Executor model",
+      retrievalCardModelHint: "Extracts key concepts from PDFs. Uses the Executor model by default.",
       retrievalCardFollowExecutor: "Follow Executor model",
       testTesting: TEST_TESTING_LABEL.en,
       fieldConfigFile: "Config file",
@@ -1226,18 +1238,21 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       insightDays: "Active days",
       modelsTitle: "Model usage",
       modelsHint: "The six most-used models, ranked by cumulative tokens.",
-      taskDurationHint: "Longest completed turn, including tools and approval waits. Older records may contain only model request time.",
       modelsEmpty: "No model usage recorded yet.",
       modelTurns: (n) => `${n.toLocaleString()} turns`,
-      statCumulative: "Cumulative tokens",
-      statPeak: "Peak daily tokens",
-      statLongestTask: "Longest task",
-      statCurrentStreak: "Current streak",
-      statLongestStreak: "Longest streak",
       tokenUnit: "tokens",
       days: (n) => `${n} d`,
       activityTitle: "Token activity",
       modeDaily: "Daily",
+      recentUsage: (days) => `Last ${days} days`,
+      usagePeriod: "Date range",
+      customPeriod: "Custom dates",
+      startDate: "Start date",
+      endDate: "End date",
+      invalidPeriod: "Choose valid dates with the start on or before the end.",
+      emptyPeriod: "No usage recorded for this period.",
+      cacheRate: "Cache hit rate",
+      cacheHint: "Cache reads divided by all input tokens, including cache writes and reads. A dash means no input data.",
       modeWeekly: "Weekly",
       modeCumulative: "Cumulative",
       activityChartHint: "Hover to inspect values; focus the chart and use the arrow keys to move through dates.",
@@ -1249,7 +1264,7 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       insightTools: "Tool calls",
       topSkillsTitle: "Most used skills",
       topSkillsEmpty: "No skill invocations recorded yet.",
-      runs: (n) => `${n} runs`,
+      skillRunsTitle: "Runs",
       unavailable: "No data",
       metaHint: "No readable skill or tool activity yet. Recorded activity will appear automatically.",
       loading: "Loading…",
@@ -1258,9 +1273,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       compactThousands: (value) => `${value}K`,
       compactHundredMillions: (value) => `${value} hundred million`,
       compactTenThousands: (value) => `${value} ten thousand`,
-      durationHoursMinutes: (hours, minutes) => `${hours}h ${minutes}m`,
-      durationMinutes: (minutes) => `${minutes}m`,
-      durationSeconds: (seconds) => `${seconds}s`,
     },
     mail: {
       desktopOnly: "Connect mail accounts in the desktop app.",
@@ -1516,8 +1528,8 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
         account: "Account & usage",
         models: "Model service",
         memory: "Smart memory",
+        vault: "Accounts & access",
         mail: "Mail",
-        literature: "Literature",
         remote: "Remote control",
         environment: "Environment",
         about: "About & environment",
@@ -1662,6 +1674,10 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       transportChat: "Chat API",
       transportHint: "Probar conexión comprueba qué API se admite; las no admitidas recurren automáticamente a la alternativa.",
       reviewerModel: "Modelo de revisión",
+      reviewEnabled: "Revisor automático",
+      reviewEnabledOn: "Activado",
+      reviewEnabledOff: "Desactivado",
+      reviewEnabledHint: "El Ejecutor solo solicita una revisión independiente cuando es necesaria, por ejemplo, para comprobar que los cambios en el código, la interfaz o un artículo cumplen tus requisitos.",
       reviewerModelOff: "Desactivar modelo de revisión",
       reviewMode: "Modo de revisión",
       reviewModeThread: "Revisor residente (predeterminado)",
@@ -1680,9 +1696,9 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       sectionWebSearchServices: "Búsqueda web y comunidad",
       sectionWebSearchServicesSub: "La búsqueda de DeepSeek usa tu cuenta de SomniQ. Disponible en Go, Plus, Pro y Qianyan (千研); 1 crédito por búsqueda con resultados, usando primero la asignación mensual.",
       summaryModel: "Modelo de resúmenes",
-      summaryModelHint: "Déjalo vacío para modo automático",
+      summaryModelHint: "Resume las conversaciones. El modelo se elige automáticamente por defecto.",
       retrievalCardModel: "Modelo de fichas de recuperación",
-      retrievalCardModelHint: "Extrae conceptos de PDF; vacío sigue al ejecutor",
+      retrievalCardModelHint: "Extrae conceptos clave de los PDF. Por defecto usa el modelo del ejecutor.",
       retrievalCardFollowExecutor: "Seguir al ejecutor",
       testTesting: TEST_TESTING_LABEL.es,
       fieldConfigFile: "Archivo de configuración",
@@ -1733,18 +1749,21 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       insightDays: "Días activos",
       modelsTitle: "Uso de modelos",
       modelsHint: "Los seis modelos más usados, ordenados por tokens acumulados.",
-      taskDurationHint: "Turno completado más largo, incluidas herramientas y esperas de aprobación. Los registros antiguos pueden contener solo el tiempo de solicitud al modelo.",
       modelsEmpty: "Aún no hay uso de modelos registrado.",
       modelTurns: (n) => `${n.toLocaleString("es-ES")} turnos`,
-      statCumulative: "Tokens acumulados",
-      statPeak: "Pico diario de tokens",
-      statLongestTask: "Tarea más larga",
-      statCurrentStreak: "Racha actual",
-      statLongestStreak: "Racha más larga",
       tokenUnit: "tokens",
       days: (n) => `${n} d`,
       activityTitle: "Actividad de tokens",
       modeDaily: "Diario",
+      recentUsage: (days) => `Últimos ${days} días`,
+      usagePeriod: "Intervalo",
+      customPeriod: "Fechas personalizadas",
+      startDate: "Fecha inicial",
+      endDate: "Fecha final",
+      invalidPeriod: "Elige fechas válidas con el inicio igual o anterior al fin.",
+      emptyPeriod: "No hay uso registrado en este intervalo.",
+      cacheRate: "Aciertos de caché",
+      cacheHint: "Tokens leídos de la caché entre todos los tokens de entrada, incluidas lecturas y escrituras. Sin datos de entrada se muestra —.",
       modeWeekly: "Semanal",
       modeCumulative: "Acumulado",
       activityChartHint: "Pasa el cursor para ver los valores; enfoca el gráfico y usa las flechas para moverte entre fechas.",
@@ -1756,7 +1775,7 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       insightTools: "Llamadas a herramientas",
       topSkillsTitle: "Skills más usadas",
       topSkillsEmpty: "Aún no hay invocaciones de skills registradas.",
-      runs: (n) => `${n} ejecuciones`,
+      skillRunsTitle: "Ejecuciones",
       unavailable: "Sin datos",
       metaHint: "Aún no hay actividad legible de skills o herramientas. La actividad registrada aparecerá automáticamente.",
       loading: "Cargando…",
@@ -1765,9 +1784,6 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
       compactThousands: (value) => `${value} K`,
       compactHundredMillions: (value) => `${value} cientos de millones`,
       compactTenThousands: (value) => `${value} decenas de miles`,
-      durationHoursMinutes: (hours, minutes) => `${hours} h ${minutes} min`,
-      durationMinutes: (minutes) => `${minutes} min`,
-      durationSeconds: (seconds) => `${seconds} s`,
     },
     mail: {
       desktopOnly: "Conecta cuentas de correo en la app de escritorio.",
@@ -2023,8 +2039,8 @@ export const SETTINGS_COPY: Record<Language, SettingsCopy> = {
         account: "Cuenta y uso",
         models: "Servicio de modelos",
         memory: "Memoria inteligente",
+        vault: "Cuentas y permisos",
         mail: "Correo",
-        literature: "Literatura",
         remote: "Control remoto",
         environment: "Entorno",
         about: "Acerca de y entorno",

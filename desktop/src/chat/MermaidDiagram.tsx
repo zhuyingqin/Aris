@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { improveMermaidContrast } from "./mermaidContrast";
 import { tr, useStore, type Theme } from "../store";
 import { mermaidSizeKey, readRenderedHeight, rememberRenderedHeight } from "./renderSizeCache";
 
@@ -193,6 +194,10 @@ export default function MermaidDiagram({
   latestTheme.current = theme;
   const displayed = useRef<{ code: string; theme: Theme } | null>(null);
   const svg = state.svg;
+  const markup = useMemo(() => ({ __html: svg }), [svg]);
+  useLayoutEffect(() => {
+    if (svg && canvasRef.current) improveMermaidContrast(canvasRef.current);
+  }, [svg]);
 
   // Track the canvas content box so a diagram wider than the chat column is
   // scaled down to fit instead of overflowing into a horizontal scrollbar,
@@ -377,7 +382,7 @@ export default function MermaidDiagram({
             <div
               className="md-mermaid-diagram"
               data-testid="mermaid-diagram"
-              dangerouslySetInnerHTML={{ __html: svg }}
+              dangerouslySetInnerHTML={markup}
             />
           </div>
         )}

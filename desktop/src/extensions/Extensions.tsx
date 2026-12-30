@@ -475,10 +475,6 @@ export default function Extensions({ panels = [] }: { panels?: ActiveUiPanel[] }
           projectPath={currentProject?.path}
           language={language}
           onChanged={() => {
-            if (extTab === "skills") {
-              skillsList().then(setSkills).catch((error) => setError(String(error)));
-              pptMasterStatus().then(setPptMaster).catch((error) => setError(String(error)));
-            }
             mcpConfigGet().then(setView).catch((error) => setError(String(error)));
             setTestResult(null);
           }}

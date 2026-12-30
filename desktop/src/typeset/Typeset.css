@@ -2058,6 +2058,24 @@
 .typeset-file-icon.pdf {
   color: #ef4444;
 }
+/* Give PDF tabs a stable, recognisable document mark instead of the same thin
+   outline used by generic files. This stays legible at the compact 15px tab
+   size and prevents the icon from reading as a missing/broken preview. */
+.typeset-file-icon.pdf .typeset-file-icon-paper {
+  fill: color-mix(in srgb, currentColor 18%, transparent);
+  stroke: currentColor;
+}
+
+.typeset-file-icon.pdf .typeset-file-icon-fold {
+  fill: none;
+  stroke: currentColor;
+}
+
+.typeset-file-icon.pdf .typeset-file-icon-pdf-mark {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
 
 .typeset-file-icon.bib {
   color: #8b5cf6;

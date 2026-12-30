@@ -165,6 +165,27 @@ describe("MarkdownContent", () => {
     expect(screen.queryByText("flowchart LR")).toBeNull();
   });
 
+  it("repairs low contrast per Mermaid node without recoloring readable labels or edges", async () => {
+    const { default: mermaid } = await import("mermaid");
+    vi.mocked(mermaid.render).mockResolvedValueOnce({
+      svg: `<svg viewBox="0 0 400 200">
+        <g class="node"><rect style="fill:#dbeafe"/><text><tspan style="fill:#e5edf7 !important">P3</tspan></text></g>
+        <g class="node"><rect style="fill:#dcfce7"/><foreignObject><div><span class="nodeLabel"><p style="color:#e5edf7">P5</p></span></div></foreignObject></g>
+        <g class="node"><polygon style="fill:#162233"/><text style="fill:#111111">Dark</text></g>
+        <g class="node"><rect style="fill:#162233"/><text style="fill:#e5edf7">Readable</text></g>
+        <g class="edgeLabel"><text style="fill:#e5edf7">Edge</text></g>
+      </svg>`,
+    } as Awaited<ReturnType<typeof mermaid.render>>);
+    render(<MermaidDiagram code="graph TD; A-->B" />);
+    const diagram = await screen.findByTestId("mermaid-diagram");
+    expect(screen.getByText("P3").style.fill).toBe("#000000");
+    expect(screen.getByText("P5").style.color).toBe("rgb(0, 0, 0)");
+    expect(screen.getByText("Dark").style.fill).toBe("#ffffff");
+    expect(screen.getByText("Readable").style.fill).toBe("#e5edf7");
+    expect(screen.getByText("Edge").style.fill).toBe("#e5edf7");
+    expect(diagram.querySelector("rect")?.style.fill).toBe("#dbeafe");
+  });
+
   it("keeps the same Mermaid SVG and zoom when prose streams in and the response ends", async () => {
     const { default: mermaid } = await import("mermaid");
     const block = "```mermaid\nflowchart LR\n  Start --> End\n```\n\n";

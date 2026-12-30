@@ -50,6 +50,22 @@ fn data_query_is_discoverable_and_survives_a_tight_schema_budget() {
 }
 
 #[test]
+fn workspace_batch_intent_routes_the_batch_tool_without_pinning_it_for_neutral_turns() {
+    let mut specs = desktop_like_catalog();
+    specs.push(routing_spec("WorkspaceBatch"));
+
+    let batch = route_chat_tools(
+        "batch search these files and read the matching windows",
+        &specs,
+        ToolRoutingMode::Active,
+    );
+    assert!(batch.active_names.contains("WorkspaceBatch"), "{batch:?}");
+    assert!(batch.pinned_names.contains("WorkspaceBatch"), "{batch:?}");
+
+    let neutral = route_chat_tools("continue the current answer", &specs, ToolRoutingMode::Active);
+    assert!(neutral.deferred_names.contains("WorkspaceBatch"), "{neutral:?}");
+}
+#[test]
 fn data_query_guidance_tracks_the_task_even_when_schemas_carry_over() {
     let mut specs = desktop_like_catalog();
     specs.extend([routing_spec("DataQuery"), routing_spec("DataPublish")]);
@@ -2181,7 +2197,7 @@ fn tool_search_results_include_discovered_mcp_tools() {
             "mcp__playwright__browser_click"
         ])
     );
-    assert_eq!(merged["total_deferred_tools"], 10);
+    assert_eq!(merged["total_deferred_tools"], names.len());
     assert!(merged["pending_mcp_servers"].is_null());
 }
 
@@ -2558,4 +2574,71 @@ fn data_script_routes_only_dependent_local_analysis() {
         let plan = route_chat_tools(text, &specs, ToolRoutingMode::Active);
         assert!(!plan.active_names.contains("DataScript"), "{text}");
     }
+}
+
+#[test]
+fn workspace_edit_route_scopes_followups_and_respects_a_restricted_catalog() {
+    let mut specs = desktop_like_catalog();
+    specs.extend([
+        routing_spec("WorkspaceBatch"),
+        routing_spec("WorkspacePatch"),
+    ]);
+    let recent = BTreeSet::from(["edit_file".into()]);
+    let follow_up = super::route_chat_tools_with_carry_forward(
+        "TEST-42",
+        &specs,
+        ToolRoutingMode::Active,
+        &recent,
+    );
+    assert!(follow_up
+        .workspace_guidance()
+        .unwrap()
+        .contains("no write permission"));
+    for name in ["WorkspaceBatch", "WorkspacePatch"] {
+        assert!(follow_up.pinned_names.contains(name), "{follow_up:?}");
+    }
+    for request in [
+        "在多份报名材料中同步补充考生编号",
+        "update these files with the new affiliation",
+        "统一替换项目编号",
+    ] {
+        let plan = route_chat_tools(request, &specs, ToolRoutingMode::Active);
+        assert!(
+            plan.workspace_guidance()
+                .is_some_and(|hint| hint.contains("WorkspacePatch")),
+            "{plan:?}"
+        );
+    }
+    for request in [
+        "TEST-42",
+        "只读检查多个文件，不要修改",
+        "read these files",
+        "continue the answer",
+    ] {
+        let plan = route_chat_tools(request, &specs, ToolRoutingMode::Active);
+        assert!(!plan.active_names.contains("WorkspacePatch"), "{plan:?}");
+    }
+    let recent = BTreeSet::from(["WorkspaceBatch".into()]);
+    for request in ["学号是TEST-42", "增加学号", "TEST-42"] {
+        let plan = super::route_chat_tools_with_carry_forward(
+            request,
+            &specs,
+            ToolRoutingMode::Active,
+            &recent,
+        );
+        assert!(plan.pinned_names.contains("WorkspacePatch"), "{plan:?}");
+    }
+    let plan = super::route_chat_tools_with_carry_forward(
+        "只读检查多份材料，不要修改",
+        &specs,
+        ToolRoutingMode::Active,
+        &recent,
+    );
+    assert!(!plan.active_names.contains("WorkspacePatch"));
+    let plan = route_chat_tools("批量修改多个文件", &specs, ToolRoutingMode::Shadow);
+    assert!(plan.workspace_guidance().is_none());
+    specs.retain(|spec| spec.name != "WorkspacePatch");
+    let plan = route_chat_tools("批量修改多个文件", &specs, ToolRoutingMode::Active);
+    assert!(!plan.active_names.contains("WorkspacePatch"));
+    assert!(plan.workspace_guidance().is_none());
 }

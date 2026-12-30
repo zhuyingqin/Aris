@@ -10,6 +10,7 @@ fn grant(title: &str) -> Grant {
         pid: 7,
         exe: "notepad.exe".into(),
         title: title.into(),
+        can_act: false,
     }
 }
 

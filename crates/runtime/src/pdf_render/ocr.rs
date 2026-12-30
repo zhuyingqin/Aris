@@ -1,5 +1,9 @@
 //! Optional, local-only engines shared by chat, the literature library and embedded pictures.
 use super::*;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Mutex,
+};
 
 #[cfg(windows)]
 fn system_ocr(image: &Path, cancel: &dyn Fn() -> bool) -> io::Result<String> {
@@ -159,7 +163,13 @@ impl From<String> for Recognition {
     }
 }
 
-fn recognize(image: &Path, cancel: &dyn Fn() -> bool) -> io::Result<(&'static str, Recognition)> {
+pub(super) type Reading = (&'static str, Recognition);
+
+fn recognize(
+    image: &Path,
+    cancel: &dyn Fn() -> bool,
+    already_tried: Option<&str>,
+) -> io::Result<Reading> {
     check_cancel(cancel)?;
     let mut errors = Vec::new();
     if let Some((cli, dir)) = oar_paths() {
@@ -192,6 +202,9 @@ fn recognize(image: &Path, cancel: &dyn Fn() -> bool) -> io::Result<(&'static st
         let tiny = engine.tiny();
         let fallback = (engine.name() != tiny.name()).then_some(tiny);
         for reader in std::iter::once(engine).chain(fallback) {
+            if already_tried == Some(reader.name()) {
+                continue;
+            }
             match reader.read(image, cancel) {
                 Ok(text) if !text.text.is_empty() => return Ok((reader.name(), text)),
                 Ok(_) => (),
@@ -226,49 +239,112 @@ fn recognize(image: &Path, cancel: &dyn Fn() -> bool) -> io::Result<(&'static st
 }
 
 // Bounded content cache: no paths, images or OCR files persisted; edited images miss automatically.
-fn cached(image: &Path, cancel: &dyn Fn() -> bool) -> io::Result<(&'static str, Recognition)> {
-    use std::{collections::VecDeque, sync::Mutex};
-    type Entry = (String, &'static str, Recognition);
-    static CACHE: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
-    check_cancel(cancel)?;
-    if oar_paths().is_some() || std::fs::metadata(image)?.len() > MAX_PAGE_IMAGE_BYTES as u64 {
-        return recognize(image, cancel);
-    }
-    let requested = super::rapid::selected().map(|engine| engine.name());
-    let key = format!(
+static CACHE: Mutex<VecDeque<(String, Reading)>> = Mutex::new(VecDeque::new());
+
+fn cache_key(image: &Path, requested: Option<&str>) -> io::Result<String> {
+    Ok(format!(
         "{requested:?}:{}",
         crate::file_ops::content_revision(&std::fs::read(image)?)
-    );
-    if let Ok(cache) = CACHE.lock() {
-        if let Some((_, engine, text)) = cache.iter().find(|(k, _, _)| k == &key) {
-            return Ok((*engine, text.clone()));
-        }
-    }
-    let (engine, text) = recognize(image, cancel)?;
-    if requested.is_none_or(|name| name == engine)
-        && !text.text.is_empty()
-        && text.text.len() <= 32768
-        && text.boxes.len() <= 1000
-    {
+    ))
+}
+
+fn lookup(key: &str) -> Option<Reading> {
+    let cache = CACHE.lock().ok()?;
+    cache
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, reading)| reading.clone())
+}
+
+fn remember(key: String, reading: &Reading) {
+    let text = &reading.1;
+    if !text.text.is_empty() && text.text.len() <= 32768 && text.boxes.len() <= 1000 {
         if let Ok(mut cache) = CACHE.lock() {
             if cache.len() >= 32 {
                 cache.pop_front();
             }
-            cache.push_back((key, engine, text.clone()));
+            cache.push_back((key, reading.clone()));
         }
     }
-    Ok((engine, text))
+}
+
+fn cached(image: &Path, cancel: &dyn Fn() -> bool) -> io::Result<Reading> {
+    check_cancel(cancel)?;
+    if oar_paths().is_some() || std::fs::metadata(image)?.len() > MAX_PAGE_IMAGE_BYTES as u64 {
+        return recognize(image, cancel, None);
+    }
+    let requested = super::rapid::selected().map(|engine| engine.name());
+    let key = cache_key(image, requested)?;
+    if let Some(hit) = lookup(&key) {
+        return Ok(hit);
+    }
+    let reading = recognize(image, cancel, None)?;
+    if requested.is_none_or(|name| name == reading.0) {
+        remember(key, &reading);
+    }
+    Ok(reading)
+}
+
+// Only stage uncached full pages. Single misses and duplicate images can use
+// the ordinary per-page path, which shares the same content cache.
+pub(super) fn recognize_bundled_batch(
+    pages: &[RenderedPage],
+    cancel: &dyn Fn() -> bool,
+) -> io::Result<BTreeMap<usize, Reading>> {
+    let mut ready = BTreeMap::new();
+    if pages.len() < 2 || oar_paths().is_some() {
+        return Ok(ready);
+    }
+    let Some(engine) = super::rapid::selected() else {
+        return Ok(ready);
+    };
+    let mut pending = Vec::new();
+    for page in pages {
+        check_cancel(cancel)?;
+        if page.ocr_text.is_some()
+            || std::fs::metadata(&page.image)?.len() > MAX_PAGE_IMAGE_BYTES as u64
+        {
+            continue;
+        }
+        let key = cache_key(&page.image, Some(engine.name()))?;
+        if let Some(hit) = lookup(&key) {
+            ready.insert(page.number, hit);
+        } else if !pending.iter().any(|(_, k)| k == &key) {
+            pending.push((page, key));
+        }
+    }
+    if pending.len() > 1 {
+        let paths = pending
+            .iter()
+            .map(|(page, _)| page.image.as_path())
+            .collect::<Vec<_>>();
+        let results = engine.read_many(&paths, cancel)?;
+        for ((page, key), result) in pending.into_iter().zip(results) {
+            let reading = (engine.name(), result);
+            remember(key, &reading);
+            ready.insert(page.number, reading);
+        }
+    }
+    Ok(ready)
 }
 
 pub(super) fn recognize_or_warn(
     image: &Path,
+    prefetched: Option<Reading>,
     number: usize,
     cancel: &dyn Fn() -> bool,
     engine: &mut Option<String>,
     boxes: &mut Vec<OcrBox>,
     warnings: &mut Vec<String>,
 ) -> io::Result<Option<String>> {
-    match cached(image, cancel) {
+    let reading = match prefetched {
+        // An empty page still gets the normal fallback engines, but do not
+        // launch the same model twice for it.
+        Some((name, result)) if result.text.is_empty() => recognize(image, cancel, Some(name)),
+        Some(hit) => Ok(hit),
+        None => cached(image, cancel),
+    };
+    match reading {
         Ok((name, text)) => {
             if engine.as_deref().is_some_and(|current| current != name) {
                 *engine = Some("mixed local engines".into());

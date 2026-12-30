@@ -77,7 +77,7 @@ export default function LibraryTopbar({
           aria-expanded={detailsOpen} aria-controls="literature-details" onClick={onToggleDetails}>
           <SvgIcon name="panelRight" size={16} />
         </button>
-        <button type="button" className="lit-layout-toggle lit-settings-toggle" aria-label={ui.settings} title={ui.settings} onClick={onSettings}>
+        <button type="button" className="lit-layout-toggle lit-settings-toggle" aria-label={ui.settings} aria-haspopup="dialog" title={ui.settings} onClick={onSettings}>
           <SvgIcon name="settings" size={16} />
         </button>
       </div>

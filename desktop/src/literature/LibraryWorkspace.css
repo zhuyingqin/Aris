@@ -451,7 +451,7 @@
 @container literature (max-width: 850px) {
   :is(.lit-page, .lit-topbar-embedded) .lit-workspace { position: absolute; right: 0; top: 0; bottom: 0; z-index: 15; width: min(380px, 88cqw) !important; border-left: 1px solid var(--border); box-shadow: -12px 0 30px #0002; }
   :is(.lit-page, .lit-topbar-embedded) .lit-main + .lit-panel-divider { display: none; }
-  :is(.lit-page, .lit-topbar-embedded) .lit-search-shortcut, .lit-topbar .lit-settings-toggle, :is(.lit-page, .lit-topbar-embedded) .lit-activity-toggle { display: none; }
+  :is(.lit-page, .lit-topbar-embedded) .lit-search-shortcut, :is(.lit-page, .lit-topbar-embedded) .lit-activity-toggle { display: none; }
   :is(.lit-page, .lit-topbar-embedded) .lit-brand { padding-left: 9px; }
   :is(.lit-page, .lit-topbar-embedded) .lit-brand > span { font-size: var(--lit-font-brand); }
   .lit-topbar > .lit-menu-trigger.primary { min-width: 0; padding: 0 10px; }
@@ -507,7 +507,14 @@
   .lit-topbar-embedded { flex-wrap: nowrap; }
   .lit-topbar-embedded .lit-library-search { order: 0; flex-basis: auto; height: var(--lit-control-height); }
   .lit-topbar-embedded > .lit-menu-trigger.primary { height: var(--lit-control-height); }
-  .lit-topbar-embedded .lit-settings-toggle { display: none; }
+  .lit-topbar-embedded .lit-topbar-actions { gap: 3px; }
+}
+
+/* Keep the library settings button reachable even with long localized add labels. */
+@media (max-width: 560px) {
+  .lit-topbar-embedded > .lit-menu-trigger.primary { width: var(--lit-control-height); padding: 0; }
+  .lit-topbar-embedded > .lit-menu-trigger.primary > :is(span, [data-icon="chevronDown"]) { display: none; }
+  .lit-topbar-embedded .lit-library-search { min-width: 0; }
 }
 
 /* Keep the reference proportions while sharing the app typography. */

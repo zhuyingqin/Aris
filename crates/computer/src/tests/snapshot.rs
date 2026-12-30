@@ -200,3 +200,19 @@ fn token_estimate_weights_cjk_as_one_token_per_character() {
     assert_eq!(estimate_tokens("abcde"), 2);
     assert_eq!(estimate_tokens("保存文件"), 4);
 }
+
+#[test]
+fn actions_fail_closed_even_when_the_label_is_unchanged() {
+    let target = button("Next");
+    assert!(target.same_action_target(&target));
+    for changed in [
+        Node { enabled: false, ..target.clone() },
+        Node { password: true, ..target.clone() },
+        Node { offscreen: true, ..target.clone() },
+        Node { automation_id: "new".into(), ..target.clone() },
+        Node { rect: Some(Rect::default()), ..target.clone() },
+        Node { toggle_state: Some(1), ..target.clone() },
+    ] {
+        assert!(!target.same_action_target(&changed));
+    }
+}

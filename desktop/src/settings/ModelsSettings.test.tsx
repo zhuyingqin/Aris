@@ -13,7 +13,7 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 function renderModels() {
   const connection = {
     advForm: {}, setAdvForm: vi.fn(), modelAutoSave: { error: "" },
-    applyManagedModel: vi.fn(), applyManagedReviewerModel: vi.fn(), applyReviewMode: vi.fn(), loadManagedModels: vi.fn(),
+    applyManagedModel: vi.fn(), applyManagedReviewerModel: vi.fn(), applyReviewEnabled: vi.fn(), applyReviewMode: vi.fn(), loadManagedModels: vi.fn(),
   } as unknown as SettingsConnectionState;
   render(<ModelsSettings language="cn" configView={{ ...PREVIEW_SETTINGS_DATA.cn.configView,
     executorModel: "gpt-6.1-sol", reviewerModel: "deepseek-v4.1-flash" }} account={null}
@@ -50,6 +50,13 @@ describe("model settings prices", () => {
     expect(connection.applyManagedReviewerModel).toHaveBeenCalledWith("gpt-6.1-sol");
   });
 
+  it("lets the Settings page toggle automatic Reviewer runs", () => {
+    vi.mocked(useModelPricing).mockReturnValue(pricingState());
+    const connection = renderModels();
+    expect(screen.getByText(/执行模型仅在判断有必要时才请求独立复核/)).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "自动 Reviewer" }), { target: { value: "on" } });
+    expect(connection.applyReviewEnabled).toHaveBeenCalledWith(true);
+  });
   it("keeps model selection and sync available after a price error", () => {
     vi.mocked(useModelPricing).mockReturnValue(pricingState({ catalog: null, failed: true }));
     const connection = renderModels();

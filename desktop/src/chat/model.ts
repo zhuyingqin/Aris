@@ -420,6 +420,7 @@ const FILE_CHANGE_TOOL_NAMES = new Set([
   "edit_file",
   "edit_docx",
   "multi_edit",
+  "WorkspacePatch",
   "str_replace_based_edit_tool",
   "NotebookEdit",
   "bash",
@@ -604,9 +605,19 @@ function changesFromWriteTool(
   block: Extract<ChatBlock, { kind: "tool" }>,
   projectRoot?: string | null,
 ): ChatFileChange[] {
-  if (!isFileChangeTool(block.name) || block.isError || block.output === undefined) return [];
-  const input = parseToolBlockObject(block, "input");
+  if (!isFileChangeTool(block.name) || block.output === undefined) return [];
   const output = parseToolBlockObject(block, "output");
+  // A partial patch is an error AND may contain committed files. Never infer
+  // these from the requested paths (including cancelled/unpublished targets).
+  if (block.name === "WorkspacePatch") {
+    return (Array.isArray(output?.results) ? output.results : []).flatMap((item): ChatFileChange[] => {
+      if (item?.published !== true || typeof item.filePath !== "string") return [];
+      const path = normalizeFileChangePath(item.filePath, projectRoot);
+      return path ? [{ path, status: "modified", sourceTool: block.name }] : [];
+    });
+  }
+  if (block.isError) return [];
+  const input = parseToolBlockObject(block, "input");
   const codexChanges = changesFromCodexOutput(output, block.name, projectRoot);
   if (codexChanges.length > 0) return codexChanges;
 

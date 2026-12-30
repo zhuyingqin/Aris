@@ -13,7 +13,7 @@
 //! echoed once is paid for twenty times over. This projection shortens only the
 //! request copy, the same way `limit_request_images` treats images.
 //!
-//! The projection is a pure function of (tool name, stored output): the same
+//! Change-echo trimming is a pure function of (tool name, stored output): the same
 //! result renders to the same bytes on every request, so the provider's prefix
 //! cache keeps matching.
 //!
@@ -21,9 +21,10 @@
 //! enough newer ones the model has already acted on it, yet it is still resent
 //! in full on every request until compaction. Results older than the most
 //! recent [`KEEP_RECENT_TOOL_RESULTS`] are replaced by a short preview plus the
-//! path of their persisted full output. The fold boundary only moves in steps
-//! of [`FOLD_BATCH_SIZE`], so the cached prefix breaks once per batch rather
-//! than on every request.
+//! path of their persisted full output. A warm prefix can defer small batches
+//! to avoid repeatedly rewriting history for very little space saved.
+
+use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
@@ -44,6 +45,10 @@ const OBSERVED_TOTAL_KEEP_CHARS: usize = 8_000;
 const KEEP_RECENT_TOOL_RESULTS: usize = 10;
 /// The fold boundary advances this many results at a time.
 const FOLD_BATCH_SIZE: usize = 8;
+/// At most two extra batches, and less than 48 KiB of eligible output, may
+/// remain unabridged beyond the ordinary fold boundary.
+const MAX_DEFERRED_RESULTS: usize = 2 * FOLD_BATCH_SIZE;
+const MAX_DEFERRED_BYTES: usize = 48 * 1024;
 /// Results at or below this size are cheaper to resend than to fold.
 const FOLD_MIN_CHARS: usize = 2_500;
 /// Preview budget of a folded result.
@@ -59,6 +64,7 @@ fn is_authored_change_tool(tool_name: &str) -> bool {
         tool_name,
         "edit_file"
             | "multi_edit"
+            | "WorkspacePatch"
             | "write_file"
             | "write_files"
             | "append_file"
@@ -77,10 +83,60 @@ fn never_fold(tool_name: &str) -> bool {
     )
 }
 
-/// How many of the oldest `total` tool results are folded: everything but the
+/// How many of the oldest `total` tool results are eligible: everything but the
 /// newest [`KEEP_RECENT_TOOL_RESULTS`], rounded down to whole batches.
 fn fold_boundary(total: usize) -> usize {
     total.saturating_sub(KEEP_RECENT_TOOL_RESULTS) / FOLD_BATCH_SIZE * FOLD_BATCH_SIZE
+}
+
+fn fold_candidate(tool_name: &str, output: &str) -> bool {
+    !never_fold(tool_name) && output.chars().count() > FOLD_MIN_CHARS
+}
+
+/// Replay each complete batch using only the history up to its end. Using
+/// the latest request's hit rate here could *unfold* an earlier batch on a
+/// warm request following a miss, breaking the prefix a second time.
+fn cache_aware_fold_boundary(messages: &[ConversationMessage], eligible: usize) -> usize {
+    if eligible == 0 {
+        return 0;
+    }
+    let mut boundary = 0;
+    let mut seen = 0;
+    let mut pending_bytes = 0usize;
+    let mut batch_reads = 0;
+    for message in messages {
+        if let Some(usage) = message.usage {
+            batch_reads = batch_reads.max(usage.cache_read_input_tokens as usize);
+        }
+        for block in &message.blocks {
+            let ContentBlock::ToolResult {
+                tool_name, output, ..
+            } = block
+            else {
+                continue;
+            };
+            seen += 1;
+            if fold_candidate(tool_name, output) {
+                pending_bytes = pending_bytes.saturating_add(output.len());
+            }
+            if seen % FOLD_BATCH_SIZE != 0 {
+                continue;
+            }
+            // Allow one byte per observed cached token, not a tokenizer
+            // estimate. Cold or unmetered batches keep the original cadence.
+            if pending_bytes >= batch_reads.min(MAX_DEFERRED_BYTES)
+                || seen - boundary > MAX_DEFERRED_RESULTS
+            {
+                boundary = seen;
+                pending_bytes = 0;
+            }
+            if seen == eligible {
+                return boundary;
+            }
+            batch_reads = 0;
+        }
+    }
+    boundary
 }
 
 /// Folding persists full outputs under the project, so it only runs inside a
@@ -108,7 +164,7 @@ pub(crate) fn project_tool_results_for_model(messages: &mut [ConversationMessage
         .filter(|block| matches!(block, ContentBlock::ToolResult { .. }))
         .count();
     let boundary = if folding_enabled() {
-        fold_boundary(total)
+        cache_aware_fold_boundary(messages, fold_boundary(total))
     } else {
         0
     };
@@ -126,9 +182,7 @@ pub(crate) fn project_tool_results_for_model(messages: &mut [ConversationMessage
             else {
                 continue;
             };
-            let foldable = ordinal < boundary
-                && !never_fold(tool_name)
-                && output.chars().count() > FOLD_MIN_CHARS;
+            let foldable = ordinal < boundary && fold_candidate(tool_name, output);
             ordinal += 1;
             let projected = foldable
                 .then(|| {
@@ -143,6 +197,77 @@ pub(crate) fn project_tool_results_for_model(messages: &mut [ConversationMessage
         }
     }
     omitted
+}
+
+/// Freeze the request-only model view of the tool results that already exist at
+/// the start of a turn. `None` means the result was intentionally left whole;
+/// it is still recorded so later requests do not newly fold it in this turn.
+///
+/// New tool results are appended after this snapshot. They can receive the
+/// deterministic change-echo projection, but the old prefix never changes.
+pub(crate) fn freeze_tool_result_views(
+    messages: &mut [ConversationMessage],
+) -> BTreeMap<String, Option<String>> {
+    let originals = messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id, output, ..
+            } => Some((tool_use_id.clone(), output.clone())),
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    project_tool_results_for_model(messages);
+    messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id, output, ..
+            } => {
+                let original = originals.get(tool_use_id)?;
+                Some((
+                    tool_use_id.clone(),
+                    (output != original).then(|| output.clone()),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Reapply the frozen view and project only results that were appended after
+/// the snapshot. Folding is deliberately excluded here: folding an old result
+/// after a later tool call would rewrite the provider prefix mid-turn.
+pub(crate) fn apply_frozen_tool_result_views(
+    messages: &mut [ConversationMessage],
+    frozen: &mut BTreeMap<String, Option<String>>,
+) {
+    for message in messages.iter_mut() {
+        for block in &mut message.blocks {
+            let ContentBlock::ToolResult {
+                tool_use_id,
+                tool_name,
+                output,
+                ..
+            } = block
+            else {
+                continue;
+            };
+            if let Some(view) = frozen.get(tool_use_id) {
+                if let Some(view) = view {
+                    *output = view.clone();
+                }
+                continue;
+            }
+            let projected = project_change_echo(tool_name, output);
+            frozen.insert(tool_use_id.clone(), projected.clone());
+            if let Some(projected) = projected {
+                *output = projected;
+            }
+        }
+    }
 }
 
 /// The model view of one tool result, or `None` when it has nothing to shorten

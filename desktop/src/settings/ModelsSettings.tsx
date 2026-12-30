@@ -34,7 +34,7 @@ export default function ModelsSettings({ language, configView, managedModels, co
     advForm, setAdvForm,
     modelAutoSave,
     managedModelsLoading, managedModelsError,
-    applyManagedModel, applyManagedReviewerModel, applyReviewMode, loadManagedModels,
+    applyManagedModel, applyManagedReviewerModel, applyReviewEnabled, applyReviewMode, loadManagedModels,
   } = connection;
 
   const compactionK = Number((advForm.gptCompactionK ?? configView.gptCompactionK) || 350);
@@ -50,11 +50,15 @@ export default function ModelsSettings({ language, configView, managedModels, co
       .filter((model) => !isImageGenerationModel(model))
       .map((model) => ({ label: model, value: model })),
   ];
-  const retrievalCardModelOptions = uniqueModelList(
-    [configView.executorModel, advForm.executorModel],
-    configView.managedModels,
-    (configView.verifiedExecutors ?? []).map((item) => item.model),
-  ).filter((model) => !isImageGenerationModel(model)).map((model) => ({ label: model, value: model }));
+  const retrievalCardModelOptions = [
+    { label: copy.retrievalCardFollowExecutor, value: "" },
+    ...uniqueModelList(
+      [configView.executorModel, advForm.executorModel],
+      managedModels,
+      configView.managedModels,
+      (configView.verifiedExecutors ?? []).map((item) => item.model),
+    ).filter((model) => !isImageGenerationModel(model)).map((model) => ({ label: model, value: model })),
+  ];
 
   const currentManagedModel = configView.executorModel?.trim() || copy.currentModelFallback;
   const availableManagedModels = uniqueModelList(
@@ -99,7 +103,7 @@ export default function ModelsSettings({ language, configView, managedModels, co
               title={[executorTransport ? copy.transportHint : "", executorPrice?.title].filter(Boolean).join("\n") || undefined}
               value={configView.executorModel ?? ""}
               onChange={(event) => void applyManagedModel(event.target.value)}
-              className="sp-settings-select sp-model-price-select"
+              className="sp-settings-select"
             >
               {priceOptions}
             </select>
@@ -131,6 +135,17 @@ export default function ModelsSettings({ language, configView, managedModels, co
             </div>
           </div>
         </SettingRow>
+        <SettingRow title={copy.reviewEnabled} description={copy.reviewEnabledHint}>
+          <select
+            aria-label={copy.reviewEnabled}
+            value={configView.reviewEnabled ? "on" : "off"}
+            onChange={(event) => void applyReviewEnabled(event.target.value === "on")}
+            className="sp-settings-select"
+          >
+            <option value="on">{copy.reviewEnabledOn}</option>
+            <option value="off">{copy.reviewEnabledOff}</option>
+          </select>
+        </SettingRow>
         <SettingRow title={<>{copy.reviewerModel}{priceBadge(reviewerPrice)}</>}>
           {availableManagedModels.length > 0 ? (
             <select
@@ -138,7 +153,7 @@ export default function ModelsSettings({ language, configView, managedModels, co
               title={reviewerPrice?.title}
               value={currentReviewerModel}
               onChange={(event) => void applyManagedReviewerModel(event.target.value)}
-              className="sp-settings-select sp-model-price-select"
+              className="sp-settings-select"
             >
               <option value="">{copy.reviewerModelOff}</option>
               {priceOptions}
@@ -183,6 +198,7 @@ export default function ModelsSettings({ language, configView, managedModels, co
         <SettingsSection title={copy.sectionAuxiliaryModels}>
           <SettingRow title={copy.summaryModel} description={copy.summaryModelHint}>
             <PresetTextInput
+              language={language}
               label={copy.summaryModel}
               value={advForm.summarizerModel ?? ""}
               placeholder={copy.automaticPlaceholder}
@@ -192,6 +208,7 @@ export default function ModelsSettings({ language, configView, managedModels, co
           </SettingRow>
           <SettingRow title={copy.retrievalCardModel} description={copy.retrievalCardModelHint}>
             <PresetTextInput
+              language={language}
               label={copy.retrievalCardModel}
               value={advForm.retrievalCardModel ?? ""}
               placeholder={copy.retrievalCardFollowExecutor}

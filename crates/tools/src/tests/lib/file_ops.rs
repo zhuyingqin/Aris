@@ -1,9 +1,4 @@
 use super::*;
-use crate::{read_file_cache_get, read_file_cache_put, ReadFileCacheKey, READ_FILE_CACHE};
-use std::collections::VecDeque;
-use std::sync::Mutex;
-use std::time::SystemTime;
-
 fn execute_file_tool(name: &str, input: &serde_json::Value) -> Result<String, String> {
     let mut input = input.clone();
     if matches!(
@@ -325,50 +320,6 @@ fn file_tools_cover_read_write_and_edit_behaviors() {
 
     std::env::set_current_dir(&original_dir).expect("restore cwd");
     let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn read_file_cache_is_lru_and_keys_distinct_read_windows() {
-    let mut cache = READ_FILE_CACHE
-        .get_or_init(|| Mutex::new(VecDeque::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.clear();
-    drop(cache);
-
-    let path = PathBuf::from("cache-unit.txt");
-    let modified = SystemTime::UNIX_EPOCH;
-    let first = ReadFileCacheKey {
-        path: path.clone(),
-        modified,
-        len: 12,
-        revision: "sha256:first".to_string(),
-        offset: None,
-        limit: None,
-    };
-    let window = ReadFileCacheKey {
-        path,
-        modified,
-        len: 12,
-        revision: "sha256:first".to_string(),
-        offset: Some(2),
-        limit: Some(3),
-    };
-
-    read_file_cache_put(first.clone(), "full".to_string());
-    read_file_cache_put(window.clone(), "window".to_string());
-    assert_eq!(read_file_cache_get(&first).as_deref(), Some("full"));
-    assert_eq!(read_file_cache_get(&window).as_deref(), Some("window"));
-
-    let changed_file = ReadFileCacheKey {
-        modified: modified + std::time::Duration::from_secs(1),
-        revision: "sha256:changed".to_string(),
-        ..first
-    };
-    assert!(
-        read_file_cache_get(&changed_file).is_none(),
-        "a changed mtime must invalidate the cached read"
-    );
 }
 
 #[test]

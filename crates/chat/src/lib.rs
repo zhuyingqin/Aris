@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub mod figures;
 pub mod efficiency;
 mod table_routing;
+mod script_sdk;
+mod workspace_routing;
+use workspace_routing::workspace_group;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -486,10 +489,8 @@ pub struct ChatToolSpec {
 /// Schema slots sent with the first provider request of a turn.
 pub const MAX_ROUTED_TOOLS: usize = 20;
 
-/// Hard ceiling on the live active set, including everything `ToolSearch`
-/// activates later in the same turn. The headroom over [`MAX_ROUTED_TOOLS`]
-/// lets one search land a whole capability family before the bounded LRU in the
-/// conversation runtime has to evict anything.
+/// Live schema cap. Leave room above the cold plan for one explicit
+/// ToolSearch expansion before the runtime needs to evict optional tools.
 pub const MAX_ACTIVE_TOOLS: usize = 24;
 
 /// Always visible, never evicted: without `ToolSearch` the model cannot recover
@@ -677,6 +678,9 @@ pub struct ToolRoutingPlan {
     pub profile: String,
     pub catalog_names: BTreeSet<String>,
     pub active_names: BTreeSet<String>,
+    /// Initial visibility requested by this turn, independent of the LRU pin cap.
+    /// Includes admitted candidates for intents with no required tools.
+    pub intent_names: BTreeSet<String>,
     /// Subset of `active_names` the runtime's bounded LRU may never evict.
     pub pinned_names: BTreeSet<String>,
     pub deferred_names: BTreeSet<String>,
@@ -770,7 +774,7 @@ pub fn dynamic_tool_routing_mode() -> ToolRoutingMode {
 
 /// Choose a conservative initial model-visible subset. This is only a schema
 /// projection: every name still remains in the executable permission catalog,
-/// and ToolSearch can activate deferred names before the next model request.
+/// and a targeted ToolSearch can add missing schemas on the next model request.
 ///
 /// Equivalent to [`route_chat_tools_with_carry_forward`] for a session's first
 /// turn. Later turns should pass what the previous turn ended up using.
@@ -855,6 +859,7 @@ pub fn route_chat_tools_with_packs(
             profile: profile.to_string(),
             catalog_names: catalog_names.clone(),
             active_names: catalog_names.clone(),
+            intent_names: catalog_names.clone(),
             // Nothing was routed away, so nothing may be evicted either.
             pinned_names: catalog_names,
             deferred_names: BTreeSet::new(),
@@ -904,6 +909,9 @@ pub fn route_chat_tools_with_packs(
         .cloned()
         .collect::<BTreeSet<_>>();
     let mut groups = intent_tool_groups(&lowered, &catalog_names, &claimed);
+    if let Some(batch) = workspace_group(&lowered, &catalog_names, carry_forward) {
+        groups.insert(0, batch);
+    }
     groups.extend(pack_groups);
     for group in &groups {
         if !profiles.contains(&group.profile) {
@@ -930,14 +938,19 @@ pub fn route_chat_tools_with_packs(
             }
         }
     }
+    // Pins have their own, smaller limit. A named tool or a required group
+    // member beyond it is still real demand, not a speculative extra.
+    let mut intent_names = active_names.clone();
     // Everything the session already published, against the *live* ceiling
     // rather than the first-request one. Keeping a tool that was in last turn's
     // array is free — the schema bytes were already sent and cached — while
     // dropping it re-cuts the array and re-bills the entire transcript. So this
     // outranks the speculative extras below and may push the initial set past
     // `MAX_ROUTED_TOOLS`, which is a budget for guessing, not for facts.
+    let exclude_patch = workspace_routing::read_only(&lowered);
     let carried = carry_forward
         .iter()
+        .filter(|name| !exclude_patch || *name != "WorkspacePatch")
         .filter(|name| catalog_names.contains(*name))
         .filter(|name| !active_names.contains(*name))
         .take(MAX_ACTIVE_TOOLS.saturating_sub(active_names.len()))
@@ -984,6 +997,13 @@ pub fn route_chat_tools_with_packs(
         }
     }
 
+    // Compute, research and some packs have only optional tools. Treat their
+    // admitted candidates as demand or a warm core could hide the whole group.
+    for group in groups.iter().filter(|group| group.required.is_empty()) {
+        intent_names.extend(
+            group.optional.iter().filter(|n| active_names.contains(*n)).cloned(),
+        );
+    }
     let deferred_names = catalog_names
         .difference(&active_names)
         .cloned()
@@ -991,6 +1011,7 @@ pub fn route_chat_tools_with_packs(
     ToolRoutingPlan {
         mode,
         profile: profiles.join("+"),
+        intent_names,
         catalog_names,
         active_names,
         pinned_names,
@@ -1791,7 +1812,9 @@ fn resolve_contains(catalog: &BTreeSet<String>, terms: &[&str]) -> Vec<String> {
 /// person actually types. Deliberately literal: canonicalizing the whole prompt
 /// would drop CJK characters and fuse unrelated ASCII runs into false hits.
 fn mentions_tool(lowered_text: &str, name: &str) -> bool {
-    if table_routing::declined(lowered_text, name) {
+    if table_routing::declined(lowered_text, name)
+        || (name == "WorkspacePatch" && workspace_routing::read_only(lowered_text))
+    {
         return false;
     }
     let candidates = [name, name.rsplit("__").next().unwrap_or(name)];
@@ -2147,6 +2170,11 @@ where
         }
     }
 
+    fn execute_script_batch(&mut self, calls: &[runtime::data_script::ScriptCall]) -> Vec<Result<ToolOutput, ToolError>> {
+        // Closed local protocol: never resolve an MCP alias for a child.
+        self.inner.execute_script_batch(calls)
+    }
+
     fn execute_output_batch(
         &mut self,
         invocations: &[ToolInvocation],
@@ -2451,23 +2479,17 @@ fn merge_mcp_tool_search_results(
         .unwrap_or_default()
         .trim()
         .to_string();
-    let max_results = tools::tool_search_result_limit(
-        &query,
-        input
-            .get("max_results")
-            .and_then(Value::as_u64)
-            .and_then(|value| usize::try_from(value).ok())
-            .unwrap_or(tools::DEFAULT_TOOL_SEARCH_RESULTS),
-    );
+    let max_results = input
+        .get("max_results")
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(tools::DEFAULT_TOOL_SEARCH_RESULTS);
     let candidates = search_tools
         .iter()
+        .filter(|(name, _)| name.as_str() != "ToolSearch")
         .map(|(name, description)| tools::ToolSearchCandidate { name, description })
         .collect::<Vec<_>>();
-    let mut matches = tools::rank_tool_search_candidates(&query, &candidates, max_results);
-
-    if matches.is_empty() && unavailable_servers.is_empty() {
-        return output;
-    }
+    let matches = tools::rank_tool_search_candidates(&query, &candidates, max_results);
 
     let Ok(mut value) = serde_json::from_str::<Value>(&output) else {
         return output;
@@ -2475,28 +2497,10 @@ fn merge_mcp_tool_search_results(
     let Some(object) = value.as_object_mut() else {
         return output;
     };
-    let existing = object
-        .entry("matches".to_string())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    let Some(existing) = existing.as_array_mut() else {
-        return output;
-    };
-    // This turn's catalog is authoritative once it is known: the kernel searches
-    // its whole tool list, which still contains names this turn blocked, and
-    // those must not be advertised back to the model.
-    if !search_tools.is_empty() {
-        matches.truncate(max_results);
-        *existing = matches.into_iter().map(Value::String).collect();
-    }
-    let total = object
-        .get("total_deferred_tools")
-        .and_then(Value::as_u64)
-        .unwrap_or_default()
-        .max(search_tools.len() as u64);
-    object.insert(
-        "total_deferred_tools".to_string(),
-        Value::Number(total.into()),
-    );
+    // An empty re-ranking is authoritative too: the kernel may have found
+    // only tools removed by the host. Do not leak their names or count.
+    object.insert("matches".into(), serde_json::json!(matches));
+    object.insert("total_deferred_tools".into(), Value::from(candidates.len()));
     if unavailable_servers.is_empty() {
         object.remove("pending_mcp_servers");
     } else {
@@ -2603,7 +2607,9 @@ pub fn chat_tool_specs<S>(tool_specs: Vec<S>) -> Vec<ChatToolSpec>
 where
     S: Into<ChatToolSpec>,
 {
-    tool_specs.into_iter().map(Into::into).collect()
+    let mut specs = tool_specs.into_iter().map(Into::into).collect::<Vec<_>>();
+    script_sdk::describe(&mut specs);
+    specs
 }
 
 pub fn attach_mcp_tools_with_cancel<T>(
@@ -3369,3 +3375,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/pack_routing.rs"]
 mod pack_routing_tests;
+
+#[cfg(test)]
+#[path = "tests/workspace.rs"]
+mod workspace_tests;

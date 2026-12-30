@@ -356,7 +356,7 @@ fn check_downloaded_identity(
 
 /// DOIs and titles from the document information dictionary and XMP, and
 /// the text of the first two pages. `None` when lopdf cannot read the file.
-fn pdf_identity_evidence(pdf: &[u8]) -> Option<tools::literature::PdfIdentityEvidence> {
+pub(crate) fn pdf_identity_evidence(pdf: &[u8]) -> Option<tools::literature::PdfIdentityEvidence> {
     // lopdf has panicked on malformed publisher PDFs; a bad file must fail the
     // check, not the download thread.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -492,14 +492,14 @@ fn epoch_millis() -> u128 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tools::literature::{ExpectedPaperIdentity, PdfIdentityStatus};
 
     /// The R0 publisher fixture's PDF (benchmarks/computer-use/fixtures/
     /// publisher/pdf.mjs): uncompressed, one Helvetica text block per page,
     /// the DOI in the text and in `/Subject`.
-    fn fixture_pdf(title: &str, doi: &str, pages: usize) -> Vec<u8> {
+    pub(crate) fn fixture_pdf(title: &str, doi: &str, pages: usize) -> Vec<u8> {
         let mut objects = vec![
             (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
             (

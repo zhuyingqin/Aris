@@ -158,3 +158,20 @@ fn ledger_can_be_reconstructed_from_session_messages() {
     assert!(facts.contains("1 repeated"));
     assert!(facts.contains("no-new-evidence streak is 1"));
 }
+
+#[test]
+fn repeated_windows_are_not_new_evidence_when_the_cache_warms_up() {
+    let mut ledger = EvidenceLedger::default();
+    let mut observe = |content: &str, hits: u32| {
+        let output = serde_json::json!({
+            "results": [{"ok":true,"result":{"content":content}}],
+            "readMetrics":{"snapshotHits":hits,"snapshotLoads":1-hits}
+        });
+        ledger
+            .observe("WorkspaceBatch", "{}", &output.to_string(), false)
+            .novelty
+    };
+    assert_eq!(observe("old", 0), EvidenceNovelty::New);
+    assert_eq!(observe("old", 1), EvidenceNovelty::Repeated);
+    assert_eq!(observe("new", 1), EvidenceNovelty::New);
+}

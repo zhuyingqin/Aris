@@ -1,4 +1,6 @@
-//! `somniq-computer`: the read-only computer-use helper the desktop app
+//! `somniq-computer`: the desktop helper the app starts on demand. Reads are
+//! always available after consent; the explicit UIA action operation is only
+//! reachable through the desktop host's separate control grant.
 //! starts on demand. One JSON request per stdin line, one response per stdout
 //! line, in order (see `computer::protocol`).
 //!
@@ -30,11 +32,11 @@ mod windows_helper {
 
     use computer::image::{base64, crop_permille, fit_long_edge, is_blank, to_png, trim_unrendered};
     use computer::platform::windows::{
-        abandoned_workers, capture, enable_per_monitor_dpi, list_windows, snapshot, window_info,
-        ProbeError, Strategy, WalkLimits, WalkOutcome, WindowInfo,
+        abandoned_workers, act_on_window, capture, enable_per_monitor_dpi, list_windows,
+        snapshot, window_info, Action, ProbeError, Strategy, WalkLimits, WalkOutcome, WindowInfo,
     };
     use computer::policy::Tier;
-    use computer::protocol::{parse_request, Op, Request, Response};
+    use computer::protocol::{parse_request, ActionKind, Op, Request, Response};
     use computer::snapshot::{find, render, render_at, same_element, stats, Filter, Node, RenderOptions};
     use serde_json::{json, Value};
 
@@ -131,6 +133,14 @@ mod windows_helper {
                     reference,
                 } => self.snapshot(id, hwnd, filter, max_chars, reference),
                 Op::Find { hwnd, query, limit } => self.find(id, hwnd, &query, limit),
+                Op::Act {
+                    hwnd,
+                    reference,
+                    expected_name,
+                    snapshot_seq,
+                    action,
+                    value,
+                } => self.act(id, hwnd, reference, &expected_name, snapshot_seq, action, value),
                 Op::Screenshot {
                     hwnd,
                     max_long_edge,
@@ -232,6 +242,74 @@ mod windows_helper {
                 },
             );
             Response::ok(id, result)
+        }
+
+        fn act(
+            &mut self,
+            id: u64,
+            hwnd: isize,
+            reference: usize,
+            expected_name: &str,
+            snapshot_seq: u64,
+            action: ActionKind,
+            value: Option<String>,
+        ) -> Response {
+            let Some(cached) = self.cache.get(&hwnd) else {
+                return Response::error(id, "STALE_SNAPSHOT", "没有可用的快照；请先调用 computer_snapshot");
+            };
+            if cached.seq != snapshot_seq || cached.taken.elapsed() >= SNAPSHOT_FRESH_FOR {
+                return Response::error(
+                    id,
+                    "STALE_SNAPSHOT",
+                    format!("快照 #{snapshot_seq} 已过期或不是窗口的最新快照；请先重新 computer_snapshot"),
+                );
+            }
+            let Some(target) = computer::snapshot::find_by_ref(&cached.root, reference) else {
+                return Response::error(id, "STALE_SNAPSHOT", "控件不存在，请重新快照");
+            };
+            if target.name != expected_name || !target.same_action_target(target) {
+                return Response::error(id, "STALE_SNAPSHOT", "控件不匹配或不可操作，请重新快照");
+            }
+            if value.is_some() && action != ActionKind::SetValue {
+                return Response::error(id, "BAD_REQUEST", "只有 set_value 可以传入 value");
+            }
+            let action = match action {
+                ActionKind::Invoke => Action::Invoke,
+                ActionKind::Toggle => Action::Toggle,
+                ActionKind::Select => Action::Select,
+                ActionKind::Expand => Action::Expand,
+                ActionKind::Collapse => Action::Collapse,
+                ActionKind::ScrollUp => Action::ScrollUp,
+                ActionKind::ScrollDown => Action::ScrollDown,
+                ActionKind::SetValue => {
+                    let Some(value) = value.filter(|value| !value.is_empty()) else {
+                        return Response::error(id, "BAD_REQUEST", "set_value 需要 value");
+                    };
+                    if value.chars().count() > 4_000 {
+                        return Response::error(id, "BAD_REQUEST", "value 太长");
+                    }
+                    Action::SetValue(value)
+                }
+            };
+            // Consume the snapshot even if the provider times out: a delayed
+            // action must never be replayed against the same reference.
+            let Some(previous) = self.cache.remove(&hwnd) else {
+                return Response::error(id, "STALE_SNAPSHOT", "请重新快照");
+            };
+            let result = act_on_window(
+                hwnd,
+                reference,
+                previous.root,
+                action,
+                WalkLimits {
+                    deadline: Duration::from_secs(10),
+                    ..WalkLimits::default()
+                },
+            );
+            match result {
+                Ok(report) => Response::ok(id, json!(report)),
+                Err(error) => fail(id, &error),
+            }
         }
 
         fn find(&mut self, id: u64, hwnd: isize, query: &str, limit: Option<usize>) -> Response {

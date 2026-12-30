@@ -65,17 +65,15 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         specs.push(ToolSpec {
             name: "DataScript",
             description: concat!(
-                "For dependent multi-table analysis, joins or custom statistics. For one simple table prefer DataQuery. ",
-                "List every project-relative CSV/JSON or table: ID in sources. code is a synchronous JS function body. ",
-                "rows(source, steps=[]) automatically reads all pages as [{data,sourceRows}]. Use r.data.column and r.sourceRows[0] (one-based). ",
-                "For counts, exclusions or trace use query(DataQueryArgs) for a single page. ",
-                "16 queries including pages, 8s, 16 MiB heap. No I/O, imports or writes. Return compact JSON up to 8192 bytes. ",
-                "Example: const a=rows('a.csv'), b=rows('b.csv'); return new Set([...a,...b].map(r=>r.data.id)).size;"
+                "Read-only JS body. Declare narrow project-relative paths (text files/directories, / separator; . only for project-wide tasks) and/or sources (CSV/JSON/table: IDs). No imports, direct I/O, writes or nesting. ",
+                "Use tools.NAME(args) or await Promise.all(items.map(x=>tools.async.NAME(x))) for independent reads (4 concurrent). Check isError/status, skipped and nextOffset. Return JSON summary + evidence. ",
+                "store(key,value) saves <=4 KiB JSON from versioned reads/queries only; load(key) in the next script, same turn and declarations. With paths: 32 calls, 30s, 16 KiB return; tables alone: 16 calls, 8s, 8 KiB. "
             ),
             input_schema: json!({"type":"object","properties":{
-                "sources":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":runtime::data_script::MAX_CALLS},
+                "sources":{"type":"array","items":{"type":"string"},"maxItems":runtime::data_script::MAX_CALLS},
+                "paths":{"type":"array","items":{"type":"string"},"maxItems":32},
                 "code":{"type":"string","maxLength":runtime::data_script::MAX_CODE}
-            },"required":["sources","code"],"additionalProperties":false}),
+            },"required":["code"],"additionalProperties":false}),
             required_permission: PermissionMode::ReadOnly,
         });
     }

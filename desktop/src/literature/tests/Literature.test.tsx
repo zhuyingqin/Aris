@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiteratureLibrary, LiteraturePaper } from "../literatureTypes";
 
 const mocks = vi.hoisted(() => ({
+  literaturePreferences: vi.fn(),
+  literatureSetPreferences: vi.fn(),
+  literatureRenameAttachments: vi.fn(),
   literatureLoad: vi.fn(),
   literatureLibraryModel: vi.fn(),
   literatureStorageStatus: vi.fn(),
@@ -21,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   literatureImportPdfAsRecord: vi.fn(),
   literatureOcrCancel: vi.fn(),
   literatureApplyDelta: vi.fn(),
+  literatureTrashItems: vi.fn(),
   literatureRestoreItems: vi.fn(),
   literatureUpdateCollections: vi.fn(),
   literatureUpdateItem: vi.fn(),
@@ -58,6 +62,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../api/tauri", () => ({
   isTauri: () => true,
+  literaturePreferences: mocks.literaturePreferences,
+  literatureSetPreferences: mocks.literatureSetPreferences,
+  literatureRenameAttachments: mocks.literatureRenameAttachments,
   literatureLoad: mocks.literatureLoad,
   literatureLibraryModel: mocks.literatureLibraryModel,
   literatureStorageStatus: mocks.literatureStorageStatus,
@@ -73,6 +80,7 @@ vi.mock("../../api/tauri", () => ({
   literatureImportPdfAsRecord: mocks.literatureImportPdfAsRecord,
   literatureOcrCancel: mocks.literatureOcrCancel,
   literatureApplyDelta: mocks.literatureApplyDelta,
+  literatureTrashItems: mocks.literatureTrashItems,
   literatureRestoreItems: mocks.literatureRestoreItems,
   literatureUpdateCollections: mocks.literatureUpdateCollections,
   literatureUpdateItem: mocks.literatureUpdateItem,
@@ -358,6 +366,9 @@ beforeEach(() => {
   mocks.literatureDuplicateCandidates.mockReset().mockResolvedValue([]);
   mocks.literatureMergeDuplicates.mockReset().mockResolvedValue({ primaryRecordId: "arxiv:1111.00001" });
   mocks.literatureImportPdfAsRecord.mockReset().mockResolvedValue({ record: { recordId: "arxiv:1111.00001" } });
+  mocks.literatureTrashItems.mockReset().mockResolvedValue({
+    projection: { ...fixtureLibrary(), papers: [], trash: fixtureLibrary().papers },
+  });
   mocks.literatureRestoreItems.mockReset().mockResolvedValue({
     projection: fixtureLibrary(),
   });
@@ -557,6 +568,74 @@ async function generateBriefForTest(paperId: string) {
 }
 
 describe("Literature library", () => {
+  describe("in-place settings", () => {
+    beforeEach(() => {
+      // jsdom has the dialog element, but not the native top layer.
+      HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+      HTMLDialogElement.prototype.close ??= function () { this.open = false; };
+      mocks.literaturePreferences.mockReset().mockResolvedValue({ attachmentNameTemplate: "{title}", renameAttachmentsOnImport: false });
+      mocks.literatureSetPreferences.mockReset().mockImplementation(async (prefs) => prefs);
+      mocks.literatureRenameAttachments.mockReset();
+    });
+
+    it("keeps the library filter and discards unsaved edits from either launcher", async () => {
+      const user = userEvent.setup();
+      render(<Literature />);
+      const search = await screen.findByRole("textbox", { name: "筛选论文" });
+      fireEvent.change(search, { target: { value: "Grounded" } });
+      const launchers = screen.getAllByRole("button", { name: "文献库设置" });
+      expect(launchers).toHaveLength(2);
+      for (const launcher of launchers) {
+        await user.click(launcher);
+        const panel = within(await screen.findByRole("dialog", { name: "文献库设置" }));
+        const template = await panel.findByLabelText("命名模板") as HTMLInputElement;
+        expect(template.value).toBe("{title}");
+        template.setSelectionRange(0, 7);
+        await user.click(panel.getByRole("button", { name: "作者" }));
+        expect(template.value).toBe("{creator}");
+        expect(panel.getByText("Sutton.pdf")).toBeTruthy();
+        await user.click(panel.getByRole("button", { name: "取消" }));
+        expect(document.activeElement).toBe(launcher);
+        expect(useStore.getState().tab).toBe("literature");
+        expect(search).toHaveProperty("value", "Grounded");
+      }
+      expect(mocks.literatureSetPreferences).not.toHaveBeenCalled();
+    });
+
+    it("saves a single draft before preview and only renames after confirmation", async () => {
+      const user = userEvent.setup();
+      mocks.literatureRenameAttachments.mockImplementation(async (_, dryRun) => ({ dryRun, skipped: [],
+        renamed: [{ recordId: "record-1", attachmentId: "1", from: "old.pdf", to: "1998.pdf" }] }));
+      render(<Literature />);
+      await user.click(screen.getAllByRole("button", { name: "文献库设置" })[0]);
+      const panel = within(screen.getByRole("dialog"));
+      fireEvent.change(await panel.findByLabelText("命名模板"), { target: { value: "{year}" } });
+      await user.click(panel.getByRole("switch"));
+      await user.click(panel.getByRole("button", { name: "保存并预览重命名" }));
+      expect(mocks.literatureSetPreferences.mock.calls[0][0]).toEqual({ attachmentNameTemplate: "{year}", renameAttachmentsOnImport: true });
+      expect(await panel.findByText("old.pdf")).toBeTruthy();
+      expect(mocks.literatureRenameAttachments.mock.calls.map((args) => args[1])).toEqual([true]);
+      await user.click(panel.getByRole("button", { name: "确认重命名" }));
+      expect(await panel.findByText("已重命名 1 个附件。")).toBeTruthy();
+      expect(mocks.literatureRenameAttachments.mock.calls[1].slice(0, 2)).toEqual([["record-1"], false]);
+    });
+
+    it("keeps a failed draft editable without previewing stale settings", async () => {
+      const user = userEvent.setup();
+      mocks.literatureSetPreferences.mockRejectedValueOnce(new Error("Save failed"));
+      render(<Literature />);
+      await user.click(screen.getAllByRole("button", { name: "文献库设置" })[0]);
+      const panel = within(screen.getByRole("dialog"));
+      fireEvent.change(await panel.findByLabelText("命名模板"), { target: { value: "{year}" } });
+      await user.click(panel.getByRole("button", { name: "保存并预览重命名" }));
+      expect(await panel.findByRole("alert")).toBeTruthy();
+      expect(panel.getByLabelText("命名模板")).toHaveProperty("value", "{year}");
+      expect(mocks.literatureRenameAttachments).not.toHaveBeenCalled();
+      await user.click(panel.getByRole("button", { name: "保存设置" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
   it("opens a workflow-owned corpus as a bounded library view", async () => {
     const user = userEvent.setup();
     const outsidePaper: LiteraturePaper = {
@@ -2160,13 +2239,10 @@ describe("Literature library", () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(screen.getByRole("status").textContent).toContain("已将 1 篇移入回收站");
     expect(screen.getByText("从第一篇文献开始")).toBeTruthy();
-    await waitFor(() => expect(mocks.literatureApplyDelta).toHaveBeenCalled(), {
+    await waitFor(() => expect(mocks.literatureTrashItems).toHaveBeenCalledWith(["arxiv:1111.00001"], null), {
       timeout: 2000,
     });
-    const saved = mocks.literatureApplyDelta.mock.calls[
-      mocks.literatureApplyDelta.mock.calls.length - 1
-    ]?.[0] as { hidePaperIds: string[] };
-    expect(saved.hidePaperIds).toEqual(["arxiv:1111.00001"]);
+    expect(mocks.literatureApplyDelta).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "状态" }));
     await user.click(screen.getByRole("button", { name: "回收站 1" }));
@@ -2419,6 +2495,24 @@ describe("Literature library", () => {
       '/research-lit "Persisted Paper on Grounded Reading"',
     );
     expect(useStore.getState().tab).toBe("chat");
+  });
+
+  it("refreshes on an approved Agent trash before chat ends but not on preview", async () => {
+    render(<Literature />);
+    await screen.findAllByText("Persisted Paper on Grounded Reading");
+    const result = (applied: boolean) => chatToolResultHandler?.({
+      name: "LiteratureLibraryManage",
+      output: JSON.stringify({ action: "trash", count: 1, applied }),
+      isError: false,
+    });
+    await act(async () => { result(false); });
+    expect(mocks.literatureLoad).toHaveBeenCalledTimes(1);
+    const library = fixtureLibrary();
+    mocks.literatureLoad.mockResolvedValue({ ...library, papers: [], trash: library.papers });
+    await act(async () => { result(true); });
+    await waitFor(() => expect(useLiteratureStore.getState().library.papers).toHaveLength(0));
+    expect(useLiteratureStore.getState().library.trash?.[0].id).toBe(library.papers[0].id);
+    expect(useLiteratureStore.getState().loaded).toBe(true);
   });
 
   it("reloads the library after a chat turn ends (skill upserts land)", async () => {

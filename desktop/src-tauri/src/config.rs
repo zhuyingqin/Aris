@@ -786,8 +786,8 @@ pub(crate) fn review_mode() -> ReviewMode {
 /// The same flag without the model-slot normalization, which can write the
 /// config file back. Used from the system-prompt builder, which runs on every
 /// turn and must not have a disk side effect.
-pub(crate) fn review_enabled_readonly() -> bool {
-    review_enabled_from(&load_object())
+pub(crate) fn review_preference_readonly() -> Option<bool> {
+    load_object().get("review_enabled").and_then(Value::as_bool)
 }
 
 pub(crate) fn retrieval_card_model() -> Option<String> {

@@ -13,7 +13,7 @@ mod office;
 mod rapid;
 mod workbook;
 pub use ocr::{ocr_image_file, ocr_pdf_page};
-use ocr::{recognize_or_warn, Recognition};
+use ocr::{recognize_bundled_batch, recognize_or_warn, Recognition};
 pub use office::read_slides;
 pub use rapid::{bundled_ocr_available, configure_bundled_ocr};
 use std::collections::BTreeSet;
@@ -204,6 +204,20 @@ pub fn read_pdf_pages(
     )?;
     warnings.extend(rendered.warnings);
     let mut ocr_engine = rendered.ocr_engine;
+    let mut batch = if input.ocr && input.region.is_none() {
+        match recognize_bundled_batch(&rendered.pages, should_cancel) {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+            Err(error) => {
+                warnings.push(format!(
+                    "OCR batch unavailable; using per-page fallback: {error}"
+                ));
+                Default::default()
+            }
+        }
+    } else {
+        Default::default()
+    };
     let mut output_pages = Vec::new();
     for page in rendered.pages {
         check_cancel(should_cancel)?;
@@ -234,6 +248,7 @@ pub fn read_pdf_pages(
         if input.ocr && ocr_text.is_none() {
             ocr_text = recognize_or_warn(
                 &page.image,
+                batch.remove(&page.number),
                 page.number,
                 should_cancel,
                 &mut ocr_engine,

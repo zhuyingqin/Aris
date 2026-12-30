@@ -1,8 +1,10 @@
 pub mod collaboration;
 mod data_query;
+mod workspace_batch;
+mod workspace_patch;
 mod revision_refs;
 pub use data_query::{small_table_profile, SmallTableProfile};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 pub mod figures;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,7 +24,7 @@ use aris_executor::{
 use runtime::{
     abort_large_write, append_file_with_context_expected, append_write_chunk, begin_large_write,
     commit_large_write, edit_file_with_context_expected, get_file_change, glob_search_with_cancel,
-    grep_search_with_cancel, list_file_changes, multi_edit_file_with_context_expected,
+    list_file_changes, multi_edit_file_with_context_expected,
     read_file_with_images, record_text_file_change, revert_file_change,
     write_file_with_context_expected, write_files_with_context_expected, ApiRequest,
     BashCommandInput, BatchWriteRequest, ConversationRuntime, FileChangeGetInput,
@@ -41,9 +43,6 @@ use sha2::{Digest, Sha256};
 /// documents fail for no filesystem reason. Truly large output uses the staged
 /// transaction tools and never exposes a partial destination.
 const MAX_FILE_TOOL_PAYLOAD_CHARS: usize = MAX_FILE_TOOL_PAYLOAD_BYTES;
-const READ_FILE_CACHE_TTL: Duration = Duration::from_secs(60);
-const READ_FILE_CACHE_CAPACITY: usize = 64;
-const READ_FILE_CACHE_MAX_ENTRY_BYTES: usize = 256_000;
 const MAX_BATCH_READ_FILES: usize = 16;
 const MAX_BATCH_WRITE_FILES: usize = 16;
 /// Shared wording for every `expected_revision` field.
@@ -144,7 +143,8 @@ pub fn tool_execution(name: &str) -> ToolExecution {
         | "KnowledgeSearch"
         | "LlmReview"
         | "Sleep"
-        | "StructuredOutput" => ToolExecution::Parallel,
+        | "StructuredOutput"
+        | "WorkspaceBatch" => ToolExecution::Parallel,
         _ => ToolExecution::Serial,
     }
 }
@@ -338,11 +338,12 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_file",
-            description: "Read saved workspace text, quality-labelled PDF, DOCX paragraphs or PPTX slides with notes (offset/limit count slides). No unsaved Word/WPS changes. If locked, use a saved copy and keep the editor open. DOCX offset/limit count paragraphs and return the read_docx schema with protected equation boundaries; use edit_docx for changes. The result includes a sha256 revision; pass it as expected_revision to any mutation based on this read. Large text files without offset/limit return a safe outline preview; use offset and limit to read one section window at a time. Cached text reads are keyed by the current content hash, so same-size rewrites cannot return a stale revision.",
+            description: "Read saved workspace text, quality-labelled PDF, DOCX paragraphs or PPTX slides with notes (offset/limit count slides). No unsaved Word/WPS changes. If locked, use a saved copy and keep the editor open. DOCX offset/limit count paragraphs and return the read_docx schema with protected equation boundaries; use edit_docx for changes. The result includes a sha256 revision; pass it as expected_revision to any mutation based on this read. Large text files without offset/limit return a safe outline preview; use offset and limit to read one section window at a time. Reuse current read or mutation results. Request only missing ranges, refresh=true for an explicit disk recheck. For several known windows use read_files; for unknown edit sites use WorkspaceBatch search_context when available.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
+                    "refresh": { "type": "boolean" },
                     "offset": { "type": "integer", "minimum": 0 },
                     "limit": { "type": "integer", "minimum": 1 }
                 },
@@ -490,6 +491,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                             "type": "object",
                             "properties": {
                                 "path": { "type": "string" },
+                                "refresh": { "type": "boolean" },
                                 "offset": { "type": "integer", "minimum": 0 },
                                 "limit": { "type": "integer", "minimum": 1 }
                             },
@@ -698,7 +700,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "multi_edit",
             description: concat!(
-                "Apply 1-64 ordered replacements to one existing file. edits is an array of {old_string,new_string}, not a string. ",
+                "For edits across files prefer WorkspacePatch when available. Apply 1-64 ordered replacements to one existing file. edits is an array of {old_string,new_string}, not a string. ",
                 "Each edit sees prior edits. Validation is atomic; unchanged matches are skipped. ",
                 "old_string must be unique unless replace_all is true. The batch is written once and recorded as one auditable change. ",
                 "Use short stable unique spans; split independent rows or paragraphs into separate edits. Text containing the Unicode replacement character `�` (a sign of lossy decoding) is rejected. ",
@@ -1188,6 +1190,18 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
             required_permission: PermissionMode::WorkspaceWrite,
         },
         ToolSpec {
+            name: "LiteratureLibraryQuery",
+            description: "Read the local paper library (文献库). list/count/aggregate accept filter and trash; get returns full records for itemIds. hasPdf means a linked path, use health for missing or invalid PDFs, index and metadata issues. duplicates suggests pairs, citations checks explicit TeX/Bib keys (heuristic), collections/searches/history list local groups, runs and changes. export returns bibliography text for explicit itemIds, never writes a file.",
+            input_schema: literature::management::query_schema(),
+            required_permission: PermissionMode::ReadOnly,
+        },
+        ToolSpec {
+            name: "LiteratureLibraryManage",
+            description: "Manage local papers (文献库整理、回收站). Prefer LiteratureLibraryQuery for IDs. trash/restore use itemIds; createCollection/renameCollection require collectionId and label; organize edits tags, memberships, rating, stage or reading flags via changes, and verified metadata via changes.fields for one record; merge only a suggested primaryId/duplicateId pair. backup snapshots SQLite. Default preview. confirm=true requests desktop user approval, never grants it. Preview trash with skipProtected:true to separate eligible from protected items. Check skipped, protectedBy and scanIssues. Only request approval for eligible IDs. Protected papers require manual review. Never edit SQLite, invoke the CLI to bypass approval or delete PDFs.",
+            input_schema: literature::management::manage_schema(),
+            required_permission: PermissionMode::WorkspaceWrite,
+        },
+        ToolSpec {
             name: "LiteratureLibraryUpsert",
             description: "Compatibility-only refresh of the `.somniq/papers/library.json` projection. Every supplied paper must already exist in the canonical literature store under its canonical id; this tool rejects untracked records and never creates a search or imports raw results. LiteratureSearch already persists and projects its results, so normally this tool is unnecessary.",
             input_schema: json!({
@@ -1519,15 +1533,14 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "ToolSearch",
             description: concat!(
-                "Search for deferred or specialized tools by exact name or keywords, and make every match callable. ",
-                "Ask for everything the next step needs in ONE call: `select:name_a,name_b,name_c` activates that exact list in that order and is not truncated, while a capability keyword such as `browser` or `literature` returns the whole family ranked by relevance. ",
-                "Prefix a term with `+` to require it. Do not issue one call per tool."
+                "Find tools by keyword (+term requires it). With routing, request all missing schemas together using `select:name_a,name_b` (up to 16). ",
+                "One expansion per turn; broad results are candidates. Use only visible definitions on the next request. Permissions still apply."
             ),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "`select:tool_a,tool_b` for exact names, or capability keywords. Exact names always rank first." },
-                    "max_results": { "type": "integer", "minimum": 1, "description": "Ranked keyword matches to return. Defaults to 8; a `select:` list keeps every name it asked for." }
+                    "max_results": { "type": "integer", "minimum": 1, "description": "Ranked keyword matches to return. Defaults to 8; `select:` has a separate limit of 16." }
                 },
                 "required": ["query"],
                 "additionalProperties": false
@@ -1659,6 +1672,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
     // enforces LiteratureSearch first for paper-identification requests.
     specs
         .into_iter()
+        .chain([workspace_batch::spec(), workspace_patch::spec()])
         .chain(data_query::specs())
         .chain(collaboration::tool_specs())
         .collect()
@@ -1790,7 +1804,9 @@ fn execute_tool_with_cancel_and_progress_in_context(
     let output = match name {
         "bash" => from_value::<BashCommandInput>(input)
             .and_then(|input| run_bash(input, should_cancel, &mut on_progress, context)),
-        "read_file" => from_value::<ReadFileInput>(input).and_then(run_read_file),
+        "read_file" => from_value::<ReadFileInput>(input).and_then(|request| {
+            run_read_file(request, &runtime::FileContext::new(context.session_id.as_deref()))
+        }),
         "read_xlsx" => {
             let path = input.get("path").and_then(Value::as_str).ok_or_else(|| "path required".to_owned())?;
             let sheet = input.get("sheet").and_then(Value::as_str);
@@ -1871,8 +1887,10 @@ fn execute_tool_with_cancel_and_progress_in_context(
                 .map_err(io_to_string)?,
             )
         }),
+        "WorkspaceBatch" => workspace_batch::run(input, context, should_cancel),
+        "WorkspacePatch" => workspace_patch::run(input, context, should_cancel),
         "DataQuery" | "DataPublish" => data_query::run(name, input, context, should_cancel),
-        "read_files" => from_value::<ReadFilesInput>(input).and_then(run_read_files),
+        "read_files" => from_value::<ReadFilesInput>(input).and_then(|requests| run_read_files(requests, context)),
         "ReadMediaFile" => from_value::<ReadFileInput>(input).and_then(run_read_media_file),
         "read_pdf_pages" => from_value::<runtime::pdf_render::ReadPdfPagesInput>(input)
             .and_then(|input| {
@@ -1912,7 +1930,10 @@ fn execute_tool_with_cancel_and_progress_in_context(
         "glob_search" => from_value::<GlobSearchInputValue>(input)
             .and_then(|input| run_glob_search(input, should_cancel)),
         "grep_search" => from_value::<GrepSearchInput>(input)
-            .and_then(|input| run_grep_search(input, should_cancel)),
+            .and_then(|input| {
+                let files = runtime::FileContext::new(context.session_id.as_deref());
+                to_pretty_json(files.grep(&input, should_cancel).map_err(io_to_string)?)
+            }),
         "memory" => from_value::<MemoryInput>(input).and_then(run_memory),
         "session_search" => from_value::<SessionSearchInput>(input).and_then(run_session_search),
         "WebFetch" => from_value::<web::WebFetchInput>(input)
@@ -1947,6 +1968,13 @@ fn execute_tool_with_cancel_and_progress_in_context(
             .and_then(literature::run_literature_search_preview),
         "LiteratureSearchExecute" => from_value::<literature::LiteratureSearchExecuteInput>(input)
             .and_then(literature::run_literature_search_execute),
+        "LiteratureLibraryQuery" => from_value::<literature::LibraryQuery>(input)
+            .and_then(|request| literature::query_library_at(&runtime::workspace_root_from_env(), request))
+            .map(|result| result.to_string()),
+        "LiteratureLibraryManage" => from_value::<literature::LibraryManageInput>(input)
+            .and_then(|request| literature::review_library_at(&runtime::workspace_root_from_env(), request,
+                |_| Err("Library edits require interactive desktop approval".into())))
+            .map(|result| result.to_string()),
         "LiteratureLibraryUpsert" => from_value::<literature::LiteratureLibraryUpsertInput>(input)
             .and_then(literature::run_literature_library_upsert),
         "LiteraturePdfDownload" => from_value::<literature::LiteraturePdfDownloadInput>(input)
@@ -2046,7 +2074,7 @@ fn managed_progress_to_tool_progress(progress: runtime::ManagedCommandProgress) 
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn run_read_file(input: ReadFileInput) -> Result<String, String> {
+fn run_read_file(input: ReadFileInput, files: &runtime::FileContext) -> Result<String, String> {
     if Path::new(&input.path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pptx"))
@@ -2065,13 +2093,7 @@ fn run_read_file(input: ReadFileInput) -> Result<String, String> {
                 .map_err(runtime::document_safety::document_read_error)?,
         );
     }
-    let cache_key = read_file_cache_key(&input);
-    if let Some(cache_key) = cache_key.as_ref() {
-        if let Some(output) = read_file_cache_get(cache_key) {
-            return Ok(output);
-        }
-    }
-    let mut result = read_file_with_images(&input.path, input.offset, input.limit)
+    let mut result = files.read_with_images(&input.path, input.offset, input.limit, input.refresh)
         .map_err(runtime::document_safety::document_read_error)?;
     if let runtime::ReadFileResult::Text(ref mut output) = result {
         if let Some(meta) = output.pdf_extraction.as_ref() {
@@ -2127,15 +2149,11 @@ fn run_read_file(input: ReadFileInput) -> Result<String, String> {
             }
         }
     }
-    let output = to_pretty_json(result)?;
-    if let Some(cache_key) = cache_key {
-        read_file_cache_put(cache_key, output.clone());
-    }
-    Ok(output)
+    to_pretty_json(result)
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn run_read_files(input: ReadFilesInput) -> Result<String, String> {
+fn run_read_files(input: ReadFilesInput, context: &ToolRunContext) -> Result<String, String> {
     if input.requests.is_empty() {
         return Err("read_files requires at least one request".to_string());
     }
@@ -2145,38 +2163,16 @@ fn run_read_files(input: ReadFilesInput) -> Result<String, String> {
         ));
     }
 
-    let project_context = runtime::active_project_execution_context();
-    let results = std::thread::scope(|scope| {
-        input
-            .requests
-            .into_iter()
-            .map(|request| {
-                let project_context = project_context.clone();
-                scope.spawn(move || {
-                    let path = request.path.clone();
-                    let read = || run_read_file(request);
-                    let output = match project_context {
-                        Some(context) => runtime::with_project_execution_context(&context, read),
-                        None => read(),
-                    };
-                    match output {
-                        Ok(output) => {
-                            let value = serde_json::from_str::<Value>(&output)
-                                .unwrap_or_else(|_| Value::String(output));
-                            json!({ "path": path, "ok": true, "result": value })
-                        }
-                        Err(error) => json!({ "path": path, "ok": false, "error": error }),
-                    }
-                })
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|_| json!({ "ok": false, "error": "read worker panicked" }))
-            })
-            .collect::<Vec<_>>()
+    let files = runtime::FileContext::new(context.session_id.as_deref());
+    let results = parallel_windows(input.requests, |request| {
+        let path = request.path.clone();
+        match run_read_file(request, &files) {
+            Ok(output) => {
+                let value = serde_json::from_str::<Value>(&output).unwrap_or(Value::String(output));
+                json!({ "path": path, "ok": true, "result": value })
+            }
+            Err(error) => json!({ "path": path, "ok": false, "error": error }),
+        }
     });
     let succeeded = results
         .iter()
@@ -2184,10 +2180,44 @@ fn run_read_files(input: ReadFilesInput) -> Result<String, String> {
         .count();
     to_pretty_json(json!({
         "requested": results.len(),
+        "readMetrics": files.metrics(),
         "succeeded": succeeded,
         "failed": results.len().saturating_sub(succeeded),
         "results": results
     }))
+}
+
+/// Both batch tools preserve request order, per-window errors, and the project
+/// binding. No writer ever runs here. Callers cap the input at 16 windows.
+fn parallel_windows<T: Send>(items: Vec<T>, read: impl Fn(T) -> Value + Sync) -> Vec<Value> {
+    // A script wave already runs up to four native workers. Keep nested
+    // windows on this worker to share its scope, deadline and FileContext.
+    if runtime::data_script::workspace_active() {
+        return items.into_iter().map(read).collect();
+    }
+    let project = runtime::active_project_execution_context();
+    std::thread::scope(|scope| {
+        let read = &read;
+        items
+            .into_iter()
+            .map(|item| {
+                let project = project.clone();
+                scope.spawn(move || match project {
+                    Some(binding) => {
+                        runtime::with_project_execution_context(&binding, || read(item))
+                    }
+                    None => read(item),
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| json!({"ok":false,"error":"read worker panicked"}))
+            })
+            .collect()
+    })
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -2265,47 +2295,12 @@ fn run_write_files(mut input: WriteFilesInput, context: &ToolRunContext) -> Resu
         ));
     }
 
+    // The runtime already normalizes aliases and preflights every revision
+    // *under the destination locks*. Do not read every file again up here.
     for file in &mut input.files {
         revision_refs::expand(context, &file.path, &mut file.expected_revision)?;
-    }
-    let mut paths = BTreeSet::new();
-    for file in &input.files {
         validate_file_tool_payload_bytes("write_files", &file.content)?;
-        if !paths.insert(file.path.clone()) {
-            return Err(format!(
-                "write_files contains duplicate path `{}`. Each path may appear once; no files were changed.",
-                file.path
-            ));
-        }
-        match runtime::read_file(&file.path, Some(0), Some(1)) {
-            Ok(current) if current.file.revision != file.expected_revision.trim() => {
-                return Err(format!(
-                    "write_files preflight rejected `{}`: expected revision `{}`, current revision `{}`. No files were changed.",
-                    file.path,
-                    file.expected_revision.trim(),
-                    current.file.revision
-                ));
-            }
-            Ok(_) => {}
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && file.expected_revision.trim() == "absent" => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(format!(
-                    "write_files preflight rejected `{}`: the path is absent but expected revision was `{}`. No files were changed.",
-                    file.path,
-                    file.expected_revision.trim()
-                ));
-            }
-            Err(error) => {
-                return Err(format!(
-                    "write_files preflight could not validate `{}`: {error}. No files were changed.",
-                    file.path
-                ));
-            }
-        }
     }
-
     let requests = input
         .files
         .into_iter()
@@ -2319,8 +2314,7 @@ fn run_write_files(mut input: WriteFilesInput, context: &ToolRunContext) -> Resu
         write_files_with_context_expected(&requests, &context.mutation_context("write_files"))
             .map_err(io_to_string)?;
     let mut results = Vec::with_capacity(output.files.len());
-    for file in output.files {
-        let output = file;
+    for output in output.files {
         let (added_lines, removed_lines) = patch_line_counts(&output.structured_patch);
         results.push(json!({
             "ok": true,
@@ -2573,14 +2567,6 @@ fn run_glob_search(
         glob_search_with_cancel(&input.pattern, input.path.as_deref(), should_cancel)
             .map_err(io_to_string)?,
     )
-}
-
-#[allow(clippy::needless_pass_by_value)]
-fn run_grep_search(
-    input: GrepSearchInput,
-    should_cancel: &dyn Fn() -> bool,
-) -> Result<String, String> {
-    to_pretty_json(grep_search_with_cancel(&input, should_cancel).map_err(io_to_string)?)
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -3105,6 +3091,8 @@ fn display_audit_path(path: &Path) -> String {
 
 #[derive(Debug, Clone, Deserialize)]
 struct ReadFileInput {
+    #[serde(default)]
+    refresh: bool,
     path: String,
     offset: Option<usize>,
     limit: Option<usize>,
@@ -3121,79 +3109,6 @@ struct EditDocxInput {
 #[derive(Debug, Deserialize)]
 struct ReadFilesInput {
     requests: Vec<ReadFileInput>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ReadFileCacheKey {
-    path: PathBuf,
-    modified: SystemTime,
-    len: u64,
-    revision: String,
-    offset: Option<usize>,
-    limit: Option<usize>,
-}
-
-#[derive(Debug, Clone)]
-struct ReadFileCacheEntry {
-    key: ReadFileCacheKey,
-    inserted_at: Instant,
-    output: String,
-}
-
-static READ_FILE_CACHE: OnceLock<Mutex<VecDeque<ReadFileCacheEntry>>> = OnceLock::new();
-
-fn read_file_cache_key(input: &ReadFileInput) -> Option<ReadFileCacheKey> {
-    let path = PathBuf::from(&input.path);
-    let candidate = if path.is_absolute() {
-        path
-    } else {
-        runtime::workspace_root_from_env().join(path)
-    };
-    let path = runtime::canonicalize(candidate).ok()?;
-    let metadata = fs::metadata(&path).ok()?;
-    Some(ReadFileCacheKey {
-        path,
-        modified: metadata.modified().ok()?,
-        len: metadata.len(),
-        revision: runtime::file_revision(&input.path).ok()?,
-        offset: input.offset,
-        limit: input.limit,
-    })
-}
-
-fn read_file_cache_get(key: &ReadFileCacheKey) -> Option<String> {
-    let now = Instant::now();
-    let mut cache = READ_FILE_CACHE
-        .get_or_init(|| Mutex::new(VecDeque::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.retain(|entry| now.duration_since(entry.inserted_at) < READ_FILE_CACHE_TTL);
-    let index = cache.iter().position(|entry| entry.key == *key)?;
-    let entry = cache.remove(index)?;
-    let output = entry.output.clone();
-    cache.push_back(entry);
-    Some(output)
-}
-
-fn read_file_cache_put(key: ReadFileCacheKey, output: String) {
-    if output.len() > READ_FILE_CACHE_MAX_ENTRY_BYTES {
-        return;
-    }
-    let mut cache = READ_FILE_CACHE
-        .get_or_init(|| Mutex::new(VecDeque::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(index) = cache.iter().position(|entry| entry.key == key) {
-        cache.remove(index);
-    }
-    while cache.len() >= READ_FILE_CACHE_CAPACITY {
-        cache.pop_front();
-    }
-    cache.push_back(ReadFileCacheEntry {
-        key,
-        inserted_at: Instant::now(),
-        output,
-    });
 }
 
 #[derive(Debug, Deserialize)]
@@ -3800,7 +3715,7 @@ fn with_pack_tools_note(prompt: String, skill: &str) -> String {
         return prompt;
     }
     format!(
-        "{prompt}\n\n> SomniQ: this skill works through these tools: {}. Load any that is not in your tool list with one ToolSearch call (`select:{}`) before using it.",
+        "{prompt}\n\n> SomniQ: this skill works through these tools: {}. Request missing schemas together via ToolSearch (`select:{}`); check which definitions are visible before use.",
         tools.join(", "),
         tools.join(",")
     )
@@ -4483,10 +4398,7 @@ fn final_assistant_text(summary: &runtime::TurnSummary) -> String {
 fn execute_tool_search(input: ToolSearchInput) -> ToolSearchOutput {
     let searchable = searchable_tool_specs();
     let query = input.query.trim().to_string();
-    let max_results = tool_search_result_limit(
-        &query,
-        input.max_results.unwrap_or(DEFAULT_TOOL_SEARCH_RESULTS),
-    );
+    let max_results = input.max_results.unwrap_or(DEFAULT_TOOL_SEARCH_RESULTS);
     let normalized_query = normalize_tool_search_query(&query);
     let candidates = searchable
         .iter()
@@ -4521,19 +4433,17 @@ fn searchable_tool_specs() -> Vec<ToolSpec> {
 
 /// Default number of ranked matches a `ToolSearch` call returns.
 ///
-/// Chat activates every match, so one search should be able to cover a whole
-/// capability family (navigate + snapshot + click + …) rather than forcing one
-/// call per tool.
+/// A keyword search should surface a whole family for selection.
 pub const DEFAULT_TOOL_SEARCH_RESULTS: usize = 8;
 
-/// Ceiling for an explicit `select:` list. Naming tools outright is the model's
-/// strongest signal, so such a list is never truncated below what was asked for.
+/// A `select:` list has its own bound, independent of the keyword limit.
 pub const MAX_TOOL_SEARCH_SELECTION: usize = 16;
 
 /// The tool the model named outright always outranks a keyword or description
 /// hit. Underscore normalization is a fuzzy aid for spelling variants; it must
 /// never let a loosely related tool displace an exact name.
 const TOOL_SEARCH_TIER_EXACT_NAME: i32 = 400;
+const TOOL_SEARCH_TIER_CAPABILITY: i32 = 300;
 const TOOL_SEARCH_TIER_NAME_SUBSTRING: i32 = 200;
 const TOOL_SEARCH_TIER_DESCRIPTION: i32 = 100;
 
@@ -4544,13 +4454,12 @@ pub struct ToolSearchCandidate<'a> {
     pub description: &'a str,
 }
 
-/// How many matches a query may return. An explicit `select:` list keeps every
-/// name it asked for; a keyword query keeps the caller's bound.
+/// How many matches a query may return.
 #[must_use]
 pub fn tool_search_result_limit(query: &str, max_results: usize) -> usize {
     let max_results = max_results.max(1);
     if query.trim().to_lowercase().starts_with("select:") {
-        max_results.max(MAX_TOOL_SEARCH_SELECTION)
+        MAX_TOOL_SEARCH_SELECTION
     } else {
         max_results
     }
@@ -4568,7 +4477,7 @@ pub fn rank_tool_search_candidates(
     max_results: usize,
 ) -> Vec<String> {
     let lowered = query.trim().to_lowercase();
-    let max_results = max_results.max(1);
+    let max_results = tool_search_result_limit(&lowered, max_results);
     if let Some(selection) = lowered.strip_prefix("select:") {
         return selection
             .split(',')
@@ -4595,7 +4504,7 @@ pub fn rank_tool_search_candidates(
 
     let mut required = Vec::new();
     let mut optional = Vec::new();
-    for term in lowered.split(|ch: char| ch.is_whitespace() || ch == ',') {
+    for term in lowered.split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，')) {
         if let Some(rest) = term.strip_prefix('+') {
             if !rest.is_empty() {
                 required.push(rest);
@@ -4610,6 +4519,9 @@ pub fn rank_tool_search_candidates(
         .copied()
         .collect::<Vec<_>>();
 
+    if terms.is_empty() {
+        return Vec::new();
+    }
     let mut scored = candidates
         .iter()
         .filter_map(|candidate| {
@@ -4622,7 +4534,7 @@ pub fn rank_tool_search_candidates(
                 .map(|term| index.match_tier(term))
                 .collect::<Vec<_>>();
             let matched_terms = term_tiers.iter().filter(|tier| tier.is_some()).count();
-            if matched_terms == 0 && !terms.is_empty() {
+            if matched_terms == 0 {
                 return None;
             }
             let tier = term_tiers
@@ -4638,11 +4550,26 @@ pub fn rank_tool_search_candidates(
                 .iter()
                 .position(|term_tier| *term_tier == Some(tier))
                 .unwrap_or_default();
-            Some((tier, first_term, matched_terms, candidate.name.to_string()))
+            // Keep ordinary keyword/description matches (including custom
+            // catalogs) while preferring the corresponding compound action.
+            let compound = matches!(
+                (candidate.name, lowered.as_str()),
+                (
+                    "WorkspacePatch",
+                    "batch edit" | "batch replace" | "batch update"
+                ) | ("WorkspaceBatch", "batch search" | "batch find")
+            );
+            Some((
+                tier,
+                !compound,
+                first_term,
+                matched_terms,
+                candidate.name.to_string(),
+            ))
         })
         .collect::<Vec<_>>();
 
-    // Strongest tier first, then the order the query listed the terms in, so
+    // Strongest tier first, then compound action and query term order, so
     // `write_file edit_file multi_edit` answers in exactly that order. Match
     // count and name only break remaining ties.
     scored.sort_by(|left, right| {
@@ -4650,12 +4577,13 @@ pub fn rank_tool_search_candidates(
             .0
             .cmp(&left.0)
             .then_with(|| left.1.cmp(&right.1))
-            .then_with(|| right.2.cmp(&left.2))
-            .then_with(|| left.3.cmp(&right.3))
+            .then_with(|| left.2.cmp(&right.2))
+            .then_with(|| right.3.cmp(&left.3))
+            .then_with(|| left.4.cmp(&right.4))
     });
     scored
         .into_iter()
-        .map(|(_, _, _, name)| name)
+        .map(|(_, _, _, _, name)| name)
         .take(max_results)
         .collect()
 }
@@ -4681,33 +4609,62 @@ impl ToolSearchIndex {
         }
     }
 
+    // Search-only vocabulary. Never synthesize tool names, add aliases to
+    // provider schemas, or let an MCP suffix inherit a kernel capability.
+    fn capability(&self, term: &str) -> bool {
+        let action = term.strip_suffix("文件").unwrap_or(term);
+        let batch = action
+            .strip_prefix("批量")
+            .or_else(|| action.strip_prefix("跨文件"))
+            .or_else(|| action.strip_prefix("多文件"));
+        match self.name_lower.as_str() {
+            "workspacepatch" => {
+                matches!(
+                    term,
+                    "batch" | "跨文件" | "多文件" | "批量" | "批量文件" | "修改" | "编辑" | "替换"
+                ) || matches!(
+                    batch,
+                    Some("改" | "修改" | "替换" | "编辑" | "更新" | "写入")
+                )
+            }
+            "workspacebatch" => {
+                matches!(
+                    term,
+                    "batch" | "跨文件" | "多文件" | "批量" | "批量文件" | "搜索" | "查找"
+                ) || matches!(
+                    batch,
+                    Some("搜索" | "查找" | "检索" | "查询" | "读取" | "读")
+                )
+            }
+            "read_file" => matches!(action, "读" | "读取" | "查看"),
+            "read_files" => matches!(term, "读取多个文件" | "批量读取" | "批量读取文件"),
+            "grep_search" => matches!(action, "搜索" | "查找" | "检索" | "搜索内容"),
+            "edit_file" => matches!(action, "编辑" | "替换" | "修改" | "更新"),
+            "write_file" => matches!(action, "创建" | "新建" | "写入"),
+            _ => false,
+        }
+    }
+
     fn match_tier(&self, term: &str) -> Option<i32> {
         let canonical_term = canonical_tool_token(term);
-        if !canonical_term.is_empty() {
-            if self.canonical_name == canonical_term
-                // An MCP tool is named `mcp__<server>__browser_navigate`, but
-                // the model writes `browser_navigate`. Its trailing segment is
-                // an exact name, not a fuzzy substring hit.
-                || (canonical_term.len() >= 4 && self.canonical_segment == canonical_term)
-            {
-                return Some(TOOL_SEARCH_TIER_EXACT_NAME);
-            }
-            if self.name_lower.contains(term)
-                || (canonical_term.len() >= 3 && self.canonical_name.contains(&canonical_term))
-            {
-                return Some(TOOL_SEARCH_TIER_NAME_SUBSTRING);
-            }
-            if self.description_lower.contains(term)
-                || (canonical_term.len() >= 4
-                    && self.canonical_description.contains(&canonical_term))
-            {
-                return Some(TOOL_SEARCH_TIER_DESCRIPTION);
-            }
-            return None;
+        // A full name or an MCP trailing segment always wins over aliases.
+        if !canonical_term.is_empty()
+            && (self.canonical_name == canonical_term
+                || (canonical_term.len() >= 4 && self.canonical_segment == canonical_term))
+        {
+            return Some(TOOL_SEARCH_TIER_EXACT_NAME);
         }
-        self.name_lower
-            .contains(term)
-            .then_some(TOOL_SEARCH_TIER_NAME_SUBSTRING)
+        if self.capability(term) {
+            return Some(TOOL_SEARCH_TIER_CAPABILITY);
+        }
+        if self.name_lower.contains(term)
+            || (canonical_term.len() >= 3 && self.canonical_name.contains(&canonical_term))
+        {
+            return Some(TOOL_SEARCH_TIER_NAME_SUBSTRING);
+        }
+        (self.description_lower.contains(term)
+            || (canonical_term.len() >= 4 && self.canonical_description.contains(&canonical_term)))
+        .then_some(TOOL_SEARCH_TIER_DESCRIPTION)
     }
 }
 
@@ -4716,7 +4673,13 @@ fn normalize_tool_search_query(query: &str) -> String {
         .trim()
         .split(|ch: char| ch.is_whitespace() || ch == ',')
         .filter(|term| !term.is_empty())
-        .map(canonical_tool_token)
+        .map(|term| {
+            if term.is_ascii() {
+                canonical_tool_token(term)
+            } else {
+                term.to_lowercase()
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }

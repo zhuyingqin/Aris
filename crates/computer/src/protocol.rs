@@ -9,7 +9,9 @@
 //! ← {"id":4,"ok":false,"error":{"code":"WINDOW_GONE","message":"…"}}
 //! ```
 //!
-//! Every operation is read-only.
+//! Read operations are always safe by themselves. `Act` is the explicit,
+//! separately-authorized action path; the desktop host must never expose it
+//! without an action grant.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,6 +52,21 @@ pub enum Op {
         #[serde(default)]
         limit: Option<usize>,
     },
+    /// Perform one UI Automation action against a ref from a fresh snapshot.
+    /// `expectedName` is required so a stale ref cannot silently target a
+    /// different control after the window changed.
+    Act {
+        hwnd: isize,
+        #[serde(rename = "ref")]
+        reference: usize,
+        #[serde(rename = "expectedName")]
+        expected_name: String,
+        #[serde(rename = "snapshotSeq")]
+        snapshot_seq: u64,
+        action: ActionKind,
+        #[serde(default)]
+        value: Option<String>,
+    },
     Screenshot {
         hwnd: isize,
         #[serde(default)]
@@ -57,6 +74,19 @@ pub enum Op {
         #[serde(default)]
         region: Option<Region>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    Invoke,
+    SetValue,
+    Toggle,
+    Select,
+    Expand,
+    Collapse,
+    ScrollUp,
+    ScrollDown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -16,7 +16,31 @@ use std::sync::{Mutex, OnceLock};
 use crate::engine::WorkflowSessionBinding;
 
 /// Where "later" and "every morning" go. The tool descriptions carry the rest.
-pub(crate) const SCHEDULING_SECTION: &str = "Scheduling: when the user wants something done later or on a repeating schedule, use ScheduleCreate (load it with ToolSearch if it is not listed); SomniQ runs each occurrence as a task-board run. Do not create an operating-system scheduled task, startup entry or background loop (schtasks, cron, launchd, nohup) unless the user explicitly asks for that OS-level mechanism.";
+pub(crate) const SCHEDULING_SECTION: &str = "Scheduling: when the user wants something done later or on a repeating schedule, use ScheduleCreate (if missing, request its definition via ToolSearch); SomniQ runs each occurrence as a task-board run. Do not create an operating-system scheduled task, startup entry or background loop (schtasks, cron, launchd, nohup) unless the user explicitly asks for that OS-level mechanism.";
+
+/// Freeze the same review capability for the tool catalog and cached prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReviewAvailability {
+    NotApplicable,
+    Unset,
+    Off,
+    MissingModel,
+    Ready,
+}
+
+impl ReviewAvailability {
+    pub(crate) fn for_model(model: &str) -> Self {
+        match crate::config::review_preference_readonly() {
+            None => Self::Unset,
+            Some(false) => Self::Off,
+            Some(true) => match crate::engine::configured_reviewer_identity() {
+                Some((provider, reviewer))
+                    if crate::engine::reviewer_is_independent(&provider, &reviewer, "", model) => Self::Ready,
+                _ => Self::MissingModel,
+            },
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SystemPromptCacheKey {
@@ -35,10 +59,7 @@ pub(crate) struct SystemPromptCacheKey {
     include_builtin_memory: bool,
     project_goal: String,
     instruction_fingerprint: String,
-    /// Part of the key because the completion contract's wording depends on it:
-    /// promising a Reviewer that is switched off leaves only the pressure not to
-    /// declare anything finished, with nothing to actually catch a mistake.
-    review_enabled: bool,
+    review: ReviewAvailability,
     /// Official plugins switched off for this turn (`PluginSet::builtin_disabled`).
     /// Their prompt sections leave with their tools; empty keeps every section.
     builtin_disabled: Vec<String>,
@@ -143,6 +164,15 @@ pub(crate) fn build_system_prompt_inner_with_memory(
     full_tool_registry: bool,
     include_builtin_memory: bool,
 ) -> Vec<String> {
+    build_chat_system_prompt(model, full_tool_registry, include_builtin_memory, ReviewAvailability::for_model(model))
+}
+
+pub(crate) fn build_chat_system_prompt(
+    model: &str,
+    full_tool_registry: bool,
+    include_builtin_memory: bool,
+    review: ReviewAvailability,
+) -> Vec<String> {
     let workspace = runtime::workspace_root_from_env();
     runtime::migrate_legacy_knowledge_memory();
     let hot_memory = runtime::render_hot_memory_prompt(&workspace).unwrap_or_default();
@@ -165,7 +195,7 @@ pub(crate) fn build_system_prompt_inner_with_memory(
         include_builtin_memory,
         project_goal,
         instruction_fingerprint,
-        review_enabled: crate::config::review_enabled_readonly(),
+        review,
         builtin_disabled: crate::official_plugins::disabled_in_current_execution(),
         plugin_set: runtime::execution_current_dir()
             .ok()
@@ -222,13 +252,15 @@ pub(crate) fn build_system_prompt_uncached(key: &SystemPromptCacheKey) -> Vec<St
     // has any reason to open the tool list — and the one rule the ToolSpec does
     // not carry.
     let local_evidence_retrieval = "Local literature evidence routing: call `ProjectEvidenceSearch` before answering what this project's local papers, PDFs, confirmed knowledge, or literature library say, even when the user does not name the tool; its description covers the rest. Do not silently substitute web or external metadata search for missing local evidence.".to_string();
-    // The closing sentence is the only part that depends on whether independent
-    // review is on. With it off, describing a Reviewer that will never run both
-    // misstates the runtime and applies one-sided pressure never to stop.
-    let completion_check = if key.review_enabled {
-        "When this turn is review-eligible (concrete mutations or artifacts, an explicit review request, or a consequential request with an evidence-gathering tool), the desktop runtime runs a separately configured independent Reviewer that may return findings for up to two revision rounds; simple answers and planning-only turns are not automatically reviewed. Fix concrete blocking findings within that budget; optional improvements do not block delivery. If review is unavailable or the budget is exhausted, deliver with the review status and unresolved blockers; do not claim review passed."
-    } else {
-        "Nothing reviews your result after this turn; report any claims that remain unverified."
+    // The closing contract depends on both the preference and whether a separate
+    // Reviewer identity exists. Do not promise a review that cannot run, and do
+    // not apply review pressure to ordinary turns when it is switched off.
+    let completion_check = match key.review {
+        ReviewAvailability::Ready => "After completing the work and your own checks, decide whether an independent Reviewer is needed. Before your final answer, call `RequestIndependentReview` once (if missing, request its definition via ToolSearch) when asked to verify that the finished work meets the user’s requirements, or when risk or uncertainty warrants an independent check. Give the requirements, relevant files and checks: for code/frontend, requested behavior, tests and regressions; for paper revisions, requested changes, evidence, citations, argument, structure and formatting. A file change alone is not a reason. Skip routine low-risk edits, Q&A, planning, questions about previous reviews and requests to skip review. Do not duplicate a targeted LlmReview or request again during revisions. The runtime reviews after your answer; fix blocking findings for up to two revision rounds; optional improvements do not block delivery. A request is not a verdict; do not claim review passed without one.",
+        ReviewAvailability::MissingModel => "Automatic review is enabled but no independent Reviewer model is configured. Only if an independent check is needed, briefly suggest choosing a different model from the Executor in Settings > Models or switching automatic review off in the project summary. Never claim it ran.",
+        ReviewAvailability::Unset => "Automatic independent review is off by default. If independent verification would materially help, briefly mention once that the user can enable it or leave it off in Settings > Models or the project summary. Do not interrupt routine work or repeat the reminder.",
+        ReviewAvailability::Off => "The user turned automatic independent review off. Respect that choice without reminders. If asked for automatic review, explain how to enable it in Settings > Models or the project summary.",
+        ReviewAvailability::NotApplicable => "",
     };
     let complex_task_contract = format!("Complex task contract: consult project continuity, then classify the turn. A task is complex when it has two or more dependent implementation, research, or artifact steps, several affected surfaces, or a distinct verification phase; only then use TodoWrite. Do not plan a one-step edit, isolated check, lookup, or explanation. Before complex work, define 1–3 observable completion checks; once they pass, stop. Batch known replacements in one file with multi_edit. {completion_check}");
     // Keep real-world claims within their evidence while allowing conditional analysis.

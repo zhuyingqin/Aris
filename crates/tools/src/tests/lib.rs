@@ -85,6 +85,8 @@ impl Drop for EnvGuard {
 mod agent;
 #[path = "lib/docx.rs"]
 mod docx;
+#[path = "lib/workspace.rs"]
+mod workspace;
 #[path = "lib/file_ops.rs"]
 mod file_ops;
 #[path = "lib/latex.rs"]

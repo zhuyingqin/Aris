@@ -87,10 +87,16 @@ fn operation(text: &str) -> Option<Operation> {
     {
         return None;
     }
-    let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').collect::<Vec<_>>();
+    let words = text
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .collect::<Vec<_>>();
     let token = |name| words.contains(&name);
     let table_id = text.match_indices("table:").any(|(i, _)| {
-        text[i + "table:".len()..].bytes().take_while(u8::is_ascii_hexdigit).count() >= 3
+        text[i + "table:".len()..]
+            .bytes()
+            .take_while(u8::is_ascii_hexdigit)
+            .count()
+            >= 3
     });
     let previous = table_id || has(&["上张结果表", "刚才的结果表", "上次的结果表"]);
     let local = token("csv")
@@ -98,20 +104,68 @@ fn operation(text: &str) -> Option<Operation> {
         || previous
         || token("dataquery")
         || has(&["工具产物", "tool-output/", "tool-output\\"]);
-    let tabular =
-        local || has(&["文献表", "论文表", "表格", "数据集", "实验记录", "实验结果", "dataset"]);
-    let multi = text.matches(".csv").count() + text.matches(".json").count()
-        + text.matches("table:").count() >= 2
-        || has(&["多个文件", "多文件", "多张表", "多份", "跨表", "多表", "multiple files", "multiple tables"]);
+    let tabular = local
+        || has(&[
+            "文献表",
+            "论文表",
+            "表格",
+            "数据集",
+            "实验记录",
+            "实验结果",
+            "dataset",
+        ]);
+    let multi = text.matches(".csv").count()
+        + text.matches(".json").count()
+        + text.matches("table:").count()
+        >= 2
+        || has(&[
+            "多个文件",
+            "多文件",
+            "多张表",
+            "多份",
+            "跨表",
+            "多表",
+            "multiple files",
+            "multiple tables",
+        ]);
     let custom = has(&[
-        "提升率", "改进率", "加权平均", "交叉统计", "中位数", "median", "weighted mean", "relative improvement",
+        "提升率",
+        "改进率",
+        "加权平均",
+        "交叉统计",
+        "中位数",
+        "median",
+        "weighted mean",
+        "relative improvement",
     ]);
-    let combine = multi && has(&[
-        "合并", "对比", "关联", "去重", "排名", "汇总", "比对", "原始行号", "join", "merge", "compare",
-        "dedup", "rank", "source row", "global maximum", "across both",
-    ]);
+    let combine = multi
+        && has(&[
+            "合并",
+            "对比",
+            "关联",
+            "去重",
+            "排名",
+            "汇总",
+            "比对",
+            "原始行号",
+            "join",
+            "merge",
+            "compare",
+            "dedup",
+            "rank",
+            "source row",
+            "global maximum",
+            "across both",
+        ]);
     if !declined(text, "DataScript")
-        && !has(&["不用脚本", "不要脚本", "不要用脚本", "不要使用脚本", "without scripts", "no scripts"])
+        && !has(&[
+            "不用脚本",
+            "不要脚本",
+            "不要用脚本",
+            "不要使用脚本",
+            "without scripts",
+            "no scripts",
+        ])
         && (token("datascript") || (tabular && (custom || combine)))
     {
         return Some(Operation::Script);
@@ -160,7 +214,15 @@ fn operation(text: &str) -> Option<Operation> {
         return Some(Operation::Aggregate);
     }
     if tabular
-        && has(&["表头", "列名", "哪些列", "哪些字段", "column names", "list columns", "headers"])
+        && has(&[
+            "表头",
+            "列名",
+            "哪些列",
+            "哪些字段",
+            "column names",
+            "list columns",
+            "headers",
+        ])
     {
         return Some(Operation::Columns);
     }
@@ -198,7 +260,16 @@ pub(super) fn group(text: &str, catalog: &BTreeSet<String>) -> Option<ToolGroup>
         && !declined(text, "DataPublish")
         && contains_any(
             text,
-            &["导出", "另存", "保存结果", "保存为", "写入", "export", "save as", "save the result"],
+            &[
+                "导出",
+                "另存",
+                "保存结果",
+                "保存为",
+                "写入",
+                "export",
+                "save as",
+                "save the result",
+            ],
         )
         && !contains_any(
             text,
@@ -238,7 +309,9 @@ fn single_source(text: &str) -> Option<&str> {
     if lower.contains(super::RESUME_PREAMBLE) || lower.contains("```") || lower.contains("~~~") {
         return None;
     }
-    let mut matches = lower.match_indices(".csv").chain(lower.match_indices(".json"));
+    let mut matches = lower
+        .match_indices(".csv")
+        .chain(lower.match_indices(".json"));
     let (at, ext) = matches.next()?;
     let end = at + ext.len();
     if matches.next().is_some()
@@ -252,7 +325,9 @@ fn single_source(text: &str) -> Option<&str> {
     if let Some(quote) = text[end..].chars().next().filter(|ch| "'\"`".contains(*ch)) {
         return text[..at].rfind(quote).map(|start| &text[start + 1..end]);
     }
-    text[..end].rsplit(|ch: char| ch.is_whitespace() || "，。；：（(,;=".contains(ch)).next()
+    text[..end]
+        .rsplit(|ch: char| ch.is_whitespace() || "，。；：（(,;=".contains(ch))
+        .next()
 }
 
 impl ToolRoutingPlan {
@@ -277,8 +352,12 @@ impl ToolRoutingPlan {
             return false;
         }
         let lower = text.to_lowercase();
-        let Some(source) = single_source(text) else { return false };
-        let Some(op) = operation(&lower) else { return false };
+        let Some(source) = single_source(text) else {
+            return false;
+        };
+        let Some(op) = operation(&lower) else {
+            return false;
+        };
         let cached = |name: &str| {
             carried.contains(name) || previous.is_some_and(|names| names.contains(name))
         };
@@ -298,14 +377,17 @@ impl ToolRoutingPlan {
         // restore a cached name without counting it as fresh demand forever.
         let mut deferred = false;
         for name in ["memory", "session_search", "TodoWrite"] {
-            if !carried.contains(name) && !self.pinned_names.contains(name) && self.active_names.remove(name)
+            if !carried.contains(name)
+                && !self.pinned_names.contains(name)
+                && self.active_names.remove(name)
             {
                 self.deferred_names.insert(name.to_string());
                 deferred = true;
             }
         }
         if deferred {
-            self.reasons.push("single table: defer unused planning and recall tools".into());
+            self.reasons
+                .push("single table: defer unused planning and recall tools".into());
         }
         if cached("DataQuery")
             || lower.contains("dataquery")
@@ -372,11 +454,15 @@ impl ToolRoutingPlan {
         let Some(shape) = tools::small_table_profile(workspace, source) else {
             return false;
         };
-        let Some(query) = specs.iter().find(|s| s.name == "DataQuery") else { return false };
+        let Some(query) = specs.iter().find(|s| s.name == "DataQuery") else {
+            return false;
+        };
         // The first-turn gain disappears when the raw table approaches
         // the schema cost. The probe includes escaping. Reserve the envelope
         // (about 320 characters for read_files on a single short path).
-        let mut budget = super::single_tool_schema_tokens(query).saturating_sub(96).min(450);
+        let mut budget = super::single_tool_schema_tokens(query)
+            .saturating_sub(96)
+            .min(450);
         // A raw read remains in the transcript. Be more conservative when
         // continuing a session, even when DataQuery has not yet been loaded.
         if previous.is_some_and(|names| !names.is_empty()) || !carried.is_empty() {
@@ -399,7 +485,8 @@ impl ToolRoutingPlan {
         self.active_names.remove("DataQuery");
         self.pinned_names.remove("DataQuery");
         self.deferred_names.insert("DataQuery".into());
-        self.reasons.push("small local table: defer DataQuery for direct reading".into());
+        self.reasons
+            .push("small local table: defer DataQuery for direct reading".into());
         true
     }
 

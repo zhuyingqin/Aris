@@ -300,7 +300,13 @@ fn evidence_fingerprint(tool_name: &str, output: &str, is_error: bool) -> Option
     if output.is_empty() {
         return None;
     }
-    let parsed = serde_json::from_str::<Value>(output).ok();
+    let mut parsed = serde_json::from_str::<Value>(output).ok();
+    // Cold/warm cache counters are diagnostics, not fresh file evidence.
+    if matches!(tool_name, "WorkspaceBatch" | "WorkspacePatch" | "read_files") {
+        if let Some(Value::Object(value)) = &mut parsed {
+            value.remove("readMetrics");
+        }
+    }
     let normalized = if let Some(sha256) = parsed.as_ref().and_then(referenced_artifact_sha256) {
         // Artifact paths include the tool-use id and therefore differ across
         // identical calls. The content hash is the evidence identity; using

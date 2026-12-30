@@ -1,3 +1,10 @@
+## v0.5.1 (2026-12-30)
+
+- **Read-only agent programs** — combine file searches, reads and table queries in a single DataScript. Independent reads can run four at a time, identical requests share execution, and consecutive scripts can reuse version-checked results within a turn.
+- **Workspace edits** — locate related changes across files, reuse unchanged text snapshots and apply revision-checked patches with per-file results. Writes and independent review remain separate from scripts.
+- **Research and literature** — improve library management, citation and reading settings, local library tooling, document extraction and OCR. Add journal advisor preparation and verification tools.
+- **Desktop workflows** — update account access controls, computer-use and screenshot handling, chat rendering, model settings and usage reporting.
+
 ## v0.4.100 (2026-12-27)
 
 - **Research continuity and review flow** — improved long-running task progress, session continuity, independent review routing, and recovery handling across the shared runtime and desktop.

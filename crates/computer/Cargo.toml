@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Desktop observation for SomniQ computer use: the read-only somniq-computer helper (R2) and the R0 probe."
+description = "Desktop observation and explicitly approved UIA actions for SomniQ computer use."
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

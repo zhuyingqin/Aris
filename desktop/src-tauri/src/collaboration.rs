@@ -460,6 +460,7 @@ impl Host {
             control: self.control.clone(),
             parent: self.parent.clone(),
             inner: KernelToolExecutor {
+                account_access: None,
                 session_id: handle.session_id.clone(),
                 turn_id: turn.into(),
                 turn_agent: None,

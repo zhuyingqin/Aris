@@ -45,6 +45,30 @@ afterEach(() => {
 });
 
 describe("ChatComposer textarea and attachments", () => {
+  it.each([
+    ["cn", "回答由 AI 生成，请核实引用和数据。对外发布时请注明 AI 生成。"],
+    ["en", "AI-generated responses. Verify citations and data, and disclose AI use when publishing."],
+    ["es", "Respuestas generadas por IA. Verifica las citas y los datos e indica el uso de IA al publicar."],
+  ] as const)("keeps the %s AI notice while drafting and hides it off the home page", async (language, notice) => {
+    useStore.setState({ language });
+    const user = userEvent.setup();
+    const { rerender } = render(<ComposerHarness showAiNotice />);
+    const textbox = screen.getByRole("textbox", { description: notice });
+    const label = screen.getByText(notice);
+    expect(label.previousElementSibling).toBe(textbox.closest(".chat-input"));
+
+    await user.type(textbox, "question");
+
+    expect(screen.getByText(notice)).toBe(label);
+    await user.keyboard("{Enter}");
+    rerender(<ComposerHarness />);
+    expect(screen.queryByText(notice)).toBeNull();
+    expect(textbox.getAttribute("aria-describedby")).toBeNull();
+
+    rerender(<ComposerHarness busy />);
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
   it.each(["papers.json", "runs.CSV"])("keeps the entire native table %s for local tools", async (name) => {
     attachmentApiMocks.isTauri.mockReturnValue(true);
     const path = `.somniq/uploads/123-${name}`;
@@ -411,7 +435,7 @@ describe("Session controls in the window header", () => {
     expect((screen.getByRole("button", { name: /Computer use/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("shows a fixed permission (a side task's read-only mode) as a label, not a menu", () => {
+  it("shows a fixed permission as a label, not a menu", () => {
     render(<ChatComposer
       input="" commands={[]} skills={[]} attachments={[]} busy={false} ready editing={false}
       permission={{ mode: "read-only", label: "Read-only", description: "Side tasks only inspect and search" }}
@@ -422,6 +446,21 @@ describe("Session controls in the window header", () => {
     expect(chip.closest("button")).toBeNull();
     expect(chip.closest(".chat-input-footer")).not.toBeNull();
     expect(chip.getAttribute("title")).toBe("Side tasks only inspect and search");
+  });
+
+  it("omits the entire tools row for side tasks while keeping the model and send button", () => {
+    const { container } = render(<ChatComposer
+      input="Question" commands={[]} skills={[]} attachments={[]} busy={false} ready editing={false}
+      hideFooterTools modelName="DeepSeek-Flash"
+      permission={{ mode: "read-only", label: "Read-only", description: "Inspect only" }}
+      onInputChange={() => undefined} onAttachmentsChange={() => undefined} onSubmit={() => undefined}
+      onStop={() => undefined} onCancelEdit={() => undefined} onHeightChange={() => undefined}
+    />);
+    expect(container.querySelector(".chat-footer-left")).toBeNull();
+    expect(screen.queryByText("Read-only")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Attach files" })).toBeNull();
+    expect(screen.getByText("DeepSeek-Flash")).toBeTruthy();
+    expect(container.querySelector(".chat-send-btn")).toBeTruthy();
   });
 
   it("renders nothing for a chat without any of them", () => {
@@ -717,12 +756,14 @@ describe("ChatComposer combined model and reasoning panel", () => {
 });
 
 function ComposerHarness({
+  showAiNotice = false,
   commands = [],
   skills = SKILLS,
   busy = false,
   onSubmit = () => undefined,
   onStop = () => undefined,
 }: {
+  showAiNotice?: boolean;
   commands?: DesktopCommandSpec[];
   skills?: SkillMeta[];
   busy?: boolean;
@@ -733,6 +774,7 @@ function ComposerHarness({
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   return (
     <ChatComposer
+      showAiNotice={showAiNotice}
       input={input}
       commands={commands}
       skills={skills}

@@ -58,11 +58,11 @@ active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_fi
 pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, mcp__playwright__browser_click, mcp__playwright__browser_evaluate, mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, multi_edit, read_file, read_files
 
 ## 检索近五年扩散模型做蛋白质设计的文献
-active: AskUserQuestion, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+active: AskUserQuestion, LiteratureLibraryManage, LiteratureLibraryQuery, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
 pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
 
 ## find papers on retrieval augmented generation
-active: AskUserQuestion, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+active: AskUserQuestion, LiteratureLibraryManage, LiteratureLibraryQuery, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
 pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
 
 ## 请独立审查这份报告
@@ -122,15 +122,15 @@ active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_fi
 pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, mcp__p5b38a2e3_elsevier__elsevier_journal_search, multi_edit, read_file, read_files
 
 ## 检索文献并修改论文第二段
-active: AskUserQuestion, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureSearch, PowerShell, Skill, TodoWrite, ToolSearch, append_file, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search, write_file, write_files
+active: AskUserQuestion, LiteratureLibraryManage, LiteratureLibraryQuery, LiteratureSearch, PowerShell, Skill, TodoWrite, ToolSearch, append_file, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search, write_file, write_files
 pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
 
 ## 分析论文里的实验数据并画图
-active: AskUserQuestion, ComputeJobSubmit, ComputeNodes, LiteratureBrowserDownloadTask, LiteratureSearch, PowerShell, ReadMediaFile, Skill, SomniImage, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+active: AskUserQuestion, ComputeJobSubmit, ComputeNodes, LiteratureLibraryQuery, LiteratureSearch, PowerShell, ReadMediaFile, Skill, SomniImage, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
 pinned: LiteratureSearch, PowerShell, Skill, SomniImage, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
 
 ## 检索相关文献，写进 LaTeX 并编译
-active: AskUserQuestion, LaTeXCompile, LaTeXRender, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureLibraryUpsert, LiteratureSearch, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+active: AskUserQuestion, LaTeXCompile, LaTeXRender, LiteratureLibraryManage, LiteratureLibraryQuery, LiteratureLibraryUpsert, LiteratureSearch, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
 pinned: LaTeXCompile, LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
 
 ## 把邮件里的论文提醒检索一下，下载 PDF
@@ -146,7 +146,7 @@ active: AskUserQuestion, PowerShell, Skill, ToolSearch, WebSearch, bash, delete_
 pinned: PowerShell, Skill, ToolSearch, bash, delete_docx_paragraphs, edit_docx, edit_file, export_docx, format_docx, glob_search, grep_search, multi_edit, read_docx, read_file, read_files, render_docx
 
 ## 帮我写论文的引言部分
-active: AskUserQuestion, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+active: AskUserQuestion, LiteratureLibraryManage, LiteratureLibraryQuery, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
 pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
 
 ## 做一个组会汇报的 PPT
@@ -154,7 +154,7 @@ active: AskUserQuestion, PowerShell, Skill, TodoWrite, ToolSearch, append_file, 
 pinned: PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files, write_file, write_files
 
 ## 帮我找一个可以发表的研究 idea
-active: AskUserQuestion, LiteratureBrowserDownloadTask, LiteratureCitations, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
+active: AskUserQuestion, LiteratureLibraryManage, LiteratureLibraryQuery, LiteratureLibraryUpsert, LiteraturePdfDownload, LiteratureSearch, LiteratureSearchPreview, PowerShell, Skill, TodoWrite, ToolSearch, bash, edit_file, glob_search, grep_search, memory, multi_edit, read_file, read_files, session_search
 pinned: LiteratureSearch, PowerShell, Skill, ToolSearch, bash, edit_file, glob_search, grep_search, multi_edit, read_file, read_files
 
 ## 推导一下这个公式并证明收敛性

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import ProjectBriefCard, { isPlaceholderMission } from "../ProjectBriefCard";
+import { notifyReviewPreferenceUpdated, onReviewPreferenceUpdated } from "../../modelEvents";
+import ProjectBriefCard, { isPlaceholderMission, useProjectBrief } from "../ProjectBriefCard";
 
 vi.mock("../ChatImagePreview", () => ({
   default: ({ title }: { title?: string }) => <button type="button">{title}</button>,
@@ -47,6 +48,21 @@ const brief = {
 afterEach(cleanup);
 
 describe("ProjectBriefCard", () => {
+  it("syncs the review preference in both directions", async () => {
+    const { result } = renderHook(() => useProjectBrief());
+    act(() => notifyReviewPreferenceUpdated(true));
+    expect(result.current.reviewEnabled).toBe(true);
+    const changed = vi.fn();
+    const unsubscribe = onReviewPreferenceUpdated(changed);
+    try {
+      await act(() => result.current.setReviewEnabled(false));
+      expect(changed).toHaveBeenCalledWith(false);
+      expect(result.current.reviewEnabled).toBe(false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("leaves out the backend's placeholder mission but shows a real one", () => {
     const { rerender } = render(
       <ProjectBriefCard
@@ -112,7 +128,7 @@ describe("ProjectBriefCard", () => {
     expect(screen.queryByLabelText("本对话上下文")).toBeNull();
   });
 
-  it("shows the current focus and goal, with detail one click away", () => {
+  it("shows the current focus and goal, with supporting detail expanded by default", () => {
     render(
       <ProjectBriefCard
         brief={brief}
@@ -129,27 +145,23 @@ describe("ProjectBriefCard", () => {
     expect(screen.getByText("标准 1/2")).toBeTruthy();
     // The emerging intent is flagged next to the goal heading.
     expect(screen.getByText("识别中")).toBeTruthy();
-    // Reviewer coverage is metadata: a tooltip, not a line of its own.
-    expect(screen.queryByText(/Reviewer 按上下文 Token 增量复核/)).toBeNull();
-    expect(screen.getByText("当前核心工作").getAttribute("title"))
-      .toContain("Reviewer 按上下文 Token 增量复核 · 已覆盖 4 个对话、13 次提问，共 26 条可见消息");
-
-    // Related work, success criteria, and recent progress start closed.
-    expect(screen.queryByText("Refresh only after dialogue changes")).toBeNull();
-    expect(screen.queryByText("A new chat loads the goal")).toBeNull();
-    expect(screen.queryByText("Goal persistence is implemented.")).toBeNull();
-
+    expect(screen.getByText(/已覆盖 4 个对话、13 次提问，共 26 条可见消息/)).toBeTruthy();
     const related = screen.getByRole("button", { name: "相关工作 · 1" });
-    fireEvent.click(related);
-    expect(related.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("Refresh only after dialogue changes")).toBeTruthy();
-
     const milestone = screen.getByRole("button", { name: /里程碑/ });
-    fireEvent.click(milestone);
+    expect(related.getAttribute("aria-expanded")).toBe("true");
     expect(milestone.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Refresh only after dialogue changes")).toBeTruthy();
     expect(screen.getByText("A new chat loads the goal")).toBeTruthy();
     expect(screen.getByText("Focused tests pass")).toBeTruthy();
     expect(screen.getByText("Goal persistence is implemented.")).toBeTruthy();
+
+    fireEvent.click(related);
+    expect(screen.queryByText("Refresh only after dialogue changes")).toBeNull();
+    expect(screen.getByText("Goal persistence is implemented.")).toBeTruthy();
+    fireEvent.click(milestone);
+    expect(screen.queryByText("A new chat loads the goal")).toBeNull();
+    expect(screen.queryByText("Goal persistence is implemented.")).toBeNull();
+    expect(screen.getByText(brief.goal.objective)).toBeTruthy();
   });
 
   it("puts drift from the main line at the top of the summary", () => {
@@ -210,6 +222,7 @@ describe("ProjectBriefCard", () => {
 
     const toggle = screen.getByRole("switch", { name: "切换自动审核" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(toggle.title).toContain("执行模型判断有必要");
     fireEvent.click(toggle);
     expect(onReviewEnabledChange).toHaveBeenCalledWith(false);
   });

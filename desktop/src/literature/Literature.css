@@ -4786,21 +4786,24 @@ kbd {
   position: absolute;
   top: 0;
   bottom: 0;
-  right: -4px;
-  width: 9px;
+  right: -5px;
+  width: 12px;
   cursor: col-resize;
   z-index: 10;
 }
-.lit-col-resize:hover::after,
-.lit-col-resize:active::after {
+.lit-col-resize::after {
   content: '';
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 4px;
-  width: 2px;
+  inset: 25% 5px;
+  border-radius: 2px;
+  background: var(--text);
+  opacity: 0.48;
+}
+.lit-col-resize:hover::after,
+.lit-col-resize:active::after {
+  inset-block: 0;
   background: var(--accent);
-  opacity: 0.7;
+  opacity: 1;
 }
 
 .lit-row {

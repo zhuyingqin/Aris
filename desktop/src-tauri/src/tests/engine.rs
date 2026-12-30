@@ -585,67 +585,29 @@ fn review_test_summary(tool_name: Option<&str>) -> runtime::TurnSummary {
 }
 
 #[test]
-fn independent_review_policy_skips_simple_answers_and_gates_tool_work() {
-    assert!(!review_required_for_turn(
-        "What is two plus two?",
-        &review_test_summary(None)
-    ));
-    assert!(review_required_for_turn(
-        "修复这个 Rust 函数",
-        &review_test_summary(Some("edit_file"))
-    ));
-    assert!(review_required_for_turn(
-        "检查集成测试",
-        &review_test_summary(Some("bash"))
-    ));
-    assert!(review_required_for_turn(
-        "continue",
-        &review_test_summary(Some("append_file"))
-    ));
-    assert!(!review_required_for_turn(
-        "continue",
-        &review_test_summary(Some("TodoWrite"))
-    ));
-    assert!(!review_required_for_turn(
-        "Explain how to build a conceptual framework",
-        &review_test_summary(None)
-    ));
-    assert!(review_required_for_turn(
-        "Please review this answer",
-        &review_test_summary(None)
-    ));
-    assert!(!review_required_for_turn(
-        "What issues did the Reviewer raise?",
-        &review_test_summary(None)
-    ));
-    assert!(!review_required_for_turn(
-        "审查者提了什么问题？",
-        &review_test_summary(Some("edit_file"))
-    ));
-    assert!(review_required_for_turn(
-        "请重新审查这份综述",
-        &review_test_summary(None)
-    ));
+fn independent_review_policy_requires_the_executor_request() {
+    let slot = OnceLock::new();
+    let request = r#"{"reason":"Possible regression","scope":"Check keyboard navigation"}"#;
+    assert!(record_review_request(None, request).is_err());
+    for invalid in ["{}", r#"{"reason":"  "}"#, "not JSON"] {
+        assert!(record_review_request(Some(&slot), invalid).is_err());
+    }
+    assert!(slot.get().is_none());
+    record_review_request(Some(&slot), request).unwrap();
+    record_review_request(Some(&slot), r#"{"reason":"duplicate"}"#).unwrap();
+    let focus = slot.get().unwrap();
+    assert!(focus.contains("Possible regression"));
+    assert!(focus.contains("Check keyboard navigation"));
+    assert!(!focus.contains("duplicate"));
+}
 
-    let production_summary = review_test_summary(Some("edit_file"));
-    assert!(should_run_independent_review(
-        false,
-        true,
-        "Fix this function",
-        &production_summary,
-    ));
-    assert!(!should_run_independent_review(
-        false,
-        false,
-        "Fix this function",
-        &production_summary,
-    ));
-    assert!(!should_run_independent_review(
-        true,
-        true,
-        "Fix this function",
-        &production_summary,
-    ));
+#[test]
+fn independent_review_control_tool_is_desktop_only() {
+    let spec = independent_review_tool_spec();
+    assert!(is_desktop_tool(spec.name));
+    assert_eq!(spec.required_permission, PermissionMode::ReadOnly);
+    assert_eq!(spec.input_schema["required"][0], "reason");
+    assert!(!all_tool_specs_for(&[]).iter().any(|tool| tool.name == spec.name));
 }
 
 #[test]
@@ -3714,6 +3676,10 @@ fn a_set_with_every_official_plugin_on_offers_the_whole_registry() {
         DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS,
         &frozen_set_with_disabled(&[]),
     ));
+    assert!(is_desktop_tool("LiteratureLibraryManage"), "edits must enter desktop approval");
+    assert!(!is_desktop_tool("LiteratureLibraryQuery"));
+    assert!(frozen.contains(&"LiteratureLibraryQuery"));
+    assert!(frozen.contains(&"LiteratureLibraryManage"));
     assert_eq!(frozen, all);
 }
 
@@ -3837,7 +3803,7 @@ fn switching_literature_off_keeps_local_evidence_tools() {
         DESKTOP_CHAT_EXTRA_BLOCKED_TOOLS,
         &frozen_set_with_disabled(&["literature"]),
     ));
-    for gone in ["LiteratureSearch", "LiteratureCitations", "LiteratureSearchExecute", "LiteraturePdfDownload", "mail_literature_catch_up"] {
+    for gone in ["LiteratureLibraryQuery", "LiteratureLibraryManage", "LiteratureSearch", "LiteratureCitations", "LiteratureSearchExecute", "LiteraturePdfDownload", "mail_literature_catch_up"] {
         assert!(!off.contains(&gone), "{gone}");
     }
     for kept in ["LibraryRetrieve", "RetrievalPlan", "RetrievalLedger", "ProjectEvidenceSearch", "mail_search"] {
@@ -4218,4 +4184,22 @@ fn debug_export_includes_newer_checkpoints_and_compaction_archives() {
     let snapshot = crate::chat_events::export_snapshot(id, &stale).unwrap();
     assert_eq!(snapshot.session, session);
     assert_eq!(snapshot.source, "canonical_events");
+}
+
+#[test]
+fn computer_use_website_turn_is_not_a_union_even_in_full_access() {
+    let specs = crate::mail::vault::research_tools();
+    for s in &specs {
+        assert!(validate_turn_tool_access(true, true, s.name).is_ok());
+        assert!(validate_turn_tool_access(false, true, s.name).is_err());
+    }
+    for name in ["website_submission_status", "website_import_pdf", "computer_browser"] {
+        assert!(specs.iter().any(|s| s.name == name));
+        assert!(validate_turn_tool_access(true, false, name).is_err());
+    }
+    let policy = aris_chat::permission_policy_for_tools(aris_chat::chat_tool_specs(specs), PermissionMode::DangerFullAccess).with_catalog_only();
+    for name in ["computer_act", "computer_screenshot", "computer_request_access", "read_file", "mail_read", "bash", "DataScript", "spawn_agent", "mcp__browser__click"] {
+        assert!(validate_turn_tool_access(true, true, name).is_err(), "{name}");
+        assert!(matches!(policy.authorize(name, "{}", None), runtime::PermissionOutcome::Deny { .. }));
+    }
 }

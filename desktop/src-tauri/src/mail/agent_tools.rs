@@ -1,10 +1,6 @@
-use serde::Deserialize;
-use serde_json::{json, Value};
-
+use super::{gmail, graph, imap, model::Provider, oauth, vault::Grant};
 use runtime::PermissionMode;
-
-use super::model::{MailDraft, MailDraftAttachment, MailModifyPatch};
-use super::{auto_literature, provider, store};
+use serde_json::{json, Value};
 
 const MAIL_TOOL_NAMES: &[&str] = &[
     "mail_accounts",
@@ -16,70 +12,6 @@ const MAIL_TOOL_NAMES: &[&str] = &[
     "mail_move",
     "mail_literature_catch_up",
 ];
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MailSearchInput {
-    account_id: Option<String>,
-    folder: Option<String>,
-    query: Option<String>,
-    page_token: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MailFoldersInput {
-    account_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MailReadInput {
-    account_id: Option<String>,
-    message_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MailSendInput {
-    account_id: Option<String>,
-    to: String,
-    #[serde(default)]
-    cc: String,
-    #[serde(default)]
-    bcc: String,
-    subject: String,
-    body: String,
-    #[serde(default)]
-    attachments: Vec<MailDraftAttachment>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MailMarkInput {
-    account_id: Option<String>,
-    message_id: String,
-    unread: Option<bool>,
-    starred: Option<bool>,
-    archive: Option<bool>,
-    trash: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MailMoveInput {
-    account_id: Option<String>,
-    message_id: String,
-    folder: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MailLiteratureCatchUpInput {
-    account_id: Option<String>,
-    limit: Option<usize>,
-    retry_sent_without_attachments: Option<bool>,
-}
 
 pub fn is_mail_tool(name: &str) -> bool {
     MAIL_TOOL_NAMES.contains(&name)
@@ -99,41 +31,42 @@ pub fn tool_specs() -> Vec<tools::ToolSpec> {
         },
         tools::ToolSpec {
             name: "mail_folders",
-            description: "List folders or labels for a connected mail account.",
+            description: "Return only the authorized folder for the id from mail_accounts.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "accountId": { "type": "string" }
                 },
+                "required": ["accountId"],
                 "additionalProperties": false
             }),
             required_permission: PermissionMode::ReadOnly,
         },
         tools::ToolSpec {
             name: "mail_search",
-            description: "Search or list mailbox messages. Defaults to the first connected account and inbox.",
+            description: "Search the first page of the authorized folder only. Use the id from mail_accounts as accountId.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "accountId": { "type": "string" },
                     "folder": { "type": "string", "description": "Provider folder/label id, e.g. INBOX or inbox." },
-                    "query": { "type": "string", "description": "Provider-supported search text." },
-                    "pageToken": { "type": "string" }
+                    "query": { "type": "string", "description": "Provider-supported search text." }
                 },
+                "required": ["accountId"],
                 "additionalProperties": false
             }),
             required_permission: PermissionMode::ReadOnly,
         },
         tools::ToolSpec {
             name: "mail_read",
-            description: "Read one email message body and metadata.",
+            description: "Read one authorized plain text message (requires body permission). Use accountId from mail_accounts.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "accountId": { "type": "string" },
                     "messageId": { "type": "string" }
                 },
-                "required": ["messageId"],
+                "required": ["accountId", "messageId"],
                 "additionalProperties": false
             }),
             required_permission: PermissionMode::ReadOnly,
@@ -219,109 +152,79 @@ pub fn tool_specs() -> Vec<tools::ToolSpec> {
     ]
 }
 
-pub fn execute_tool(name: &str, input: &Value) -> Result<String, String> {
-    let output = match name {
-        "mail_accounts" => json!(store::list_accounts()),
-        "mail_folders" => {
-            let input = serde_json::from_value::<MailFoldersInput>(input.clone())
-                .map_err(|error| error.to_string())?;
-            let account_id = resolve_account_id(input.account_id)?;
-            let result = provider::folders(&account_id)?;
-            json!({ "accountId": account_id, "folders": result })
-        }
-        "mail_search" => {
-            let input = serde_json::from_value::<MailSearchInput>(input.clone())
-                .map_err(|error| error.to_string())?;
-            let account_id = resolve_account_id(input.account_id)?;
-            let folder = input.folder.unwrap_or_default();
-            let query = input.query.unwrap_or_default();
-            let result = provider::list(&account_id, &folder, &query, input.page_token.as_deref())?;
-            json!({
-                "accountId": account_id,
-                "folder": folder,
-                "query": query,
-                "result": result,
-            })
-        }
-        "mail_read" => {
-            let input = serde_json::from_value::<MailReadInput>(input.clone())
-                .map_err(|error| error.to_string())?;
-            let account_id = resolve_account_id(input.account_id)?;
-            let result = provider::read(&account_id, &input.message_id)?;
-            json!({ "accountId": account_id, "message": result })
-        }
-        "mail_send" => {
-            let input = serde_json::from_value::<MailSendInput>(input.clone())
-                .map_err(|error| error.to_string())?;
-            let account_id = resolve_account_id(input.account_id)?;
-            let draft = MailDraft {
-                to: input.to,
-                cc: input.cc,
-                bcc: input.bcc,
-                subject: input.subject,
-                body: input.body,
-                attachments: input.attachments,
-            };
-            provider::send(&account_id, &draft)?;
-            json!({ "ok": true, "accountId": account_id })
-        }
-        "mail_mark" => {
-            let input = serde_json::from_value::<MailMarkInput>(input.clone())
-                .map_err(|error| error.to_string())?;
-            let account_id = resolve_account_id(input.account_id)?;
-            let patch = MailModifyPatch {
-                unread: input.unread,
-                starred: input.starred,
-                archive: input.archive,
-                trash: input.trash,
-                move_to: None,
-            };
-            provider::modify(&account_id, &input.message_id, &patch)?;
-            json!({ "ok": true, "accountId": account_id })
-        }
-        "mail_move" => {
-            let input = serde_json::from_value::<MailMoveInput>(input.clone())
-                .map_err(|error| error.to_string())?;
-            let account_id = resolve_account_id(input.account_id)?;
-            let patch = MailModifyPatch {
-                move_to: Some(input.folder),
-                ..MailModifyPatch::default()
-            };
-            provider::modify(&account_id, &input.message_id, &patch)?;
-            json!({ "ok": true, "accountId": account_id })
-        }
-        "mail_literature_catch_up" => {
-            let input = serde_json::from_value::<MailLiteratureCatchUpInput>(input.clone())
-                .map_err(|error| error.to_string())?;
-            let runs = auto_literature::catch_up_recent_quiet(
-                input.account_id,
-                input.limit,
-                input.retry_sent_without_attachments.unwrap_or(false),
-            )?;
-            let sent = runs.iter().filter(|run| run.status == "sent").count();
-            let prepared = runs.iter().filter(|run| run.status == "prepared").count();
-            let failed = runs.iter().filter(|run| run.error.is_some()).count();
-            json!({
-                "ok": true,
-                "handled": runs.len(),
-                "sent": sent,
-                "prepared": prepared,
-                "failed": failed,
-                "runs": runs,
-            })
-        }
-        _ => return Err(format!("unknown mail tool: {name}")),
-    };
-    serde_json::to_string_pretty(&output).map_err(|error| error.to_string())
-}
-
-fn resolve_account_id(requested: Option<String>) -> Result<String, String> {
-    if let Some(account_id) = requested.filter(|value| !value.trim().is_empty()) {
-        return Ok(account_id);
+/// Only this path is reachable from an agent. Do not reuse UI caches, automatic
+/// prefetch, raw provider errors, arbitrary nextLink URLs or write dispatch.
+pub(super) fn scoped(
+    name: &str,
+    input: &Value,
+    g: &Grant,
+    provider: Provider,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<Value, String> {
+    let folder = &g.folder;
+    let denied = "Outside account grant";
+    let query = input["query"].as_str().unwrap_or_default();
+    if !matches!(name, "mail_search" | "mail_read" | "mail_folders")
+        || input.get("pageToken").is_some()
+        || input
+            .get("folder")
+            .is_some_and(|v| v.as_str() != Some(folder.as_str()))
+        || query.len() > 512
+        || query.chars().any(char::is_control)
+    {
+        return Err(denied.into());
     }
-    store::list_accounts()
-        .into_iter()
-        .find(|account| account.connected)
-        .map(|account| account.id)
-        .ok_or_else(|| "no connected mail account; add one in Settings > Mail".to_string())
+    if name == "mail_folders" {
+        return Ok(json!({"folders":[{"id":folder}]}));
+    }
+    let id = input["messageId"].as_str().unwrap_or_default();
+    if name == "mail_read"
+        && (!g.body
+            || id.is_empty()
+            || id.len() > 2048
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_=+".contains(&b)))
+    {
+        return Err(denied.into());
+    }
+    check()?;
+    let token = if provider == Provider::Imap {
+        String::new()
+    } else {
+        oauth::ensure_access_token(&g.account)?
+    };
+    check()?;
+    if name == "mail_search" {
+        let list = match provider {
+            Provider::Gmail => gmail::list_checked(&token, folder, query, None, &check)?,
+            Provider::Outlook => graph::scoped_list(&token, folder, query)?,
+            Provider::Imap => imap::scoped_list(&g.account, folder, query)?,
+        };
+        let rows: Vec<_> = list
+            .messages
+            .iter()
+            .filter(|m| provider != Provider::Gmail || m.labels.contains(folder))
+            .map(|m| json!({"id":m.id,"from":m.from,"subject":m.subject,"date":m.date}))
+            .collect();
+        Ok(json!({"messages":rows,"moreAvailable":list.next_page_token.is_some()}))
+    } else {
+        let m = match provider {
+            Provider::Gmail => {
+                let m = gmail::read(&token, id)?;
+                if !m.labels.contains(folder) {
+                    return Err(denied.into());
+                }
+                m
+            }
+            Provider::Outlook => graph::read_inner(&token, id, Some(folder))?,
+            Provider::Imap => imap::scoped_read(&g.account, folder, id)?,
+        };
+        if m.id != id {
+            return Err(denied.into());
+        }
+        Ok(
+            json!({"id":m.id,"from":m.from,"subject":m.subject,"date":m.date,"bodyText":m.body_text.chars().take(8000).collect::<String>(),"truncated":m.body_text.chars().count()>8000}),
+        )
+    }
 }

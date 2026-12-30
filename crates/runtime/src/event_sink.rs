@@ -23,6 +23,7 @@ pub enum EventType {
         is_error: bool,
     },
     DataScriptQuery {
+        tool_name: String,
         parent_id: String,
         child_id: String,
         input_hash: String,
@@ -101,6 +102,12 @@ pub enum EventType {
     ToolRoutingChanged {
         activated: Vec<String>,
         deactivated: Vec<String>,
+        active_tool_count: usize,
+    },
+    /// A tool was discovered during a turn but will only be published at the
+    /// next turn boundary, preserving the current provider prompt prefix.
+    ToolRoutingDeferred {
+        deferred: Vec<String>,
         active_tool_count: usize,
     },
     /// A user turn began: the user message is in the session and the first
@@ -185,6 +192,9 @@ impl fmt::Display for EventType {
             Self::ToolRoutingChanged {
                 active_tool_count, ..
             } => write!(f, "tool_routing_changed:{active_tool_count}"),
+            Self::ToolRoutingDeferred {
+                active_tool_count, ..
+            } => write!(f, "tool_routing_deferred:{active_tool_count}"),
             Self::CompactionSummaryFallback { reason } => {
                 write!(f, "compaction_summary_fallback:{reason}")
             }

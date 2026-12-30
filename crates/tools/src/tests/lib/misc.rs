@@ -8,6 +8,7 @@ fn exposes_mvp_tools() {
         .collect::<Vec<_>>();
     assert!(names.contains(&"bash"));
     assert!(names.contains(&"read_file"));
+    assert!(names.contains(&"WorkspaceBatch"));
     assert!(names.contains(&"ReadMediaFile"));
     assert!(names.contains(&"multi_edit"));
     assert!(names.contains(&"WebFetch"));
@@ -64,6 +65,7 @@ fn only_known_read_only_tools_opt_into_parallel_execution() {
         "grep_search",
         "glob_search",
         "WebFetch",
+        "WorkspaceBatch",
     ] {
         assert_eq!(tool_execution(name), ToolExecution::Parallel, "{name}");
     }
@@ -85,6 +87,44 @@ fn only_known_read_only_tools_opt_into_parallel_execution() {
     }
 }
 
+#[test]
+fn workspace_batch_runs_ordered_read_search_operations_in_one_call() {
+    let _lock = env_lock().lock().expect("env lock");
+    let root = temp_path("workspace-batch");
+    fs::create_dir_all(&root).expect("workspace");
+    fs::write(root.join("a.txt"), "alpha\nneedle\nomega\n").expect("file a");
+    fs::write(root.join("b.txt"), "beta\nneedle\n").expect("file b");
+    let context = runtime::ProjectExecutionContext::new(&root)
+        .with_env(runtime::ARIS_WORKSPACE_ROOT_ENV, &root)
+        .with_env("ARIS_DESKTOP_PROJECT_ID", "batch-test");
+
+    let output = execute_tool_with_context(
+        "WorkspaceBatch",
+        &json!({
+            "operations": [
+                {"kind": "read", "path": "a.txt", "offset": 0, "limit": 2},
+                {"kind": "grep", "pattern": "needle", "glob": "*.txt", "output_mode": "content"},
+                {"kind": "glob", "pattern": "*.txt"}
+            ]
+        }),
+        ToolRunContext {
+            project_execution_context: Some(context),
+            ..ToolRunContext::default()
+        },
+    )
+    .expect("batch query");
+    let value: serde_json::Value = serde_json::from_str(&output).expect("batch JSON");
+    assert_eq!(value["requested"], 3);
+    assert_eq!(value["succeeded"], 3);
+    assert_eq!(value["results"][0]["kind"], "read");
+    assert_eq!(value["results"][1]["kind"], "grep");
+    assert_eq!(value["results"][2]["kind"], "glob");
+    assert!(value["results"][1]["result"]["content"]
+        .as_str()
+        .is_some_and(|content| content.contains("needle")));
+
+    fs::remove_dir_all(root).expect("remove workspace");
+}
 #[test]
 fn retrieval_evidence_is_a_serial_ephemeral_ledger_update() {
     let input = json!({
@@ -566,6 +606,8 @@ fn every_tool_has_a_failure_classification_decision() {
         "LaTeXRender",
         "LibraryRetrieve",
         "LiteratureBrowserDownloadTask",
+        "LiteratureLibraryQuery",
+        "LiteratureLibraryManage",
         "LiteratureLibraryUpsert",
         "LiteraturePdfDownload",
         "LiteratureSearchPreview",
@@ -743,6 +785,8 @@ fn every_tool_is_triaged_for_external_retrieval() {
         "LaTeXRender",
         "LibraryRetrieve",
         "LiteratureBrowserDownloadTask",
+        "LiteratureLibraryQuery",
+        "LiteratureLibraryManage",
         "LiteratureLibraryUpsert",
         "LiteratureSearchPreview",
         "LiteratureSearchProtocolCreate",
@@ -762,6 +806,8 @@ fn every_tool_is_triaged_for_external_retrieval() {
         "StructuredOutput",
         "TodoWrite",
         "ToolSearch",
+        "WorkspaceBatch",
+        "WorkspacePatch", // Edits existing local files only.
         "WorkspaceLayout",
         "abort_large_write",
         "append_file",

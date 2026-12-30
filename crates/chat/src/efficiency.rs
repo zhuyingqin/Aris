@@ -153,6 +153,19 @@ pub fn apply(
     carried: &BTreeSet<String>,
     policy: Policy,
 ) {
+    apply_with_order(plan, specs, user_text, previous, &[], carried, policy);
+}
+
+/// The wire order is a tie-breaker only; it can never introduce a tool.
+pub fn apply_with_order(
+    plan: &mut ToolRoutingPlan,
+    specs: &[ChatToolSpec],
+    user_text: &str,
+    previous: Option<&BTreeSet<String>>,
+    previous_order: &[String],
+    carried: &BTreeSet<String>,
+    policy: Policy,
+) {
     if plan.mode == ToolRoutingMode::Off
         || !plan.catalog_names.contains("ToolSearch")
         || (policy.schemas.is_none() && !policy.stabilize)
@@ -175,9 +188,11 @@ pub fn apply(
             .collect();
         chosen.insert("ToolSearch".into());
         let lowered = user_text.to_lowercase();
-        if let Some(table) =
-            super::table_routing::group(&super::routing_text(&lowered), &plan.catalog_names)
-        {
+        let intent = super::routing_text(&lowered);
+        if let Some(batch) = super::workspace_group(&intent, &plan.catalog_names, carried) {
+            chosen.extend(batch.required);
+        }
+        if let Some(table) = super::table_routing::group(&intent, &plan.catalog_names) {
             chosen.extend(table.required);
         }
         chosen.extend(
@@ -190,7 +205,7 @@ pub fn apply(
             plan.pinned_names = chosen.clone();
         }
     }
-    let prior = previous.filter(|_| policy.stabilize);
+    let prior = previous.filter(|_| policy.stabilize && plan.mode == ToolRoutingMode::Active);
     if chosen.contains("spawn_agent") || chosen.contains("Agent") {
         chosen.extend(
             resolve_named(&plan.catalog_names, COLLABORATION_COMPANION_TOOLS)
@@ -199,25 +214,43 @@ pub fn apply(
         );
     }
     let mut used = total(&chosen, &costs);
-    // Keep the old set verbatim on neutral turns. Rebuild on new intent,
-    // with previously visible tools ahead of speculative extras.
-    let stable = prior.is_some_and(|old| {
-        chosen.is_subset(old)
-            && old.is_subset(&plan.catalog_names)
-            && carried
-                .intersection(&plan.active_names)
-                .all(|n| old.contains(n))
-            && plan.profile == "core"
-    });
+    // A new profile need not mean a new capability. For example, the core
+    // already covers read-then-edit. Do not refill optional slots on that
+    // follow-up, but never suppress a new intent, carry or companion.
+    let demand = plan.intent_names.intersection(&plan.active_names);
+    // A warm prefix is not a reason to reintroduce a declined batch writer.
+    let exclude_patch = prior.is_some_and(|old| old.contains("WorkspacePatch"))
+        && !plan.active_names.contains("WorkspacePatch")
+        && super::workspace_routing::read_only(&super::routing_text(&user_text.to_lowercase()));
+    let stable = !exclude_patch
+        && prior.is_some_and(|old| {
+            chosen.is_subset(old)
+                && old.is_subset(&plan.catalog_names)
+                && demand.clone().all(|n| old.contains(n))
+                && carried
+                    .intersection(&plan.active_names)
+                    .all(|n| old.contains(n))
+                && old.len() <= MAX_ACTIVE_TOOLS
+                && policy.schemas.is_none_or(|cap| total(old, &costs) <= cap)
+        });
     let candidates = carried
         .intersection(&plan.active_names)
+        .chain(demand.filter(|_| prior.is_some() && plan.profile != "small-catalog"))
+        .chain(
+            previous_order
+                .iter()
+                .filter(|n| prior.is_some_and(|old| old.contains(*n))),
+        )
         .chain(prior.into_iter().flatten())
         .chain(plan.active_names.iter().filter(|_| !stable));
     for name in candidates {
         if chosen.len() >= MAX_ACTIVE_TOOLS {
             break;
         }
-        if !plan.catalog_names.contains(name) || chosen.contains(name) {
+        if !plan.catalog_names.contains(name)
+            || chosen.contains(name)
+            || (exclude_patch && name == "WorkspacePatch")
+        {
             continue;
         }
         let size = costs.get(name).copied().unwrap_or_default();

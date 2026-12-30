@@ -100,6 +100,21 @@ pub struct Node {
     pub hidden_children: usize,
 }
 
+impl Node {
+    /// More restrictive than subtree reads: never act on a moved, replaced,
+    /// disabled, hidden or password control, even if its name still matches.
+    #[must_use]
+    pub fn same_action_target(&self, live: &Self) -> bool {
+        self.enabled && live.enabled && !self.offscreen && !live.offscreen
+            && !self.password && !live.password
+            && self.name == live.name && self.control_type == live.control_type
+            && self.automation_id == live.automation_id && self.class_name == live.class_name
+            && self.framework_id == live.framework_id && self.rect == live.rect
+            && self.actions == live.actions && self.toggle_state == live.toggle_state
+            && self.selected == live.selected && self.expand_state == live.expand_state
+    }
+}
+
 /// Human-readable name for a `UIA_*ControlTypeId`.
 #[must_use]
 pub fn control_type_name(id: i32) -> &'static str {

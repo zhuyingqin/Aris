@@ -35,10 +35,73 @@
 ```
 
 - `sources` 列出 1 至 16 个项目相对 CSV、JSON 路径或本会话已有的完整 `table:` ID。拒绝隐藏路径、绝对路径和路径上跳。后续调用还可以读取本次查询生成的表 ID。每次重新校验权限、会话绑定和来源版本。同一来源在两次查询间发生变动时报告失败。
-- `code` 为同步 JavaScript 函数体，用 `return` 返回 JSON。`rows(source, steps)` 自动读取全部结果页，逐页通过同样的权限检查。每项含 `data` 和 `sourceRows`，后者为从 1 开始的原始记录序号，预览最多 5 条。宽行省略时应先选列。要回查全部贡献行，使用 `query({source:id,view:'trace',row:0})` 并跟随 `nextOffset`。`query` 与 `DataQuery` 共用参数，可获取 `issueCounts`、`view:'issues'` 及操作记录。
+- `code` 为支持 `await` 的 JavaScript 函数体，用 `return` 返回 JSON。`rows(source, steps)` 自动读取全部结果页，逐页通过同样的权限检查。每项含 `data` 和 `sourceRows`，后者为从 1 开始的原始记录序号，预览最多 5 条。宽行省略时应先选列。要回查全部贡献行，使用 `query({source:id,view:'trace',row:0})` 并跟随 `nextOffset`。`query` 与 `DataQuery` 共用参数，可获取 `issueCounts`、`view:'issues'` 及操作记录。
 - `result` 是脚本返回值。宿主生成 `tables` 和 `calls`，前者保存唯一结果 ID，后者按查询顺序记录从 0 开始的表索引，失败项为 `null`。`errors` 中的 `call` 按第几次调用从 1 开始。捕获异常后仍有失败标记。已生成的表可按 ID 复核，无需重跑成功步骤。脚本自算的数字需要结合脚本与各表独立复算。
-- 脚本进程清空继承的环境变量，未注册文件、网络、进程、模块加载和通用工具调度接口。每个脚本限 8 秒、16 MiB QuickJS 堆、384 KiB JS 栈、16 次查询和累计 256 KiB 查询页面。Windows 另以 Job Object 约束工作进程内存。运行时轮询取消，宿主查询也在处理检查点检查截止时间。宿主的权限询问、钩子或阻塞 I/O 可能延长墙钟耗时。脚本和自算返回值各限 8 KiB，另附有界证据引用与错误摘要。结果或报错可能发送给模型，请避免返回敏感数据。
+- 脚本进程清空继承的环境变量，未注册文件、网络、进程、模块加载和通用工具调度接口。仅声明 `sources` 的表格脚本限 8 秒、16 MiB QuickJS 堆、384 KiB JS 栈、16 次查询和累计 256 KiB 查询页面。Windows 另以 Job Object 约束工作进程内存。运行时轮询取消，宿主查询也在处理检查点检查截止时间。宿主的权限询问、钩子或阻塞 I/O 可能延长墙钟耗时。脚本和自算返回值各限 8 KiB，另附有界证据引用与错误摘要。结果或报错可能发送给模型，请避免返回敏感数据。
 - `tool.data_query` 事件包含 `parentId`、子调用 `id`、`inputHash`、`tableId` 和 `isError`。它不包含原始记录或脚本文本。原有聊天记录仍保存工具请求和父级结果。持久化时显式调用 `DataPublish` 导出选定的查询表，脚本本身不会写项目文件。独立 Reviewer 通过授权项目文件核对证据，不直接共享执行者的私有会话。
+
+### PTC-1 P0：只读文件与表格编排
+
+桌面普通聊天复用 `DataScript`，不引入第二个运行时。`paths` 列出 1–32 个项目相对文本文件或目录（使用 `/`）；只有确实要在整个项目检索时才用 `.`。`paths` 是对既有权限的进一步限制，不是授权。表格查询仍需在 `sources` 单独声明，不能因为文件搜索发现 CSV 而直接调用 `DataQuery`。只使用表格时原调用协议不变。
+
+例如在已授权的 `docs` 目录统计“学号”的**出现次数**，不把正文或学号值放进返回结果：
+
+```json
+{
+  "paths": ["docs"],
+  "code": "const r=tools.grep({path:'docs',pattern:'学号',output_mode:'count'}); if(r.status!=='complete')return {status:r.status}; return {files:r.data.counts,total:r.data.numMatches,evidenceId:r.evidenceId};"
+}
+```
+
+| 同步子调用 | 数据字段与边界 |
+| --- | --- |
+| `tools.glob({path,pattern})` | `data.filenames` 是项目相对路径，可直接交给下一次调用。 |
+| `tools.grep({path,pattern,output_mode,head_limit,offset})` | 正则；默认 `filenames`，`content` 返回 `matches[{path,line,text}]`（命中行，不含展示上下文），`count` 返回 `counts[{path,count}]`（匹配次数）。继续时沿用原参数及 `data.nextOffset`。 |
+| `tools.read({path,offset,limit})` | `data.file` 含正文、版本与行号，`offset` 从 0 开始，`startLine` 从 1 开始。按行分页看 `file.nextOffset`；截断但无续读位置时缩小窗口。 |
+| `tools.readMany({requests})`、`tools.batch({operations})` | 每批最多 16 项；后者接受 `read/grep/glob/search_context`。检查 `data.results[].ok`。需要可复核上下文时使用 `search_context`，保留版本与行号。 |
+| `tools.query(args)` | `data` 为单页 DataQuery 结果；旧 `query(args)` 解包或抛错，`rows()` 自动翻页。 |
+
+- 每个子调用经过只读目录、参数和范围检查，沿用权限、钩子、取消、证据处理。`tools.*` 返回 `status`、`isError`、`truncation`、`evidenceId` 和可用的 `data` 或错误；失败、跳过和截断不得视为零命中。批内部分失败保留成功项，宿主仍在 `errors` 记录。文件调用在父结果 `calls` 中记录工具名和状态，在 `tool.script_child` 事件中关联输入哈希、父子 ID 和错误标志。表格保留原索引协议。程序返回或抛错的内容仍可能发给模型。
+- 声明 `paths` 时，限 32 次逻辑调用、30 秒、32 MiB 堆、单帧 1 MiB、累计数据 8 MiB、代码 8 KiB、脚本返回值 16 KiB。小文本读取不沿用模型展示预览；超限、大文件、跳过或无法确认完整性需另行处理。脚本批量窗口在受限线程内执行；普通顶层批量读取仍可并行。没有向 JS 暴露文件系统、Shell、网络、写入、导出、递归脚本或通用工具调度。修改仍须单独授权并保留独立审核。
+- 离线复现：`cargo build -p aris-chat --example token_replay`，然后 `python desktop/scripts/test-data-script.py -v`。同一 `CARGO_TARGET_DIR` 适用于两个命令。六文件样例用一次脚本、一次 glob 和一次 grep 定位七个命中行、八处字段（含一行两处），验证的是脚本执行路径，不是在线模型选择率或物理磁盘读取次数。
+
+
+### PTC-1 P1：有界并发、去重与回合内复用
+
+`tools.*` 保持同步。`tools.async.*` 对同一组参数返回 Promise，适合尚未读取的独立窗口。只需要命中行时先检查 `grep` 的覆盖和 `matches[].text`，不要为了确认同一行再读一遍。需要写前版本和可定位锚点时，不把无版本的搜索结果当成写授权。
+
+```js
+// paths: ["docs"]；无需向模型返回原文
+const files = ["docs/a.md", "docs/b.md"];
+const hits = await Promise.all(files.map(path => tools.async.read({path})));
+if (hits.some(r => r.isError || r.status !== "complete")) throw Error("incomplete");
+const lines = hits.map(r => r.data.file.totalLines);
+store("lines", lines);
+return lines.reduce((a, b) => a + b, 0);
+// 同一回合下一次 DataScript 仍声明 paths: ["docs"]，可 return load("lines");
+```
+
+- 每一批异步请求独立校验声明与目录，宿主依次完成权限和前置钩子，桌面原生执行器最多同时执行 4 项，按输入顺序做后置钩子与审计。线程显式绑定项目、回合、路径范围和截止时间；嵌套批量窗口不再开线程。每个逻辑结果独立分帧，上限和累计预算不因去重而放宽。
+- 只合并同一批已准入的相同工具及相同规范化 JSON（对象键顺序无关，数组保序）。不同窗口、`refresh:true`、跨批请求不合并。失败不缓存。`metrics.logical/executed/merged` 分别表示逻辑请求数、交给执行器的独立项数和合并数，`childBytes` 是子结果数据计量，不是磁盘字节。拒绝也保留独立审计，不能靠合并绕开调用预算。
+- `store`/`load` 仅在同一用户回合连续脚本之间有效，按项目和相同 `paths/sources` 绑定。只保存有版本依据的读取/表格计算，不能混入没有完整快照的搜索。最多 8 个键、每值 4096 字节 JSON、每程序 16 次存取、每值最多 32 份来源。仅父调用成功后发布；`load` 重新验证原文件版本并记录 `loadedFrom`，不是一次新的独立取证。普通工具介入或回合结束清空，不跨会话、重启或回退；逐次审批和启用钩子的会话不开放存取。无版本或失效时重新获取证据。
+- 工具签名由已过滤的只读目录生成，保留 `query/rows` 便捷接口。SDK 只说明参数，不授予工具权限。`ARIS_DATA_SCRIPT=0` 仍能禁用脚本。
+
+#### 2026-12-30 本地请求形状回放
+
+本地只读抽样：按修改时间取 60 个项目会话事件文件，按最后一次重置和消息索引还原，去除重复工具 ID，按 `user` 消息切分。2026-12-26 至 12-30 UTC 的 24 个会话中，53 个片段有可解析 `read_file`，共 414 次，11 次与片段内较早的参数完全相同（约 2.7%）。这不是可消除比例：前后可能隔着写入、错误或复查。样本非随机、非全平台；片段不等于独立真人请求。学号场景另取自[历史定位记录](workspace-edit-efficiency.md)。只保留扩展名、文件对应关系和窗口形状，任务语句、文本、答案均合成。没有复制原始提示、路径、姓名、学号、会话 ID 或后台命令。
+
+复现：构建 `token_replay` 后运行 `python desktop/scripts/ptc-replay.py --repeat 7`。同一调试构建、每次全新临时项目，轮换顺序。对照为**本版同步 API**，不是旧二进制。两边给定脚本，共用真实 QuickJS 子进程、权限、原生工具和会话执行循环。表中为每题原生工具调用数、父工具回包估算 Token 和 `run_turn` 毫秒中位数，含子进程启动，不含项目准备和网络。耗时随主机负载波动，不设速度断言。
+
+| 合成案例 | 原生调用 同步→P1 | 结果估算 Token 同步→P1 | 毫秒 同步→P1 |
+| --- | ---: | ---: | ---: |
+| 学号：4 MD、2 HTML、8 个锚点，仍逐行复读 | 9→9 | 184→184 | 324.00→311.07 |
+| HTML：同文件 5 个窗口，含重叠 | 5→5 | 109→109 | 105.58→92.51 |
+| TeX 4 个连续或相交窗口 + MD 说明 | 5→5 | 110→110 | 118.98→113.53 |
+| 2 TS + 1 JS 指定窗口 | 3→3 | 78→78 | 105.27→94.02 |
+| 2 diff + 3 TS：8 个逻辑请求放在同一批，保序 | 8→5 | 152→152 | 204.17→150.86 |
+| MD + 4 Python：在原五文件形状上增设第二次计算，测试复用 | 10→5 | 200→153 | 279.79→206.34 |
+
+六题 × 两组 × 七次均答对；额外七次学号策略对照也通过，共 91 次。六题合计原生调用 40→32；估算回包 833→786。学号题改为直接复用完整 `grep` 命中行，原生调用为 **1**，估算回包 **90**，中位 **291.04 ms**；这是脚本策略收益，不是并发自动消除了八个不同窗口。全部六条合成提示都能在首轮目录找到 `DataScript`（首测单文件多窗口未命中，补充了只读限定）。两组脚本化模型迭代均为 13 次/六题；没有测真实模型选择率、计费 Token、费用或端到端写入耗时。真实模型配对需单独批准。
 
 ### 2026 年 12 月 18 日的 3B 验证结果
 

@@ -486,3 +486,15 @@ fn legacy_session_snapshots_contribute_calls_when_no_canonical_log_exists() {
     .unwrap();
     assert_eq!(stats.tool_calls, 0);
 }
+
+#[test]
+fn daily_cache_reads_are_a_subset_of_prompt_tokens_excluding_output() {
+    let now = now_secs();
+    let mut row = entry("s", now, 10, 500);
+    row.cache_creation_input_tokens = 20;
+    row.cache_read_input_tokens = 60;
+    let stats = aggregate(vec![row, entry("s", now, 10, 0)], vec![], 0, false);
+    assert_eq!(stats.daily[0].tokens, 600);
+    assert_eq!(stats.daily[0].prompt_tokens, 100);
+    assert_eq!(stats.daily[0].cache_read_tokens, 60);
+}

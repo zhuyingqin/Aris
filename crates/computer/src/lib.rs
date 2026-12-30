@@ -1,10 +1,10 @@
 //! Desktop observation for `SomniQ` computer use.
 //!
-//! R0 scope (see `docs/development-logic/computer-use-rollout-plan.md`): a
-//! probe that answers "what can a text-only model see in a window, how long
-//! does reading it take, and which background actions does it expose" on
-//! real Windows apps. Nothing here is wired into the desktop app or offered
-//! to a model yet; the only action path is limited to the R0 fixture window.
+//! The helper answers "what can a model see in a window, how long does
+//! reading it take, and which explicitly approved UIA actions are supported"
+//! on real Windows apps. The desktop host owns user consent and only exposes
+//! the general action path after a short-lived control grant; the legacy probe
+//! remains limited to the R0 fixture window.
 //!
 //! - [`snapshot`]: platform-independent tree model, element numbering, and
 //!   the text rendering a text-only model would receive.

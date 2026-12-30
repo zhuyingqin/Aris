@@ -63,7 +63,9 @@ impl ExecutorToolSpec {
     }
 }
 
-fn projected_tool_specs(
+/// Native definitions used by both adapters, in the original catalog order.
+#[must_use]
+pub fn projected_tool_specs(
     tool_specs: &[ExecutorToolSpec],
     active_tool_names: Option<&BTreeSet<String>>,
 ) -> Vec<ExecutorToolSpec> {

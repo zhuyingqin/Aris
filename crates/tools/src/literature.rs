@@ -4704,16 +4704,22 @@ pub fn library_model_at(base: &Path) -> Result<runtime::literature::LibraryModel
     store.library_model_snapshot()
 }
 
-fn refresh_library_projection(
-    base: &Path,
+fn current_library_projection(
     store: &runtime::literature::LiteratureStore,
 ) -> Result<Value, String> {
-    let projection = project_legacy_library(
+    project_legacy_library(
         store,
         &store.legacy_library_projection_meta()?,
         &store.list_canonical_records()?,
         &store.list_search_runs(None)?,
-    )?;
+    )
+}
+
+fn refresh_library_projection(
+    base: &Path,
+    store: &runtime::literature::LiteratureStore,
+) -> Result<Value, String> {
+    let projection = current_library_projection(store)?;
     write_library_file(&library_path_at(base), &projection)?;
     Ok(projection)
 }
@@ -4788,6 +4794,11 @@ pub fn library_create_item_at(base: &Path, item: &Value) -> Result<Value, String
         "projection": projection,
     }))
 }
+
+pub(crate) mod management;
+mod reader;
+pub use management::{query_library_at, review_library_at, LibraryManageInput, LibraryQuery};
+pub use reader::LibraryReader;
 
 pub fn library_trash_items_at(base: &Path, item_ids: &[String]) -> Result<Value, String> {
     let mut store = runtime::open_literature_store_at(base)?;
@@ -5380,9 +5391,11 @@ pub fn library_record_retrieval_metadata_at(
 
 pub fn library_pdf_records_at(base: &Path) -> Result<Vec<LibraryPdfRecord>, String> {
     let store = runtime::open_literature_store_at(base)?;
+    let hidden = store.hidden_paper_ids()?;
     let mut records = store
         .list_canonical_records()?
         .into_iter()
+        .filter(|record| !hidden.contains(&record.id))
         .filter_map(|record| {
             let relative_path = record.metadata["legacyLibrary"]["pdf"]["path"]
                 .as_str()?
@@ -5456,11 +5469,8 @@ pub fn library_apply_delta_at(
         }
         store.update_legacy_library_paper_snapshot(record_id, paper)?;
     }
-    for record_id in &delta.hide_paper_ids {
-        let record_id = record_id.trim();
-        if !record_id.is_empty() {
-            store.trash_library_items(&[record_id.to_string()])?;
-        }
+    if !delta.hide_paper_ids.is_empty() {
+        store.trash_library_items(&delta.hide_paper_ids)?;
     }
     if let Some(metadata) = &delta.projection_metadata {
         if !metadata.is_object() {
@@ -5890,8 +5900,16 @@ pub fn library_export_bibliography_at(
     base: &Path,
     input: &LiteratureBibliographyExportInput,
 ) -> Result<LiteratureBibliographyExportReport, String> {
-    let format = normalize_bibliography_export_format(&input.format)?;
     let library = library_load_at(base)?;
+    export_projection(base, &library, input)
+}
+
+fn export_projection(
+    base: &Path,
+    library: &Value,
+    input: &LiteratureBibliographyExportInput,
+) -> Result<LiteratureBibliographyExportReport, String> {
+    let format = normalize_bibliography_export_format(&input.format)?;
     let papers = library["papers"]
         .as_array()
         .ok_or_else(|| "canonical literature projection has no paper list".to_string())?;
@@ -8216,36 +8234,33 @@ pub fn empty_library() -> Value {
     })
 }
 
-pub fn library_load_at(base: &Path) -> Result<Value, String> {
-    let path = library_path_at(base);
+// Keep the one-time migration separate from materialization. A normal desktop
+// read needs neither a compatibility export nor a second full projection.
+fn bootstrap_library(base: &Path, store: &mut runtime::LiteratureStore) -> Result<bool, String> {
+    if store.has_legacy_library_bootstrap()? {
+        return Ok(false);
+    }
     let existing_path = existing_library_path_at(base);
-    let mut store = runtime::open_literature_store_at(base)?;
-    let bootstrapped = store.has_legacy_library_bootstrap()?;
-    let legacy = if bootstrapped {
-        Value::Null
-    } else {
-        load_legacy_library_file(&existing_path)?
-    };
-    if !bootstrapped && existing_path.exists() {
+    let legacy = load_legacy_library_file(&existing_path)?;
+    if existing_path.exists() {
         store.import_legacy_library(&existing_path)?;
-    } else if !bootstrapped {
-        // There is no legacy primary file to import. Mark the bridge active
-        // before writing the first canonical projection, otherwise a later
-        // legacy save would mistake that projection for an external library.
+    } else {
         store.mark_legacy_library_bootstrap()?;
     }
-    let projection = project_legacy_library(
-        &store,
-        &store.legacy_library_projection_meta()?,
-        &store.list_canonical_records()?,
-        &store.list_search_runs(None)?,
-    )?;
+    Ok(legacy["papers"]
+        .as_array()
+        .is_some_and(|papers| !papers.is_empty()))
+}
+
+pub fn library_load_at(base: &Path) -> Result<Value, String> {
+    let path = library_path_at(base);
+    let mut store = runtime::open_literature_store_at(base)?;
+    let had_legacy_papers = bootstrap_library(base, &mut store)?;
+    let projection = current_library_projection(&store)?;
     if projection["papers"]
         .as_array()
         .is_some_and(|papers| !papers.is_empty())
-        || legacy["papers"]
-            .as_array()
-            .is_some_and(|papers| !papers.is_empty())
+        || had_legacy_papers
     {
         write_library_file(&path, &projection)?;
     }
@@ -8615,8 +8630,15 @@ fn project_legacy_paper(
             ("language", "language"),
             ("accessDate", "accessed"),
             ("citationKey", "citationKey"),
-            ("rating", "rating"),
         ];
+        if let Some(rating) = fields
+            .get("rating")
+            .and_then(projected_scalar_text)
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|v| (1..=5).contains(v))
+        {
+            paper.insert("rating".into(), json!(rating));
+        }
         for (source, target) in promoted {
             if let Some(value) = fields.get(source).and_then(projected_scalar_text) {
                 paper.insert(target.to_string(), Value::String(value));

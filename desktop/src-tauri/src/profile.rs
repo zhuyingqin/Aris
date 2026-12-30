@@ -26,6 +26,8 @@ const MAX_SKILLS: usize = 8;
 #[serde(rename_all = "camelCase")]
 pub struct ProfileDailyBucket {
     pub date: String,
+    pub prompt_tokens: u64,
+    pub cache_read_tokens: u64,
     pub tokens: u64,
     pub turns: u64,
 }
@@ -588,6 +590,7 @@ fn aggregate(
     let cutoff_day = today.saturating_sub(HEATMAP_DAYS - 1);
 
     let mut day_tokens: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut day_inputs: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
     let mut day_turns: BTreeMap<u64, HashSet<TurnKey>> = BTreeMap::new();
     let mut model_agg: HashMap<(String, String), (u64, HashSet<TurnKey>)> = HashMap::new();
     let mut turn_keys: HashSet<TurnKey> = HashSet::new();
@@ -612,6 +615,9 @@ fn aggregate(
 
         cumulative = cumulative.saturating_add(tokens);
         *day_tokens.entry(day).or_default() += tokens;
+        let (prompt, reads) = day_inputs.entry(day).or_default();
+        *prompt += tokens - u64::from(entry.output_tokens);
+        *reads += u64::from(entry.cache_read_input_tokens);
         day_turns.entry(day).or_default().insert(turn_key.clone());
         turn_keys.insert(turn_key.clone());
         let duration = turn_duration_ms.entry(turn_key.clone()).or_default();
@@ -653,6 +659,8 @@ fn aggregate(
         .filter(|(day, _)| **day >= cutoff_day)
         .map(|(day, tokens)| ProfileDailyBucket {
             date: date_string(*day),
+            prompt_tokens: day_inputs[day].0,
+            cache_read_tokens: day_inputs[day].1,
             tokens: *tokens,
             turns: day_turns.get(day).map(|set| set.len() as u64).unwrap_or(0),
         })

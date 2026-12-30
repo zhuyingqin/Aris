@@ -24,7 +24,7 @@ pub struct ToolOutputArtifact {
 
 #[must_use]
 pub(crate) fn ensure_tool_output_artifact(
-    tool_use_id: &str,
+    _tool_use_id: &str,
     tool_name: &str,
     pristine_output: &str,
     rendered_output: &str,
@@ -41,12 +41,12 @@ pub(crate) fn ensure_tool_output_artifact(
     if let Some(existing) = existing_artifact(rendered_output, pristine_output, &directory) {
         return Some(existing);
     }
-    let file_name = format!(
-        "{}-{}-{}.txt",
-        &digest[..16],
-        safe_component(tool_name),
-        safe_component(tool_use_id)
-    );
+    // The content hash is the identity of the artifact. Do not include the
+    // tool-call id here: the same large result is often observed once by the
+    // retrieval guard and again while a request is folded. A call-scoped file
+    // made those two observations duplicate bytes and left the model with two
+    // different addresses for the same evidence.
+    let file_name = format!("{}-{}.txt", &digest[..16], safe_component(tool_name));
     let path = directory.join(file_name);
     if !path.is_file()
         && crate::atomic_file::write_replace(&path, pristine_output.as_bytes()).is_err()
@@ -146,6 +146,13 @@ fn existing_artifact(
     let canonical_path = crate::canonicalize(&path_buf).ok()?;
     let canonical_root = crate::canonicalize(artifact_root).ok()?;
     if !canonical_path.is_file() || !canonical_path.starts_with(canonical_root) {
+        return None;
+    }
+    // A persisted path is only reusable when it still contains the exact
+    // evidence for this result. This prevents a stale or manually replaced
+    // file from being treated as a valid cache hit.
+    let stored = fs::read(&canonical_path).ok()?;
+    if stored != pristine_output.as_bytes() {
         return None;
     }
     let metadata = fs::metadata(&canonical_path).ok();

@@ -1794,9 +1794,25 @@ pub async fn literature_attachment_read_external_text(
 /// a blocking command: Tauri runs those on the main thread, where the cost
 /// shows up as a frozen window rather than a slow load.
 #[tauri::command]
-pub async fn literature_load(projects_state: State<'_, ProjectState>) -> Result<Value, String> {
-    let base = project_base(&projects_state)?;
-    off_main_thread(move || tools::literature::library_load_at(&base)).await
+pub async fn literature_load(
+    projects_state: State<'_, ProjectState>,
+    project_id: Option<String>,
+    known_revision: Option<String>,
+) -> Result<Value, String> {
+    static READER: OnceLock<Mutex<tools::literature::LibraryReader>> = OnceLock::new();
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
+    off_main_thread(move || {
+        let mut reader = READER.get_or_init(Default::default).lock()
+            .map_err(|_| "Library reader unavailable".to_string())?;
+        let mut result = reader.load(&base, known_revision.as_deref().unwrap_or_default())?;
+        // Existing workflow/knowledge callers expect just the library payload.
+        if known_revision.is_none() {
+            if let Some(object) = result.as_object_mut() {
+                object.remove("libraryRevision");
+            }
+        }
+        Ok(result)
+    }).await
 }
 
 /// Read the complete local Zotero-shaped data plane, including child items
@@ -1807,8 +1823,10 @@ pub async fn literature_library_model(
     project_id: Option<String>,
 ) -> Result<Value, String> {
     let base = project_base_for(&projects_state, project_id.as_deref())?;
-    let model = off_main_thread(move || tools::literature::library_model_at(&base)).await?;
-    serde_json::to_value(model).map_err(|error| error.to_string())
+    off_main_thread(move || {
+        let model = tools::literature::library_model_at(&base)?;
+        serde_json::to_value(model).map_err(|error| error.to_string())
+    }).await
 }
 
 #[tauri::command]
@@ -1831,6 +1849,16 @@ pub async fn literature_create_item(
 ) -> Result<Value, String> {
     let base = project_base_for(&projects_state, project_id.as_deref())?;
     off_main_thread(move || tools::literature::library_create_item_at(&base, &item)).await
+}
+
+#[tauri::command]
+pub async fn literature_trash_items(
+    projects_state: State<'_, ProjectState>,
+    item_ids: Vec<String>,
+    project_id: Option<String>,
+) -> Result<Value, String> {
+    let base = project_base_for(&projects_state, project_id.as_deref())?;
+    off_main_thread(move || tools::literature::library_trash_items_at(&base, &item_ids)).await
 }
 
 #[tauri::command]

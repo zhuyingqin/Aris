@@ -1,8 +1,10 @@
-import { tr, useStore } from "../store";
+import { useState } from "react";
+import type { Language } from "../store";
 import { SETTINGS_COPY } from "./i18n";
 import { isManagedModelServerUrl, type PresetOption } from "./settingsProviderCatalog";
 
 export default function PresetTextInput({
+  language,
   label,
   value,
   placeholder,
@@ -11,6 +13,7 @@ export default function PresetTextInput({
   disabled = false,
   formatValue,
 }: {
+  language: Language;
   label: string;
   value: string;
   placeholder: string;
@@ -19,26 +22,25 @@ export default function PresetTextInput({
   disabled?: boolean;
   formatValue?: (value: string) => string;
 }) {
-  const language = useStore((state) => state.language);
   const copy = SETTINGS_COPY[language].providers;
-  const currentPreset = options.find((option) => option.value === value)?.value ?? "__custom";
+  // A partially typed model ID can match a preset. Keep editing until the user picks one.
+  const [editingCustom, setEditingCustom] = useState(false);
+  const custom = editingCustom || !options.some((option) => option.value === value);
   const inputValue = formatValue ? formatValue(value) : value;
-  const displayOnlyValue = inputValue !== value;
   return (
-    <div className="st-preset-control">
+    <>
       <select
-        aria-label={`${label} (${tr(language, "预设", "preset", "preajuste")})`}
-        value={currentPreset}
+        className="sp-settings-select"
+        aria-label={label}
+        value={custom ? "__custom" : value}
         disabled={disabled}
         onChange={(event) => {
-          if (event.target.value === "__custom") {
-            onChange("");
-            return;
-          }
-          onChange(event.target.value);
+          const next = event.target.value;
+          setEditingCustom(next === "__custom");
+          // Opening the editor must not auto-save a blank model.
+          if (next !== "__custom") onChange(next);
         }}
       >
-        <option value="__custom">{copy.presetCustom}</option>
         {options.map((option) => {
           const optionLabel = isManagedModelServerUrl(option.value)
             ? copy.managedModelServerLabel
@@ -52,16 +54,21 @@ export default function PresetTextInput({
             </option>
           );
         })}
+        <option value="__custom">{copy.presetCustom}</option>
       </select>
-      <input
-        aria-label={label}
+      {custom && <input
+        autoFocus={editingCustom}
+        aria-label={`${label} (${copy.presetCustom})`}
         value={inputValue}
         placeholder={placeholder}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => {
+          setEditingCustom(true);
+          onChange(event.target.value);
+        }}
         spellCheck={false}
         disabled={disabled}
-        readOnly={displayOnlyValue}
-      />
-    </div>
+        readOnly={inputValue !== value}
+      />}
+    </>
   );
 }

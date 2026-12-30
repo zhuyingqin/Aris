@@ -92,7 +92,7 @@ import PluginEventsBar, { pluginEventsPrompt, usePluginEvents } from "./PluginEv
 import { MAX_SESSION_PLAN_STEPS, MAX_SESSION_REPLY_CHARS, publishChatSession, registerPluginAskHandler } from "./pluginChatBridge";
 import type { ActiveUiPanel } from "../api/plugins";
 import ScheduledTasks from "../scheduled/ScheduledTasks";
-import { useChatSessions } from "./useChatSessions";
+import { HOME_SESSION_ID, useChatSessions } from "./useChatSessions";
 import ChatTurnDoneNotice from "./ChatTurnDoneNotice";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useChatComposer } from "./useChatComposer";
@@ -2493,6 +2493,7 @@ export default function Chat({ embedded = false, prepareEditorContext }: ChatPro
             />
           ) : undefined}
           input={composer.input}
+          showAiNotice={!embedded && currentId === HOME_SESSION_ID}
           commands={commands.desktopCommands}
           skills={commands.skills}
           attachments={composer.attachments}

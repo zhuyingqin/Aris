@@ -13,9 +13,37 @@ export interface HeatmapCell {
 }
 
 export interface ProfileActivityPoint {
+  cacheRate?: number | null;
   date: string;
   endDate?: string;
   tokens: number;
+}
+
+// The backend retains daily buckets for 53 weeks, including today (UTC).
+export function usageWindow(days: number, now = Date.now()) {
+  const ago = (offset: number) => new Date(now - offset * DAY_MS).toISOString().slice(0, 10);
+  return { earliest: ago(WEEKS * 7 - 1), start: ago(days - 1), end: ago(0) };
+}
+
+export function recentUsage(daily: ProfileStats["daily"], start: string, end: string) {
+  const first = Date.parse(start);
+  const count = (Date.parse(end) - first) / DAY_MS + 1;
+  if (!Number.isInteger(count) || count < 1 || count > WEEKS * 7) return null;
+  const byDate = new Map(daily.map((day) => [day.date, day]));
+  let tokens = 0, prompt = 0, reads = 0;
+  let complete = true;
+  const points = Array.from({ length: count }, (_, i) => {
+    const date = new Date(first + i * DAY_MS).toISOString().slice(0, 10);
+    const day = byDate.get(date);
+    tokens += day?.tokens ?? 0;
+    if (day && (day.promptTokens == null || day.cacheReadTokens == null)) complete = false;
+    prompt += day?.promptTokens ?? 0;
+    reads += day?.cacheReadTokens ?? 0;
+    const cacheRate = day?.promptTokens && day.cacheReadTokens != null
+      ? 100 * day.cacheReadTokens / day.promptTokens : null;
+    return { date, tokens: day?.tokens ?? 0, cacheRate };
+  });
+  return { points, tokens, cacheRate: complete && prompt ? 100 * reads / prompt : null };
 }
 
 /** One bucket per week for bars, or one lifetime total per elapsed day for a line. */

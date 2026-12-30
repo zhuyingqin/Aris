@@ -11,10 +11,9 @@ import { getAccountSessionRevision, readCachedAccount, subscribeCachedAccount, w
 import { resolveSettingsTabRequest, SETTINGS_TAB_REQUEST_EVENT, SETTINGS_TAB_REQUEST_KEY } from "../settingsTabRequest";
 import { SvgIcon } from "../SvgIcon";
 import type { ConfigView } from "../types";
+import { VaultSettings } from "./VaultSettings";
 import { MailSettingsDetail } from "./MailSettings";
 import MemorySettings from "./MemorySettings";
-import LiteratureSettings from "./LiteratureSettings";
-import { officialPluginEnabled } from "../extensions/officialPlugins";
 import RemoteControlPanel from "./RemoteControlPanel";
 import Profile from "./Profile";
 import AboutSettings from "./AboutSettings";
@@ -65,8 +64,6 @@ export default function Settings() {
   const language = useStore((state) => state.language);
   const logout = useStore((state) => state.logout);
   const hideMail = useStore((state) => state.hideMail);
-  // The Literature plugin owns this page; it goes with the plugin.
-  const hideLiterature = useStore((state) => officialPluginEnabled(state.officialPlugins, "literature") === false);
   const currentProjectId = useStore((state) => state.currentProject?.id);
   const localizedCopy = SETTINGS_COPY[language];
   const copy = { ...localizedCopy.general, ...localizedCopy.providers };
@@ -211,17 +208,16 @@ export default function Settings() {
       ...group,
       items: group.items.filter((item) => {
         if (item.id === "mail" && hideMail) return false;
-        if (item.id === "literature" && hideLiterature) return false;
         return true;
       }),
     })).filter((group) => group.items.length > 0);
-  }, [hideMail, hideLiterature]);
+  }, [hideMail]);
 
   useEffect(() => {
-    if ((hideMail && activeSettingsTab === "mail") || (hideLiterature && activeSettingsTab === "literature")) {
+    if (hideMail && activeSettingsTab === "mail") {
       setActiveSettingsTab("general");
     }
-  }, [hideMail, hideLiterature, activeSettingsTab]);
+  }, [hideMail, activeSettingsTab]);
 
   const navLabels = SETTINGS_NAV_LABELS[language];
   const navGroupLabels = SETTINGS_NAV_GROUP_LABELS[language];
@@ -261,7 +257,8 @@ export default function Settings() {
       {(activeSettingsTab === "profile" || visitedTabs.has("profile")) && (
         <SettingsPage kind="profile" title={layoutCopy.profile} hidden={activeSettingsTab !== "profile"}>
           <Profile account={account} language={language} active={activeSettingsTab === "profile"} accountError={accountError}
-            renderActivity={(activity) => hasNativeBackend() ? <AccountSettings
+            renderContent={hasNativeBackend() ? (renderHeader, activity) => <AccountSettings
+              renderHeader={renderHeader}
               key={account?.username ?? "signed-out"}
               language={language}
               account={account}
@@ -270,7 +267,7 @@ export default function Settings() {
               purchaseOpen={membershipOpen}
               onPurchaseOpenChange={setMembershipOpen}
               onRefreshAccount={loadAccount}
-            >{activity}</AccountSettings> : activity}
+            >{activity}</AccountSettings> : undefined}
           />
         </SettingsPage>
       )}
@@ -292,14 +289,16 @@ export default function Settings() {
         />
       )}
 
+      {activeSettingsTab === "vault" && (
+        <SettingsPage kind="vault" title={navLabels.vault}>
+          <VaultSettings key={currentProjectId} onMail={() => setActiveSettingsTab(hideMail ? "general" : "mail")} />
+        </SettingsPage>
+      )}
+
       {(activeSettingsTab === "mail" || visitedTabs.has("mail")) && (
         <SettingsPage kind="mail" title={layoutCopy.mail} hidden={activeSettingsTab !== "mail"}><div className="sp-mail-page">
           <MailSettingsDetail />
         </div></SettingsPage>
-      )}
-
-      {activeSettingsTab === "literature" && !hideLiterature && (
-        <SettingsPage kind="literature" title={layoutCopy.literature}><LiteratureSettings key={currentProjectId} language={language} /></SettingsPage>
       )}
 
       {(activeSettingsTab === "memory" || visitedTabs.has("memory")) && (

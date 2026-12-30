@@ -30,6 +30,8 @@ const DESKTOP_ALLOWED_AGENT_TOOLS: &[&str] = &[
     "RetrievalEvidence",
     "RetrievalLedger",
     "LiteratureSearchPreview",
+    "LiteratureLibraryQuery",
+    "LiteratureLibraryManage",
     "LiteratureLibraryUpsert",
     "LiteraturePdfDownload",
     "LaTeXCompile",

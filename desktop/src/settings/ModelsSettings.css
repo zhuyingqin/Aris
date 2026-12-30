@@ -2,20 +2,24 @@
 .settings-model-price {
   margin-left: 8px;
 }
-.sp-settings-shell .settings-page-models .settings-row-control:has(> .sp-model-price-select) { --settings-control-width: 320px; }
 .sp-settings-shell .settings-page-models { container-type: inline-size; }
 .sp-settings-shell .settings-page-models .settings-row { min-height: var(--settings-row-height); padding-block: var(--settings-row-padding); }
-.sp-settings-shell .settings-page-models .settings-row-control:not(:empty):not(:has(.settings-switch)) { width: var(--settings-control-width); flex-basis: var(--settings-control-width); }
-.sp-settings-shell .settings-page-models .settings-row-control:has(> select) { --settings-control-width: 240px; }
-.sp-settings-shell .settings-page-models .settings-row-control > :is(input, select, .st-key-wrap, .st-preset-control, .settings-model-search-control) { width: 100%; max-width: 100%; }
-.sp-settings-shell .settings-page-models .settings-row-control:not(:empty):has(> select) > select { width: min(100%, var(--settings-control-width)); }
-/* Match General's ordinary fields, including preset and key inputs that kept
-   the old model editor's monospace face and darker surface. */
-:root[data-theme] .sp-settings-shell .settings-page.settings-page-models .settings-row .settings-row-control :is(input, select) { font-family: inherit; font-size: 13px; font-weight: 400; line-height: normal; min-height: 34px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-1); color: var(--text); }
-:root[data-theme="light"] .sp-settings-shell .settings-page.settings-page-models .settings-row .settings-row-control :is(input, select) { border-color: #cbd5e1; background: #fff; }
-:root[data-theme] .sp-settings-shell .settings-page.settings-page-models .settings-row .settings-row-control :is(input, select):focus { border-color: var(--accent); }
-.sp-settings-shell .settings-page-models .st-preset-control { grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); gap: 8px; }
-.sp-settings-shell .settings-page-models .st-preset-control > * { min-width: 0; max-width: 100%; }
+.sp-settings-shell .settings-page-models .settings-row-control:empty { display: none; }
+.sp-settings-shell .settings-page-models .settings-row-control:not(:has(.settings-switch)) {
+  width: var(--settings-control-width);
+  align-items: stretch;
+}
+:root[data-theme] .sp-settings-shell .settings-page.settings-page-models .settings-row .settings-row-control > :is(input, select) {
+  width: 100%;
+  height: var(--settings-control-height);
+  font-family: inherit;
+  line-height: normal;
+  text-overflow: ellipsis;
+  background-color: var(--bg-1);
+}
+.sp-settings-shell .settings-page-models .settings-row-control > input { padding-inline: 12px; }
+:root[data-theme="light"] .sp-settings-shell .settings-page.settings-page-models .settings-row .settings-row-control > :is(input, select) { border-color: #cbd5e1; background-color: #fff; }
+:root[data-theme] .sp-settings-shell .settings-page.settings-page-models .settings-row .settings-row-control > :is(input, select):focus { border-color: var(--accent); }
 .sp-settings-shell .settings-page-models .st-key-error { grid-column: 1 / -1; color: var(--danger, #dc5050); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .sp-settings-shell .settings-page-models .sp-btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 90%, var(--text)); box-shadow: none; filter: none; transform: none; }
 .sp-settings-shell .settings-page-models .settings-model-status { padding-block: 14px; border-top: 1px solid var(--border); }
@@ -25,10 +29,9 @@
 .sp-settings-shell .settings-page-models :is(.st-test-meta, .st-test-message, .st-test-url) { font-size: 12px; line-height: 1.6; }
 .sp-settings-shell .settings-page-models :is(.sp-model-select-empty, .st-test-url) { font-family: inherit; font-weight: 400; }
 @container (max-width: 620px) {
-  .sp-settings-shell .settings-page-models .settings-row-control:not(:empty):not(:has(.settings-switch)) { width: 100%; flex-basis: 100%; align-items: stretch; }
+  .sp-settings-shell .settings-page-models .settings-row-control:not(:has(.settings-switch)) { width: 100%; }
 }
 
-.sp-settings-shell .settings-page-models .settings-row-control:has(> .sp-gpt-budget) { --settings-control-width: 320px; }
 .sp-gpt-budget { display: grid; width: 100%; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .sp-gpt-budget-value, .sp-gpt-budget-points { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .sp-gpt-budget-value span { color: var(--text-dim); }

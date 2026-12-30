@@ -310,6 +310,7 @@ fn scripted_parent(
             requests: requests.clone(),
         },
         KernelToolExecutor {
+            account_access: None,
             session_id: f.host.parent.clone(),
             turn_id: f.host.parent_turn.clone(),
             turn_agent: None,
@@ -560,6 +561,7 @@ fn prerequisites_roles_capacity_and_child_tool_permissions_are_runtime_constrain
         control: f.host.control.clone(),
         parent: f.host.parent.clone(),
         inner: KernelToolExecutor {
+            account_access: None,
             session_id: "child".into(),
             turn_id: "turn".into(),
             turn_agent: None,
@@ -881,6 +883,7 @@ fn child_coordination_reaches_only_its_parent_without_starting_a_new_turn() {
         control: f.host.control.clone(),
         parent: f.host.parent.clone(),
         inner: KernelToolExecutor {
+            account_access: None,
             session_id: child.session_id.clone(),
             turn_id: "coordinate-turn".into(),
             turn_agent: None,
@@ -993,6 +996,7 @@ impl LiveFixture {
             deadline: Instant::now() + Duration::from_secs(240),
         });
         let executor = KernelToolExecutor {
+            account_access: None,
             session_id: self.host.parent.clone(),
             turn_id: self.host.parent_turn.clone(),
             turn_agent: None,

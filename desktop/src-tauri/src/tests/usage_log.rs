@@ -37,6 +37,17 @@ fn legacy_usage_entries_default_to_executor_role() {
 }
 
 #[test]
+fn legacy_usage_entries_without_cache_fields_default_to_zero() {
+    let entry: UsageLogEntry = serde_json::from_str(
+        r#"{"createdAt":1,"sessionId":"legacy","model":"m","provider":"p","inputTokens":1,"outputTokens":1}"#,
+    )
+    .expect("legacy usage entry without cache fields");
+
+    assert_eq!(entry.cache_creation_input_tokens, 0);
+    assert_eq!(entry.cache_read_input_tokens, 0);
+}
+
+#[test]
 fn debug_export_usage_filter_keeps_only_the_requested_session() {
     let content = concat!(
         "{\"createdAt\":1,\"sessionId\":\"chat-a\",\"server\":\"\",\"model\":\"m\",\"provider\":\"p\",\"inputTokens\":1,\"outputTokens\":1,\"cacheCreationInputTokens\":0,\"cacheReadInputTokens\":0}\n",

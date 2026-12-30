@@ -209,3 +209,23 @@
   padding: 0;
   border-radius: 50%;
 }
+
+.chat-site-source, .chat-site-preview {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.chat-site-preview {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-height: min(25vh, 200px);
+  overflow: auto;
+  padding: 8px 12px;
+  line-height: 1.6;
+}
+
+.chat-site-preview > div + div {
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+  padding-top: 6px;
+}

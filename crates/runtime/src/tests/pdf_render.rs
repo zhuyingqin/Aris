@@ -340,18 +340,39 @@ fn offline_reader() {
     let engine = rapid::selected().unwrap();
     let path = optional.path().join("两页 sample.pdf");
     std::fs::write(&path, two_page_pdf()).unwrap();
-    let output = read_pdf_pages(
+    let input = ReadPdfPagesInput {
+        path: path.to_string_lossy().into_owned(),
+        pages: Some("1-2".into()),
+        dpi: Some(120),
+        ocr: true,
+        embedded: false,
+        region: None,
+    };
+    let output = read_pdf_pages(&input, &|| false).unwrap();
+    assert!(
+        !output
+            .warnings
+            .iter()
+            .any(|w| w.contains("batch unavailable")),
+        "{:?}",
+        output.warnings
+    );
+    assert_eq!(output.pages.len(), 2);
+    let first = output.pages[0].ocr_text.as_deref().unwrap();
+    assert!(
+        first.to_lowercase().replace(' ', "").contains("pageone"),
+        "{first}"
+    );
+    let single = read_pdf_pages(
         &ReadPdfPagesInput {
-            path: path.to_string_lossy().into_owned(),
             pages: Some("2".into()),
-            dpi: Some(120),
-            ocr: true,
-            embedded: false,
-            region: None,
+            ..input.clone()
         },
         &|| false,
     )
     .unwrap();
+    assert_eq!(output.pages[1].ocr_text, single.pages[0].ocr_text);
+    assert_eq!(output.pages[1].ocr_boxes, single.pages[0].ocr_boxes);
     assert_eq!(
         output.ocr_engine.as_deref(),
         Some("RapidOCRLite Tiny"),
@@ -360,14 +381,14 @@ fn offline_reader() {
     );
     assert!(!output.pages[0].ocr_boxes.is_empty());
     assert!(pdf_pages_summary(&output).contains("confidence/1000"));
-    let text = output.pages[0].ocr_text.as_deref().unwrap();
+    let text = output.pages[1].ocr_text.as_deref().unwrap();
     assert!(
         text.to_lowercase().replace(' ', "").contains("pagetwo"),
         "{text}"
     );
     // Reuse the rendered page as a real image in both Office containers. A crop
     // bypasses the previous full-page cache entry without needing an Office suite.
-    let png = BASE64_STANDARD.decode(&output.pages[0].base64).unwrap();
+    let png = BASE64_STANDARD.decode(&output.pages[1].base64).unwrap();
     let word = optional.path().join("report.docx");
     let slides = optional.path().join("slides.pptx");
     let blip = br#"<p xmlns:r="urn:rel"><blip r:embed="img"/></p>"#;
@@ -407,6 +428,28 @@ fn offline_reader() {
         );
         assert_eq!(ocr_image_file(&image, &|| false).unwrap(), text);
     }
+    // Simulate an enabled but incomplete optional model in our private store.
+    // Batch setup must fail, then the single-page path should still reach Tiny.
+    std::fs::create_dir(optional.path().join("small")).unwrap();
+    std::fs::write(optional.path().join("small/enabled"), b"1").unwrap();
+    let fallback = read_pdf_pages(&input, &|| false).unwrap();
+    assert!(fallback
+        .warnings
+        .iter()
+        .any(|w| w.contains("batch unavailable")));
+    assert_eq!(fallback.ocr_engine, output.ocr_engine);
+    assert_eq!(fallback.pages.len(), output.pages.len());
+    for (page, expected) in fallback.pages.iter().zip(&output.pages) {
+        assert_eq!(page.ocr_text, expected.ocr_text);
+        assert_eq!(page.ocr_boxes, expected.ocr_boxes);
+    }
+    assert_eq!(
+        engine
+            .read_many(&[&path, &path], &|| true)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Interrupted
+    );
     assert_eq!(
         engine.read(&path, &|| true).unwrap_err().kind(),
         io::ErrorKind::Interrupted

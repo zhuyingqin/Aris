@@ -34,6 +34,9 @@ use ::windows::Win32::System::Threading::{
 };
 use ::windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4};
 use ::windows::Win32::UI::Accessibility::{
+    IUIAutomationExpandCollapsePattern, IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern,
+    UIA_ExpandCollapsePatternId, UIA_ScrollPatternId, UIA_SelectionItemPatternId,
+    ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
     IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
     IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Element, TreeScope_Subtree,
@@ -940,6 +943,24 @@ pub(super) fn act(
             Action::SetValue(text) => element
                 .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 .and_then(|pattern| pattern.SetValue(&BSTR::from(text.as_str()))),
+            Action::Select => element
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                .and_then(|pattern| pattern.Select()),
+            Action::Expand | Action::Collapse => element
+                .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                .and_then(|pattern| match action {
+                    Action::Expand => pattern.Expand(),
+                    _ => pattern.Collapse(),
+                }),
+            Action::ScrollUp | Action::ScrollDown => element
+                .GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                .and_then(|pattern| {
+                    let vertical = match action {
+                        Action::ScrollUp => ScrollAmount_LargeDecrement,
+                        _ => ScrollAmount_LargeIncrement,
+                    };
+                    pattern.Scroll(ScrollAmount_NoAmount, vertical)
+                }),
             Action::Toggle => element
                 .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
                 .and_then(|pattern| pattern.Toggle()),

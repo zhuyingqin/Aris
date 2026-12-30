@@ -933,6 +933,25 @@ pub fn literature_root_for(workspace: &Path) -> PathBuf {
     somniq_project_dir(workspace).join(LITERATURE_DIRECTORY)
 }
 
+/// Read-only tool calls must never run migrations, backfills, or create a
+/// project directory. An uninitialized project has an empty in-memory library.
+pub fn read_literature_store_at(workspace: &Path) -> Result<LiteratureStore, String> {
+    let root = literature_root_for(workspace);
+    let file = root.join(DATABASE_FILE);
+    let connection = if file.try_exists().map_err(to_error)? {
+        Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(to_error)?
+    } else {
+        let mut db = Connection::open_in_memory().map_err(to_error)?;
+        initialize_schema(&mut db)?;
+        db
+    };
+    connection
+        .execute_batch("PRAGMA query_only=ON; BEGIN DEFERRED")
+        .map_err(to_error)?;
+    Ok(LiteratureStore { root, connection })
+}
+
 pub fn open_literature_store_at(workspace: &Path) -> Result<LiteratureStore, String> {
     let root = literature_root_for(workspace);
     fs::create_dir_all(root.join(ARTIFACTS_DIRECTORY)).map_err(|error| error.to_string())?;
@@ -1207,6 +1226,26 @@ impl LiteratureStore {
         load_library_item(&self.connection, item_id.trim())
     }
 
+    /// The PDF index is independent of the canonical DB. Keep historical chunks
+    /// for recovery, but exclude hidden and retired identities before ranking.
+    pub fn hidden_paper_ids(&self) -> Result<BTreeSet<String>, String> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM library_items WHERE trashed OR deleted
+             UNION SELECT id FROM canonical_records
+               WHERE json_extract(payload, '$.metadata.legacyLibraryHidden') = 1
+             UNION SELECT entity_id FROM literature_audit_log a
+               WHERE action='permanently_deleted' AND NOT EXISTS
+                 (SELECT 1 FROM canonical_records WHERE id=a.entity_id)
+             UNION SELECT json_extract(payload,'$.duplicateRecordId') FROM literature_audit_log a
+               WHERE action='user_merged_duplicate' AND NOT EXISTS
+                 (SELECT 1 FROM canonical_records WHERE id=json_extract(a.payload,'$.duplicateRecordId'))"
+        ).map_err(to_error)?;
+        let rows = statement
+            .query_map([], |row| row.get(0))
+            .map_err(to_error)?;
+        rows.collect::<Result<_, _>>().map_err(to_error)
+    }
+
     /// Return visibility flags for every normalized library item in one read.
     /// Compatibility projections use this instead of issuing one item lookup
     /// per canonical record.
@@ -1405,15 +1444,199 @@ impl LiteratureStore {
     /// Move local Library items to the recoverable Trash view. Child items are
     /// moved with their parent; canonical records and audit/evidence history
     /// are retained for restoration.
+    /// Connection-local snapshot token. Never hold a writer lock while asking
+    /// the user; check for intervening commits *after* acquiring it instead.
+    pub fn library_version(&self) -> Result<i64, String> {
+        self.connection
+            .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .map_err(to_error)
+    }
+
+    pub fn checked_library_trash(
+        &mut self,
+        ids: &[String],
+        trash: bool,
+        version: i64,
+    ) -> Result<(), String> {
+        set_library_items_trash(self, ids, trash, Some(version)).map(|_| ())
+    }
+
+    /// Whitelisted changes only; never round-trip attachments, notes or a
+    /// stale bibliographic snapshot when changing a tag or reading state.
+    pub fn organize_library_items(
+        &mut self,
+        patches: &BTreeMap<String, Value>,
+        version: i64,
+    ) -> Result<(), String> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(to_error)?;
+        check_library_version(&tx, version)?;
+        for (id, patch) in patches {
+            let payload: String = tx
+                .query_row(
+                    "SELECT payload FROM canonical_records WHERE id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .map_err(to_error)?;
+            let mut record: CanonicalRecord = decode_payload(&payload)?;
+            let mut legacy = legacy_library_payload(&record.metadata)
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let mut before = json!({});
+            let mut normalized = BTreeMap::new();
+            let existing = load_library_item_fields(&tx, id)?;
+            for (field, value) in patch.as_object().ok_or("invalid organizational edit")? {
+                if matches!(
+                    field.as_str(),
+                    "rating"
+                        | "title"
+                        | "publicationTitle"
+                        | "date"
+                        | "pages"
+                        | "volume"
+                        | "issue"
+                        | "publisher"
+                        | "language"
+                        | "abstractNote"
+                ) {
+                    before[field] = json!(existing.get(field));
+                    if field == "rating" && value == 0 {
+                        tx.execute(
+                            "DELETE FROM library_item_data WHERE item_id=?1 AND field='rating'",
+                            [id],
+                        )
+                        .map_err(to_error)?;
+                    } else {
+                        normalized.insert(
+                            field.clone(),
+                            value
+                                .as_str()
+                                .map_or_else(|| value.to_string(), str::to_owned),
+                        );
+                    }
+                    continue;
+                }
+                if !matches!(
+                    field.as_str(),
+                    "tags" | "collectionIds" | "unread" | "starred" | "stage"
+                ) {
+                    return Err(format!("invalid organizational field {field}"));
+                }
+                before[field] = legacy[field].clone();
+                legacy[field] = value.clone();
+            }
+            sync_library_item_relations_in_transaction(&tx, id, patch)?;
+            if record.metadata.get("legacyLibrary").is_none()
+                && legacy_library_payload(&record.metadata).is_some()
+            {
+                record.metadata = legacy;
+            } else {
+                if !record.metadata.is_object() {
+                    record.metadata = json!({});
+                }
+                record.metadata["legacyLibrary"] = legacy;
+            }
+            record.revision = record.revision.saturating_add(1);
+            record.updated_at = now_iso8601();
+            tx.execute(
+                "UPDATE canonical_records SET payload=?2, revision=?3, updated_at=?4 WHERE id=?1",
+                params![
+                    id,
+                    encode_payload(&record)?,
+                    record.revision,
+                    record.updated_at
+                ],
+            )
+            .map_err(to_error)?;
+            tx.execute("UPDATE library_items SET version=version+1,date_modified=?2,updated_at=?2 WHERE id=?1",params![id,record.updated_at]).map_err(to_error)?;
+            if !normalized.is_empty() || patch.get("rating").is_some() {
+                upsert_library_item_fields_in_transaction(&tx, id, &normalized)?;
+                sync_canonical_record_from_library_item_in_transaction(&tx, id)?;
+            } else {
+                upsert_full_text_index(&tx, &record)?;
+            }
+            append_audit(
+                &tx,
+                "library_item",
+                id,
+                "organized",
+                &json!({"before":before,"after":patch}),
+            )?;
+        }
+        tx.commit().map_err(to_error)
+    }
+
+    /// Create or rename just one collection. A partial agent request is not a
+    /// replacement tree, so unrelated memberships can never cascade away.
+    pub fn edit_library_collection(
+        &mut self,
+        id: &str,
+        label: &str,
+        create: bool,
+        version: i64,
+    ) -> Result<(), String> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(to_error)?;
+        check_library_version(&tx, version)?;
+        let previous = tx
+            .query_row(
+                "SELECT label FROM library_collections WHERE id=?1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(to_error)?;
+        if previous.is_some() == create {
+            return Err("Collection does not match plan".into());
+        }
+        let now = now_iso8601();
+        if create {
+            tx.execute("INSERT INTO library_collections(id,label,order_index,created_at,updated_at) VALUES (?1,?2,(SELECT COALESCE(MAX(order_index),-1)+1 FROM library_collections),?3,?3)",params![id,label,now]).map_err(to_error)?;
+        } else {
+            tx.execute("UPDATE library_collections SET label=?2, updated_at=?3, revision=revision+1, version=version+1 WHERE id=?1",params![id,label,now]).map_err(to_error)?;
+        }
+        append_audit(
+            &tx,
+            "library_collections",
+            id,
+            "collection_edited",
+            &json!({"before":previous,"after":label}),
+        )?;
+        tx.commit().map_err(to_error)
+    }
+
+    pub fn recent_library_changes(&self, offset: usize) -> Result<Vec<Value>, String> {
+        let mut stmt = self
+            .connection
+            .prepare(
+                "SELECT sequence,created_at,entity_id,action,payload FROM literature_audit_log
+             WHERE action IN ('moved_to_trash','restored','organized','user_merged_duplicate',
+                              'permanently_deleted','collection_edited')
+             ORDER BY sequence DESC LIMIT 50 OFFSET ?1",
+            )
+            .map_err(to_error)?;
+        let rows = stmt.query_map([offset],|row| Ok(json!({
+            "sequence":row.get::<_,i64>(0)?, "at":row.get::<_,String>(1)?,
+            "id":row.get::<_,String>(2)?, "action":row.get::<_,String>(3)?,
+            "details":serde_json::from_str::<Value>(&row.get::<_,String>(4)?).unwrap_or_default()
+        }))).map_err(to_error)?;
+        rows.collect::<Result<_, _>>().map_err(to_error)
+    }
+
     pub fn trash_library_items(&mut self, item_ids: &[String]) -> Result<Vec<LibraryItem>, String> {
-        set_library_items_trash(self, item_ids, true)
+        set_library_items_trash(self, item_ids, true, None)
     }
 
     pub fn restore_library_items(
         &mut self,
         item_ids: &[String],
     ) -> Result<Vec<LibraryItem>, String> {
-        set_library_items_trash(self, item_ids, false)
+        set_library_items_trash(self, item_ids, false, None)
     }
 
     /// Permanently remove items that are already in the recoverable Trash.
@@ -1683,6 +1906,8 @@ impl LiteratureStore {
             strategies.push("or_prefix".to_string());
         }
 
+        let hidden = self.hidden_paper_ids()?;
+        scores.retain(|id, _| !hidden.contains(id));
         // Typo recovery is activated adaptively when lexical retrieval does
         // not fill the requested page. Candidate spellings come from the
         // bounded FTS vocabulary and are then resolved by the FTS index; this
@@ -1693,6 +1918,7 @@ impl LiteratureStore {
             let fuzzy = fuzzy_fts_expression(&self.connection, &terms)?;
             if !fuzzy.is_empty() {
                 collect_fts_scores(&self.connection, &fuzzy, 100.0, &mut scores)?;
+                scores.retain(|id, _| !hidden.contains(id));
                 strategies.push("fuzzy_fallback".to_string());
             }
         }
@@ -1756,9 +1982,13 @@ impl LiteratureStore {
                 })
             })
             .map_err(to_error)?;
+        let hidden = self.hidden_paper_ids()?;
         let mut grouped = BTreeMap::<String, Vec<DuplicateCandidateRow>>::new();
         for row in rows {
             let row = row.map_err(to_error)?;
+            if hidden.contains(&row.id) {
+                continue;
+            }
             grouped
                 .entry(row.normalized_title.clone())
                 .or_default()
@@ -1791,6 +2021,15 @@ impl LiteratureStore {
         primary_record_id: &str,
         duplicate_record_id: &str,
     ) -> Result<CanonicalRecord, String> {
+        self.merge_checked(primary_record_id, duplicate_record_id, None)
+    }
+
+    pub fn merge_checked(
+        &mut self,
+        primary_record_id: &str,
+        duplicate_record_id: &str,
+        version: Option<i64>,
+    ) -> Result<CanonicalRecord, String> {
         if primary_record_id.trim().is_empty() || duplicate_record_id.trim().is_empty() {
             return Err("choose both a primary and duplicate record".to_string());
         }
@@ -1801,6 +2040,9 @@ impl LiteratureStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(to_error)?;
+        if let Some(version) = version {
+            check_library_version(&transaction, version)?;
+        }
         let load = |id: &str| -> Result<CanonicalRecord, String> {
             let payload = transaction
                 .query_row(
@@ -3480,15 +3722,34 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), String> {
 /// so this check is cheap enough to run on every open.
 fn full_text_row_map_is_stale(connection: &Connection) -> Result<bool, String> {
     let indexed: i64 = connection
-        .query_row("SELECT count(*) FROM literature_full_text_content", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM literature_full_text_content",
+            [],
+            |row| row.get(0),
+        )
         .map_err(to_error)?;
     let mapped: i64 = connection
-        .query_row("SELECT count(*) FROM literature_full_text_rows", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM literature_full_text_rows",
+            [],
+            |row| row.get(0),
+        )
         .map_err(to_error)?;
     Ok(indexed != mapped)
 }
 
 fn repair_library_item_creator_relations(connection: &mut Connection) -> Result<(), String> {
+    // The current composite key already prevents duplicates. Avoid taking a
+    // writer lock and grouping the entire author table on every reader open.
+    let constrained: bool = connection.query_row(
+        "SELECT count(*) = 3 AND sum(name IN ('item_id','creator_id','creator_type') AND [notnull] = 1) = 3
+         FROM pragma_table_info('library_item_creators') WHERE pk > 0",
+        [],
+        |row| row.get(0),
+    ).map_err(to_error)?;
+    if constrained {
+        return Ok(());
+    }
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(to_error)?;
@@ -5041,10 +5302,22 @@ fn set_record_visibility_in_transaction(
     upsert_full_text_index(transaction, &record)
 }
 
+fn check_library_version(tx: &Transaction<'_>, version: i64) -> Result<(), String> {
+    if tx
+        .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+        .map_err(to_error)?
+        != version
+    {
+        return Err("Library changed since preview; review the new plan before applying".into());
+    }
+    Ok(())
+}
+
 fn set_library_items_trash(
     store: &mut LiteratureStore,
     item_ids: &[String],
     trashed: bool,
+    version: Option<i64>,
 ) -> Result<Vec<LibraryItem>, String> {
     let ids = item_ids
         .iter()
@@ -5059,6 +5332,9 @@ fn set_library_items_trash(
         .connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(to_error)?;
+    if let Some(version) = version {
+        check_library_version(&transaction, version)?;
+    }
     for id in &ids {
         if load_library_item(&transaction, id)?.is_none() {
             let payload = transaction

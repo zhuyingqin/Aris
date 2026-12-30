@@ -48,6 +48,11 @@ pub struct Grant {
     pub pid: u32,
     pub exe: String,
     pub title: String,
+    /// Whether the user approved the explicit action capability in addition
+    /// to observation. This is intentionally tied to the same short-lived
+    /// window grant and never persisted.
+    #[serde(skip)]
+    pub can_act: bool,
 }
 
 #[derive(Default)]

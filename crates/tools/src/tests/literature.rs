@@ -5190,3 +5190,411 @@ fn browser_download_task_for_url_does_not_pass_the_file_name_off_as_a_title() {
     assert_eq!(task["title"], "");
     assert_eq!(task["doi"], "");
 }
+
+#[test]
+fn manage_library_previews_and_round_trips_only_explicit_papers() {
+    let base = temp_base("manage-library");
+    let mut one = record("arxiv:one", "Beamforming with feedback");
+    one["pdf"] = json!({"status":"downloaded", "path":"papers/one.pdf"});
+    let pdf = base.join("papers/one.pdf");
+    std::fs::create_dir_all(pdf.parent().unwrap()).unwrap();
+    std::fs::write(&pdf, b"keep me").unwrap();
+    library_save_at(
+        &base,
+        &json!({
+            "version":1, "papers":[one,record("arxiv:two", "Adaptive filtering")],
+            "searches":[], "collections":[], "reviewTasks":[], "screenRuns":[]
+        }),
+    )
+    .unwrap();
+    let call =
+        |value| review_library_at(&base, serde_json::from_value(value).unwrap(), |_| Ok(true));
+    let snapshot = library_path_at(&base);
+    let mut bytes = std::fs::read(&snapshot).unwrap();
+    bytes.extend_from_slice(b"  ");
+    std::fs::write(&snapshot, &bytes).unwrap();
+    let original = call(json!({"action":"list"})).unwrap();
+    assert_eq!(original["total"], 2);
+    let ids = json!(["arxiv:one", "arxiv:two", "arxiv:two"]);
+    let plan = call(json!({"action":"trash", "itemIds":ids})).unwrap();
+    assert_eq!(plan["applied"], false);
+    assert_eq!(plan["count"], 2);
+    assert!(
+        call(json!({"action":"trash", "itemIds":["arxiv:one","missing"], "confirm":true})).is_err()
+    );
+    assert_eq!(call(json!({"action":"list"})).unwrap(), original);
+    assert_eq!(std::fs::read(snapshot).unwrap(), bytes);
+    call(json!({"action":"trash", "itemIds":ids, "confirm":true})).unwrap();
+    assert_eq!(call(json!({"action":"list"})).unwrap()["total"], 0);
+    assert_eq!(call(json!({"action":"listTrash"})).unwrap()["total"], 2);
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"keep me");
+    call(json!({"action":"restore", "itemIds":ids, "confirm":true})).unwrap();
+    let restored = call(json!({"action":"list"})).unwrap();
+    assert_eq!(restored["total"], 2);
+    assert!(restored["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["pdfPath"] == "papers/one.pdf"));
+    assert!(serde_json::from_value::<LibraryManageInput>(json!({"action":"delete"})).is_err());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_checks_approval_stale_plans_and_preserves_citations() {
+    let base = temp_base("management-approval");
+    let id = "arxiv:managed";
+    let mut paper = record(id, "Unique adaptive beamforming");
+    paper["citationKey"] = json!("Beam2026");
+    library_save_at(
+        &base,
+        &json!({"papers":[paper],"version":1,"collections":[],"searches":[]}),
+    )
+    .unwrap();
+    let request =
+        || serde_json::from_value(json!({"action":"trash","itemIds":[id],"confirm":true})).unwrap();
+    let query = |input| query_library_at(&base, serde_json::from_value(input).unwrap()).unwrap();
+    let rejected = review_library_at(&base, request(), |_| Ok(false)).unwrap();
+    assert_eq!(rejected["applied"], false);
+    let err = review_library_at(&base, request(), |_| {
+        library_update_relations_at(&base, id, &json!({"tags":["concurrent"]}))?;
+        Ok(true)
+    })
+    .unwrap_err();
+    assert!(err.contains("changed since preview"), "{err}");
+    assert_eq!(
+        query(json!({"action":"count","filter":{"tag":"concurrent"}}))["total"],
+        1
+    );
+    std::fs::write(
+        base.join("main.tex"),
+        r"\citep[see]{Beam2026,Other} % \cite{ignored}",
+    )
+    .unwrap();
+    let report = query(json!({"action":"citations"}));
+    assert_eq!(report["missingInActiveLibrary"], json!(["Other"]));
+    assert!(review_library_at(&base, request(), |_| panic!(
+        "protected record must be blocked"
+    ))
+    .is_err());
+    assert_eq!(query(json!({"action":"list"}))["total"], 1);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_organizes_queries_exports_and_audits() {
+    let base = temp_base("management-query");
+    let id = "arxiv:managed";
+    library_save_at(&base,&json!({"papers":[record(id,"Adaptive beamforming"),record("arxiv:other","Alternative feedback")],"version":1,"collections":[{"id":"group","label":"Group"}],"searches":[]})).unwrap();
+    let query = |input| query_library_at(&base, serde_json::from_value(input).unwrap()).unwrap();
+    let request=serde_json::from_value(json!({"action":"organize","itemIds":[id],"changes":{"addTags":["test"],"addCollections":["group"],"rating":4,"starred":true,"unread":false},"confirm":true})).unwrap();
+    let result = review_library_at(&base, request, |plan| {
+        assert_eq!(plan["items"][0]["after"]["rating"], 4);
+        Ok(true)
+    })
+    .unwrap();
+    assert!(Path::new(result["backup"]["path"].as_str().unwrap()).is_file());
+    let list = query(
+        json!({"action":"list","filter":{"query":"beamforming","yearFrom":2025,"tag":"test","collectionId":"group","starred":true,"unread":false}}),
+    );
+    assert_eq!(list["total"], 1, "{list}");
+    assert_eq!(list["items"][0]["rating"], 4);
+    assert_eq!(
+        query(json!({"action":"aggregate"}))["groups"]["year"]["2026"],
+        2
+    );
+    assert_eq!(
+        query(json!({"action":"get","itemIds":[id]}))["items"][0]["title"],
+        "Adaptive beamforming"
+    );
+    assert_eq!(
+        query(json!({"action":"export","format":"bibtex","itemIds":[id]}))["exported"],
+        1
+    );
+    assert_eq!(query(json!({"action":"health"}))["counts"]["noPdf"], 2);
+    assert_eq!(
+        query(json!({"action":"history"}))["items"][0]["action"],
+        "organized"
+    );
+    assert_eq!(query(json!({"action":"list","limit":1}))["nextOffset"], 1);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_trash_removes_index_hits_before_pagination_and_restores_without_reindex() {
+    use crate::pdf_rag::*;
+    let base = temp_base("management-visibility");
+    let id = "arxiv:visible";
+    let mut paper = record(id, "Beamforming feedback");
+    paper["pdf"] = json!({"path":"papers/paper.pdf","status":"downloaded"});
+    library_save_at(&base,&json!({"version":1,"papers":[paper,record("arxiv:second","Beamforming in networks")],"searches":[]})).unwrap();
+    let pages = [PdfPageText {
+        page: 1,
+        source: "embedded".into(),
+        text: "Wireless communication with beamforming".into(),
+    }];
+    let chunks = chunk_pdf_pages(id, "papers/paper.pdf", &pages).unwrap();
+    index_literature_document_text_at(&base, &chunks, &pdf_pages_content_hash(&pages)).unwrap();
+    let count = || {
+        search_literature_at(&base, "wireless communication", 1)
+            .unwrap()
+            .results
+            .len()
+    };
+    assert_eq!(count(), 1);
+    let delta = LiteratureLibraryDelta {
+        upsert_papers: vec![],
+        hide_paper_ids: vec![id.into(), "unknown".into()],
+        projection_metadata: None,
+    };
+    assert!(library_apply_delta_at(&base, &delta).is_err());
+    assert_eq!(count(), 1);
+    library_trash_items_at(&base, &[id.into()]).unwrap();
+    assert_eq!(count(), 0);
+    assert!(library_pdf_records_at(&base).unwrap().is_empty());
+    assert!(full_text_search_literature_at(&base, "beamforming", 1)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        literature_rag_database_status_at(&base, 5)
+            .unwrap()
+            .chunk_count,
+        0
+    );
+    assert!(pending_retrieval_card_chunks_at(&base, None, 5)
+        .unwrap()
+        .is_empty());
+    let page = library_full_text_search_page_at(&base, "beamforming", Some(1), Some(0)).unwrap();
+    assert_eq!(page["paperIds"], json!(["arxiv:second"]));
+    library_restore_items_at(&base, &[id.into()]).unwrap();
+    assert_eq!(count(), 1);
+    assert_eq!(library_pdf_records_at(&base).unwrap().len(), 1);
+    library_trash_items_at(&base, &[id.into()]).unwrap();
+    library_permanently_delete_items_at(&base, &[id.into()]).unwrap();
+    assert_eq!(count(), 0);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_empty_queries_leave_no_project_data() {
+    let base = temp_base("management-read-only");
+    let report = query_library_at(
+        &base,
+        serde_json::from_value(json!({"action":"list"})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["total"], 0);
+    assert!(!runtime::literature_root_for(&base).exists());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_metadata_patch_is_scoped_and_does_not_replace_notes() {
+    let base = temp_base("management-fields");
+    let id = "arxiv:fields";
+    library_save_at(
+        &base,
+        &json!({"version":1,"papers":[record(id,"Original work")]}),
+    )
+    .unwrap();
+    library_update_relations_at(
+        &base,
+        id,
+        &json!({"tags":["retain"],"notes":[{"id":"n1","content":"Manual note"}]}),
+    )
+    .unwrap();
+    let edit=serde_json::from_value(json!({"action":"organize","itemIds":[id],"changes":{"fields":{"title":"Verified title","pages":"31-41"}},"confirm":true})).unwrap();
+    review_library_at(&base, edit, |_| Ok(true)).unwrap();
+    let p = &library_load_at(&base).unwrap()["papers"][0];
+    assert_eq!(p["title"], "Verified title");
+    assert_eq!(p["pages"], "31-41");
+    assert_eq!(p["tags"], json!(["retain"]));
+    assert_eq!(p["notes"].as_array().unwrap().len(), 1);
+    let trash = serde_json::from_value(json!({"action":"trash","itemIds":[id]})).unwrap();
+    let plan = review_library_at(&base, trash, |_| panic!("preview must not ask")).unwrap();
+    assert_eq!(plan["protected"], 1);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_collection_edits_preserve_unrelated_memberships() {
+    let base = temp_base("management-collections");
+    let id = "arxiv:retained";
+    let mut p = record(id, "Tagged record");
+    p["collectionIds"] = json!(["initial"]);
+    library_save_at(
+        &base,
+        &json!({"version":1,"papers":[p],"collections":[{"id":"initial","label":"Initial"}]}),
+    )
+    .unwrap();
+    for (action, label) in [("createCollection", "New"), ("renameCollection", "Renamed")] {
+        let req = serde_json::from_value(
+            json!({"action":action,"collectionId":"group","label":label,"confirm":true}),
+        )
+        .unwrap();
+        let plan = review_library_at(&base, req, |_| Ok(true)).unwrap();
+        assert_eq!(plan["applied"], true);
+    }
+    let after = library_load_at(&base).unwrap();
+    assert_eq!(after["papers"][0]["collectionIds"], json!(["initial"]));
+    assert!(after["collections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["label"] == "Renamed"));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_reader_reuses_unchanged_sqlite_revision() {
+    let base = temp_base("library-reader-cache");
+    library_save_at(&base, &json!({"papers":[record("arxiv:cached", "Cached")],"version":1,"collections":[],"searches":[]})).unwrap();
+    let mut reader = crate::literature::LibraryReader::default();
+    let first = reader.load(&base, "").unwrap();
+    let revision = first["libraryRevision"].as_str().unwrap().to_owned();
+    let unchanged = reader.load(&base, &revision).unwrap();
+    assert_eq!(unchanged["unchanged"], true);
+    let cached = reader.load(&base, "different-client").unwrap();
+    assert_eq!(cached["libraryRevision"], revision);
+    assert_eq!(cached["papers"][0]["id"], "arxiv:cached");
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_scopes_history_and_explains_scan_failures() {
+    let base = temp_base("management-scope");
+    let id = "arxiv:scope";
+    let mut paper = record(id, "Scope");
+    paper["citationKey"] = json!("Active");
+    library_save_at(
+        &base,
+        &json!({"papers":[paper],"version":1,"collections":[],"searches":[]}),
+    )
+    .unwrap();
+    let query = || {
+        query_library_at(
+            &base,
+            serde_json::from_value(json!({"action":"citations"})).unwrap(),
+        )
+        .unwrap()
+    };
+    let trash =
+        || serde_json::from_value(json!({"action":"trash","itemIds":[id],"confirm":true})).unwrap();
+    std::fs::create_dir(base.join("build")).unwrap();
+    std::fs::write(base.join("build/table.tex"), r"\cite{Active}").unwrap();
+    assert_eq!(query()["cited"], json!(["Active"]));
+    std::fs::create_dir(base.join(".history")).unwrap();
+    std::fs::write(base.join(".history/old.tex"), r"\nocite{*}\cite{").unwrap();
+    let main = base.join("main.tex");
+    std::fs::write(&main, r"\input{build/table}").unwrap();
+    assert_eq!(query()["skippedDirectories"], json!([".history"]));
+    assert!(review_library_at(&base, trash(), |_| panic!()).is_err());
+    std::fs::write(&main, r"\cite{").unwrap();
+    let err = review_library_at(&base, trash(), |_| panic!()).unwrap_err();
+    assert!(err.contains("main.tex") && err.contains("unparsedCitation"));
+    std::fs::write(&main, r"\cite{External}").unwrap();
+    assert_eq!(query()["missingInActiveLibrary"], json!(["External"]));
+    assert_eq!(
+        review_library_at(&base, trash(), |_| Ok(true)).unwrap()["applied"],
+        true
+    );
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_approved_subset_invalidates_reader_and_respects_scan_changes() {
+    let base = temp_base("management-safe-subset");
+    let mut cited = record("arxiv:cited", "Protected by manuscript");
+    cited["citationKey"] = json!("Keep2026");
+    let free = record("arxiv:free", "Eligible");
+    library_save_at(
+        &base,
+        &json!({"version":1,"papers":[free,cited],"searches":[]}),
+    )
+    .unwrap();
+    let tex = base.join("main.tex");
+    let manuscript = r"\citepunct 90\% \cite{Keep2026}";
+    std::fs::write(&tex, manuscript).unwrap();
+    let mut reader = LibraryReader::default();
+    let first = reader.load(&base, "").unwrap();
+    let revision = first["libraryRevision"].as_str().unwrap();
+    let request = |confirm, skip| {
+        serde_json::from_value(json!({"action":"trash","itemIds":["arxiv:cited","arxiv:free"],"confirm":confirm,"skipProtected":skip})).unwrap()
+    };
+    let preview = review_library_at(&base, request(false, true), |_| panic!()).unwrap();
+    assert_eq!(
+        preview["skipped"],
+        json!([{"id":"arxiv:cited","protectedBy":["cited"]}])
+    );
+    assert_eq!(preview["count"], 1);
+    assert!(review_library_at(&base, request(true, false), |_| panic!()).is_err());
+    let err = review_library_at(&base, request(true, true), |_| {
+        std::fs::write(&tex, r"\nocite{*}").unwrap();
+        Ok(true)
+    })
+    .unwrap_err();
+    assert!(err.contains("changed during approval"));
+    let none = review_library_at(&base, request(true, true), |_| panic!()).unwrap();
+    assert_eq!(none["applied"], false);
+    assert_eq!(none["count"], 0);
+    std::fs::write(&tex, r"\cite{").unwrap();
+    assert!(review_library_at(&base, request(true, true), |_| panic!()).is_err());
+    std::fs::write(&tex, manuscript).unwrap();
+    let result = review_library_at(&base, request(true, true), |plan| {
+        assert_eq!(plan["items"], preview["items"]);
+        assert_eq!(plan["items"][0]["id"], "arxiv:free");
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(result["applied"], true);
+    let fresh = reader.load(&base, revision).unwrap();
+    assert_ne!(fresh["libraryRevision"], revision);
+    assert_eq!(fresh["papers"].as_array().unwrap().len(), 1);
+    assert_eq!(fresh["papers"][0]["id"], "arxiv:cited");
+    assert_eq!(fresh["trash"][0]["id"], "arxiv:free");
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+#[ignore = "local timing probe for cold and warm library reads"]
+fn library_reader_timing_512_papers() {
+    use std::time::Instant;
+    let base = temp_base("library-reader-timing");
+    let papers: Vec<_> = (0..512)
+        .map(|i| {
+            let mut paper = record(
+                &format!("arxiv:2601.{i:05}"),
+                &format!("Reservoir analysis {i}"),
+            );
+            paper["authors"] = json!(["Lee, Ada", "Smith, James", "Wang, Rui"]);
+            paper["abstract"] =
+                json!("A synthetic abstract for the literature reader. ".repeat(20));
+            paper
+        })
+        .collect();
+    library_save_at(&base, &json!({"version":1,"papers":papers,"searches":[]})).unwrap();
+    let start = Instant::now();
+    let old = library_load_at(&base).unwrap();
+    let legacy = start.elapsed();
+    let mut reader = LibraryReader::default();
+    let start = Instant::now();
+    let first = reader.load(&base, "").unwrap();
+    let cold = start.elapsed();
+    assert_eq!(first["papers"], old["papers"]);
+    assert_eq!(first["papers"].as_array().unwrap().len(), 512);
+    let token = first["libraryRevision"].as_str().unwrap();
+    let start = Instant::now();
+    for _ in 0..100 {
+        let response = reader.load(&base, token).unwrap();
+        assert_eq!(response["unchanged"], true);
+        assert!(response.get("papers").is_none());
+    }
+    eprintln!(
+        "512 papers: legacy={legacy:?}, cold={cold:?}, warm average={:?}",
+        start.elapsed() / 100
+    );
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}

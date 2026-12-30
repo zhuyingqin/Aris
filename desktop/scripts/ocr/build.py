@@ -75,7 +75,9 @@ def build(target, root, stage):
         setup = Path(vs) / 'VC/Auxiliary/Build/vcvars64.bat'
         if not setup.is_file():
             raise RuntimeError('The x64 MSVC build tools are required')
-        env = subprocess.check_output(['cmd.exe', '/d', '/u', '/c', 'call vcvars64.bat >nul && set'], cwd=setup.parent).decode('utf-16le')
+        # Use an explicit relative path: cmd.exe skips the current directory when
+        # NoDefaultCurrentDirectoryInExePath is set, so the bare name is not found.
+        env = subprocess.check_output(['cmd.exe', '/d', '/u', '/c', 'call .\\vcvars64.bat >nul && set'], cwd=setup.parent).decode('utf-16le')
         variables = dict(line.split('=', 1) for line in env.splitlines() if '=' in line and not line.startswith('='))
         exe = sdk / 'somniq-ocr.exe'
         subprocess.run([Path(variables['VCToolsInstallDir']) / 'bin/Hostx64/x64/cl.exe', '/nologo', '/O2', '/MT',

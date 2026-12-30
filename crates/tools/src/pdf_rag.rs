@@ -279,32 +279,32 @@ pub fn literature_rag_database_status_at(
     let _guard = literature_text_index_lock()
         .lock()
         .map_err(|_| "local literature retrieval lock is poisoned".to_string())?;
-    let connection = open_literature_fts(base)?;
+    let connection = open_search_index(base)?;
     let count = |sql: &str| -> Result<usize, String> {
         let value = connection
             .query_row(sql, [], |row| row.get::<_, i64>(0))
             .map_err(|error| error.to_string())?;
         usize::try_from(value).map_err(|_| format!("invalid negative database count for {sql}"))
     };
-    let document_count = count("SELECT COUNT(*) FROM literature_pdf_documents")?;
-    let chunk_count = count("SELECT COUNT(*) FROM literature_pdf_text_chunks")?;
-    let total_card_count = count("SELECT COUNT(*) FROM literature_retrieval_cards")?;
+    let document_count = count("SELECT COUNT(*) FROM literature_pdf_documents WHERE paper_id NOT IN (SELECT id FROM hidden_papers)")?;
+    let chunk_count = count("SELECT COUNT(*) FROM literature_pdf_text_chunks WHERE paper_id NOT IN (SELECT id FROM hidden_papers)")?;
+    let total_card_count = count("SELECT COUNT(*) FROM literature_retrieval_cards WHERE paper_id NOT IN (SELECT id FROM hidden_papers)")?;
     let current_card_count = count(
         "SELECT COUNT(*)
          FROM literature_retrieval_cards c
          JOIN literature_pdf_text_chunks t
-           ON t.chunk_id=c.chunk_id AND t.content_hash=c.source_content_hash",
+           ON t.chunk_id=c.chunk_id AND t.content_hash=c.source_content_hash WHERE c.paper_id NOT IN (SELECT id FROM hidden_papers)",
     )?;
     let pending_card_count = count(
         "SELECT COUNT(*)
          FROM literature_pdf_text_chunks t
          LEFT JOIN literature_retrieval_cards c
            ON c.chunk_id=t.chunk_id AND c.source_content_hash=t.content_hash
-         WHERE c.chunk_id IS NULL",
+         WHERE c.chunk_id IS NULL AND t.paper_id NOT IN (SELECT id FROM hidden_papers)",
     )?;
-    let asset_count = count("SELECT COUNT(*) FROM literature_pdf_assets")?;
-    let citation_mention_count = count("SELECT COUNT(*) FROM literature_citation_mentions")?;
-    let metadata_document_count = count("SELECT COUNT(*) FROM literature_document_metadata")?;
+    let asset_count = count("SELECT COUNT(*) FROM literature_pdf_assets WHERE paper_id NOT IN (SELECT id FROM hidden_papers)")?;
+    let citation_mention_count = count("SELECT COUNT(*) FROM literature_citation_mentions WHERE paper_id NOT IN (SELECT id FROM hidden_papers)")?;
+    let metadata_document_count = count("SELECT COUNT(*) FROM literature_document_metadata WHERE paper_id NOT IN (SELECT id FROM hidden_papers)")?;
 
     let mut statement = connection
         .prepare(
@@ -313,6 +313,7 @@ pub fn literature_rag_database_status_at(
              FROM literature_retrieval_cards c
              JOIN literature_pdf_text_chunks t
                ON t.chunk_id=c.chunk_id AND t.content_hash=c.source_content_hash
+             WHERE c.paper_id NOT IN (SELECT id FROM hidden_papers)
              ORDER BY CAST(c.updated_at AS INTEGER) DESC,c.paper_id,c.page_start
              LIMIT ?1",
         )
@@ -405,7 +406,7 @@ pub fn literature_rag_cards_page_at(
     let _guard = literature_text_index_lock()
         .lock()
         .map_err(|_| "local literature retrieval lock is poisoned".to_string())?;
-    let connection = open_literature_fts(base)?;
+    let connection = open_search_index(base)?;
 
     // Escape LIKE wildcards so user input is matched literally with ESCAPE '\'.
     let like = format!(
@@ -423,7 +424,7 @@ pub fn literature_rag_cards_page_at(
              FROM literature_retrieval_cards c
              JOIN literature_pdf_text_chunks t
                ON t.chunk_id=c.chunk_id AND t.content_hash=c.source_content_hash
-             WHERE (?1='' OR c.paper_id=?1)
+             WHERE c.paper_id NOT IN (SELECT id FROM hidden_papers) AND (?1='' OR c.paper_id=?1)
                AND (?2='' OR c.payload LIKE ?3 ESCAPE '\\' OR t.text LIKE ?3 ESCAPE '\\')",
             params![paper_bind, trimmed, like],
             |row| row.get::<_, i64>(0),
@@ -438,7 +439,7 @@ pub fn literature_rag_cards_page_at(
              FROM literature_retrieval_cards c
              JOIN literature_pdf_text_chunks t
                ON t.chunk_id=c.chunk_id AND t.content_hash=c.source_content_hash
-             WHERE (?1='' OR c.paper_id=?1)
+             WHERE c.paper_id NOT IN (SELECT id FROM hidden_papers) AND (?1='' OR c.paper_id=?1)
                AND (?2='' OR c.payload LIKE ?3 ESCAPE '\\' OR t.text LIKE ?3 ESCAPE '\\')
              ORDER BY CAST(c.updated_at AS INTEGER) DESC,c.paper_id,c.page_start
              LIMIT ?4 OFFSET ?5",
@@ -512,7 +513,7 @@ pub fn index_literature_document_text_at(
     let _guard = literature_text_index_lock()
         .lock()
         .map_err(|_| "local literature retrieval lock is poisoned".to_string())?;
-    let mut connection = open_literature_fts(base)?;
+    let mut connection = open_search_index(base)?;
     let current = connection
         .query_row(
             "SELECT document_content_hash, chunker_version, chunk_count
@@ -655,7 +656,7 @@ pub fn replace_literature_assets_at(
     let _guard = literature_text_index_lock()
         .lock()
         .map_err(|_| "local literature retrieval lock is poisoned".to_string())?;
-    let mut connection = open_literature_fts(base)?;
+    let mut connection = open_search_index(base)?;
     let transaction = connection
         .transaction()
         .map_err(|error| format!("could not start literature asset update: {error}"))?;
@@ -727,7 +728,7 @@ pub fn replace_literature_document_metadata_at(
     let _guard = literature_text_index_lock()
         .lock()
         .map_err(|_| "local literature retrieval lock is poisoned".to_string())?;
-    let mut connection = open_literature_fts(base)?;
+    let mut connection = open_search_index(base)?;
     let transaction = connection
         .transaction()
         .map_err(|error| format!("could not start literature metadata update: {error}"))?;
@@ -772,7 +773,7 @@ pub fn pending_retrieval_card_chunks_at(
     let _guard = literature_text_index_lock()
         .lock()
         .map_err(|_| "local literature retrieval lock is poisoned".to_string())?;
-    let connection = open_literature_fts(base)?;
+    let connection = open_search_index(base)?;
     let bounded_limit = limit.clamp(1, 200);
     let sql = if paper_id.is_some() {
         "SELECT t.chunk_id,t.paper_id,t.relative_path,t.page_start,t.page_end,
@@ -780,7 +781,7 @@ pub fn pending_retrieval_card_chunks_at(
          FROM literature_pdf_text_chunks t
          LEFT JOIN literature_retrieval_cards c
            ON c.chunk_id=t.chunk_id AND c.source_content_hash=t.content_hash
-         WHERE c.chunk_id IS NULL AND t.paper_id=?1
+         WHERE t.paper_id NOT IN (SELECT id FROM hidden_papers) AND c.chunk_id IS NULL AND t.paper_id=?1
          ORDER BY t.paper_id,t.page_start,t.ordinal_on_page LIMIT ?2"
     } else {
         "SELECT t.chunk_id,t.paper_id,t.relative_path,t.page_start,t.page_end,
@@ -788,7 +789,7 @@ pub fn pending_retrieval_card_chunks_at(
          FROM literature_pdf_text_chunks t
          LEFT JOIN literature_retrieval_cards c
            ON c.chunk_id=t.chunk_id AND c.source_content_hash=t.content_hash
-         WHERE c.chunk_id IS NULL
+         WHERE t.paper_id NOT IN (SELECT id FROM hidden_papers) AND c.chunk_id IS NULL
          ORDER BY t.paper_id,t.page_start,t.ordinal_on_page LIMIT ?1"
     };
     let mut statement = connection.prepare(sql).map_err(|error| error.to_string())?;
@@ -824,7 +825,7 @@ pub fn upsert_retrieval_cards_at(
     let _guard = literature_text_index_lock()
         .lock()
         .map_err(|_| "local literature retrieval lock is poisoned".to_string())?;
-    let mut connection = open_literature_fts(base)?;
+    let mut connection = open_search_index(base)?;
     let transaction = connection
         .transaction()
         .map_err(|error| format!("could not start retrieval-card update: {error}"))?;
@@ -940,7 +941,7 @@ pub fn full_text_search_literature_at(
     let _guard = literature_text_index_lock()
         .lock()
         .map_err(|_| "local literature retrieval lock is poisoned".to_string())?;
-    let connection = open_literature_fts(base)?;
+    let connection = open_search_index(base)?;
     let chunks = search_source_query(&connection, query, limit.clamp(1, 200))?;
     Ok(chunks
         .into_iter()
@@ -967,7 +968,7 @@ pub fn search_literature_with_plan_at(
     let _guard = literature_text_index_lock()
         .lock()
         .map_err(|_| "local literature retrieval lock is poisoned".to_string())?;
-    let connection = open_literature_fts(base)?;
+    let connection = open_search_index(base)?;
     let bounded_limit = limit.clamp(1, 50);
     let recall_multiplier = 4usize.saturating_add(queries.len().min(8) / 2);
     let recall = bounded_limit
@@ -1166,7 +1167,7 @@ pub fn reset_literature_text_index_at(base: &Path) -> Result<(), String> {
     let _guard = literature_text_index_lock()
         .lock()
         .map_err(|_| "local literature retrieval lock is poisoned".to_string())?;
-    let mut connection = open_literature_fts(base)?;
+    let mut connection = open_search_index(base)?;
     let transaction = connection
         .transaction()
         .map_err(|error| format!("could not start literature retrieval reset: {error}"))?;
@@ -1248,10 +1249,49 @@ fn delete_document_projection(
     Ok(())
 }
 
+pub(crate) fn indexed_documents_at(
+    base: &Path,
+) -> Result<std::collections::BTreeSet<(String, String)>, String> {
+    let path = literature_fts_path(base);
+    if !path.exists() {
+        return Ok(Default::default());
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let mut stmt = db
+        .prepare("SELECT paper_id, relative_path FROM literature_pdf_documents WHERE chunk_count>0")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get::<_, String>(1)?.replace('\\', "/")))
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 fn literature_fts_path(base: &Path) -> PathBuf {
     crate::layout::papers_dir_at(base)
         .join(RAG_DIR)
         .join(LITERATURE_FTS_FILE)
+}
+
+/// Each read gets a fresh snapshot. Apply visibility inside the SQL, not
+/// after LIMIT: hidden hits must not crowd out eligible ones.
+fn open_search_index(base: &Path) -> Result<Connection, String> {
+    let connection = open_literature_fts(base)?;
+    let hidden = runtime::literature::read_literature_store_at(base)?.hidden_paper_ids()?;
+    connection
+        .execute_batch("CREATE TEMP TABLE hidden_papers(id TEXT PRIMARY KEY) WITHOUT ROWID")
+        .map_err(|e| e.to_string())?;
+    {
+        let mut insert = connection
+            .prepare("INSERT INTO hidden_papers VALUES (?1)")
+            .map_err(|e| e.to_string())?;
+        for id in hidden {
+            insert.execute([id]).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(connection)
 }
 
 fn open_literature_fts(base: &Path) -> Result<Connection, String> {
@@ -1496,7 +1536,7 @@ fn search_asset_fts(
                 "SELECT a.paper_id,a.page
                  FROM literature_asset_fts f
                  JOIN literature_pdf_assets a ON a.asset_id=f.asset_id
-                 WHERE literature_asset_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+                 WHERE literature_asset_fts MATCH ?1 AND a.paper_id NOT IN (SELECT id FROM hidden_papers) ORDER BY rank LIMIT ?2",
             )
             .map_err(|error| error.to_string())?;
         let rows = statement
@@ -1555,7 +1595,7 @@ fn search_citation_fts(
                     t.page_source,t.ordinal_on_page,t.text,t.content_hash,t.chunker_version
              FROM literature_citation_fts f
              JOIN literature_pdf_text_chunks t ON t.chunk_id=f.chunk_id
-             WHERE literature_citation_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+             WHERE literature_citation_fts MATCH ?1 AND t.paper_id NOT IN (SELECT id FROM hidden_papers) ORDER BY rank LIMIT ?2",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
@@ -1590,7 +1630,7 @@ fn search_metadata_fts(
         let mut statement = connection
             .prepare(
                 "SELECT paper_id FROM literature_metadata_fts
-                 WHERE literature_metadata_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+                 WHERE literature_metadata_fts MATCH ?1 AND paper_id NOT IN (SELECT id FROM hidden_papers) ORDER BY rank LIMIT ?2",
             )
             .map_err(|error| error.to_string())?;
         let rows = statement
@@ -1631,7 +1671,7 @@ fn search_source_fts(
                     t.page_source,t.ordinal_on_page,t.text,t.content_hash,t.chunker_version
              FROM literature_pdf_fts f
              JOIN literature_pdf_text_chunks t ON t.chunk_id=f.chunk_id
-             WHERE literature_pdf_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+             WHERE literature_pdf_fts MATCH ?1 AND t.paper_id NOT IN (SELECT id FROM hidden_papers) ORDER BY rank LIMIT ?2",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
@@ -1655,7 +1695,7 @@ fn search_card_fts(
              JOIN literature_pdf_text_chunks t ON t.chunk_id=f.chunk_id
              JOIN literature_retrieval_cards c
                ON c.chunk_id=t.chunk_id AND c.source_content_hash=t.content_hash
-             WHERE literature_retrieval_card_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+             WHERE literature_retrieval_card_fts MATCH ?1 AND t.paper_id NOT IN (SELECT id FROM hidden_papers) ORDER BY rank LIMIT ?2",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
@@ -1676,7 +1716,7 @@ fn search_literature_like(
             "SELECT chunk_id,paper_id,relative_path,page_start,page_end,page_source,
                     ordinal_on_page,text,content_hash,chunker_version
              FROM literature_pdf_text_chunks
-             WHERE text LIKE ?1 ORDER BY paper_id,page_start,ordinal_on_page LIMIT ?2",
+             WHERE text LIKE ?1 AND paper_id NOT IN (SELECT id FROM hidden_papers) ORDER BY paper_id,page_start,ordinal_on_page LIMIT ?2",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement

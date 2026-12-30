@@ -21,6 +21,44 @@
 .sp-profile-activity-summary { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .sp-profile-legend { display: inline-flex; align-items: center; gap: 4px; }
 .sp-profile-legend .sp-profile-heatmap-cell { width: 11px; flex: 0 0 11px; }
+
+.sp-profile-skill-meter, .sp-profile-model-meter { border-radius: 6px; background: var(--bg-3); overflow: hidden; }
+.sp-profile-skill-meter > span, .sp-profile-model-meter > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+
+.sp-profile-skills { min-width: 0; container-type: inline-size; }
+.sp-profile-skill-list {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.sp-profile-skill-list :is(th, td) { padding: 0; text-align: start; font-weight: 500; }
+.sp-profile-skill-list thead th { padding-bottom: 5px; }
+.sp-profile-skill-list :is(th, td):last-child { width: 1%; padding-inline-start: 14px; text-align: end; white-space: nowrap; }
+.sp-profile-skill-list thead th:last-child { color: var(--text-dim); font-size: 12px; font-weight: 400; }
+.sp-profile-skill-list td { font-weight: 600; }
+.sp-profile-skill-row {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr) 32%;
+  align-items: center;
+  gap: 10px;
+  min-height: 25px;
+}
+.sp-profile-skill-rank { font-size: 11px; color: var(--text-dim); }
+.sp-profile-skill-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-profile-skill-meter { height: 5px; }
+@container (max-width: 355px) {
+  .sp-profile-skill-row { grid-template-columns: minmax(0, 1fr) 25%; }
+  .sp-profile-skill-rank { display: none; }
+}
+@container (max-width: 290px) {
+  .sp-profile-skill-row { grid-template-columns: minmax(0, 1fr); gap: 4px; padding-block: 5px; }
+  .sp-profile-skill-meter { height: 3px; }
+  .sp-profile-skill-list td { vertical-align: top; padding-top: 5px; }
+}
+
 .sp-profile-models { padding: 20px; border: 1px solid var(--border); border-radius: var(--appearance-radius, 16px); background: var(--bg-1); }
 .sp-profile-model-list { display: grid; gap: 16px; margin-top: 16px; }
 .sp-profile-model-row { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(60px, 2fr) minmax(90px, auto); align-items: center; gap: 16px; font-size: 13px; color: var(--text); }
@@ -28,9 +66,19 @@
 .sp-profile-model-row strong { font-weight: 600; overflow-wrap: anywhere; }
 .sp-profile-model-row > div:first-child span { color: var(--text-dim); font-size: 12px; }
 .sp-profile-model-row > span { text-align: end; }
-.sp-profile-model-meter { height: 6px; border-radius: 6px; background: var(--bg-3); overflow: hidden; }
-.sp-profile-model-meter span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.sp-profile-model-meter { height: 6px; }
 @media (max-width: 600px) {
   .sp-profile-model-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
   .sp-profile-model-meter { grid-row: 2; grid-column: 1 / -1; }
 }
+.sp-profile-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 14px; border-bottom: 1px solid var(--border); }
+.sp-profile-metrics button { display: grid; gap: 5px; justify-items: start; padding: 10px 12px; background: transparent; color: var(--text-dim); font: inherit; font-size: 12px; cursor: pointer; border: 0; border-bottom: 2px solid transparent; }
+.sp-profile-metrics strong { color: var(--text); font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sp-profile-metrics button:hover { background: var(--bg-2); }
+.sp-profile-metrics button[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); color: var(--text); }
+.sp-profile-metrics button:focus-visible { outline: 2px solid var(--accent); }
+.sp-profile-period { display: flex; flex-wrap: wrap; gap: 10px; }
+.sp-profile-period :is(select, input) { padding: 6px 9px; font: inherit; font-size: 12px; color: var(--text); background: var(--bg-2); border: 1px solid var(--border); border-radius: 7px; }
+.sp-profile-dates { margin-bottom: 12px; }
+.sp-profile-dates label { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--text-dim); }
+.sp-profile-chart-dates span:only-child { margin-inline: auto; }

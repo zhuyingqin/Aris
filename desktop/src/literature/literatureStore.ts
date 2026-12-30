@@ -15,6 +15,7 @@ import {
   literaturePreferences,
   literatureRenameAttachments,
   literatureRestoreItems,
+  literatureTrashItems,
   literatureUpdateCollections,
   literatureUpdateItem,
   literatureUpdateRelations,
@@ -86,6 +87,10 @@ let persistQueue: Promise<void> = Promise.resolve();
 let persistedLibrary: LiteratureLibrary | null = null;
 let persistedLibraryProjectId: string | null = null;
 let loadGeneration = 0;
+let modelGeneration = 0;
+// Tokens belong to an exact immutable projection, never to a project ID alone.
+// Optimistic edits replace that object and therefore force a fresh snapshot.
+const libraryRevisions = new WeakMap<LiteratureLibrary, string>();
 let relationPersistQueue: Promise<void> = Promise.resolve();
 
 /** Libraries of projects the user has switched away from, as they stood at
@@ -1755,12 +1760,13 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       // preview runtimes.  Some module shims throw while resolving a missing
       // named export, so the capability check must live inside the guard.
       if (!isTauri() || typeof literatureLibraryModel !== "function") return null;
+      const generation = ++modelGeneration;
       const model = normalizeLibraryModel(
         await literatureLibraryModel<Partial<LiteratureLibraryModelSnapshot>>(
           boundProjectId(expectedProjectId ?? get().loadedProjectId),
         ),
       );
-      if (model && (expectedProjectId === undefined || get().loadedProjectId === expectedProjectId)) {
+      if (generation === modelGeneration && model && (expectedProjectId === undefined || get().loadedProjectId === expectedProjectId)) {
         set({ libraryModel: model });
       }
       return model;
@@ -1781,10 +1787,11 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       : emptyLibrary();
     const delta = libraryDelta(baseline, target);
     if (isEmptyDelta(delta)) return;
-    const projection = await literatureApplyDelta<Partial<LiteratureLibrary>>(
-      delta,
-      boundProjectId(projectId),
-    );
+    const binding = boundProjectId(projectId);
+    const trashOnly = delta.hidePaperIds.length > 0 && !delta.upsertPapers.length && !("projectionMetadata" in delta);
+    const projection = trashOnly
+      ? (await literatureTrashItems<{ projection: Partial<LiteratureLibrary> }>(delta.hidePaperIds, binding)).projection
+      : await literatureApplyDelta<Partial<LiteratureLibrary>>(delta, binding);
     if (
       projectId
       && (get().loadedProjectId !== projectId || persistedLibraryProjectId !== projectId)
@@ -1794,6 +1801,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       ...delta.hidePaperIds,
     ]);
     persistedLibraryProjectId = projectId;
+    if (delta.hidePaperIds.length && projectId) await refreshLibraryModel(projectId);
   };
 
   const enqueuePersist = (label: string, projectId: string | null) => {
@@ -2202,8 +2210,20 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
         return;
       }
       try {
-        const raw = normalizeLibrary(await literatureLoad<Partial<LiteratureLibrary>>());
+        const before = get();
+        const sameProject = before.loadedProjectId === projectId;
+        const knownRevision = sameProject && before.loaded && before.libraryModel
+          ? libraryRevisions.get(before.library) ?? "" : "";
+        const response = await literatureLoad<Partial<LiteratureLibrary> & {
+          libraryRevision?: string; unchanged?: boolean;
+        }>({ projectId: boundProjectId(projectId), knownRevision });
         if (generation !== loadGeneration) return;
+        // A local edit made while a background refresh was in flight wins.
+        if (sameProject && get().library !== before.library) return;
+        if (knownRevision && response.unchanged && response.libraryRevision === knownRevision) return;
+        if (response.unchanged) throw new Error("Library revision mismatch");
+        const raw = normalizeLibrary(response);
+        if (response.libraryRevision) libraryRevisions.set(raw, response.libraryRevision);
         persistedLibrary = raw;
         persistedLibraryProjectId = projectId;
         const reviewTasks = raw.reviewTasks;
@@ -2254,6 +2274,9 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       register(
         onChatTool((tool) => {
           if (disposed || !tool.name.startsWith("Literature")) return;
+          // Query and preview calls must not link an unrelated saved search
+          // to the current review task when the chat turn finishes.
+          if (tool.name === "LiteratureLibraryQuery" || tool.name === "LiteratureLibraryManage") return;
           agentTouchedLibrary = true;
           let input: Record<string, unknown> = {};
           try {
@@ -2281,6 +2304,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       register(
         onChatToolResult((result) => {
           if (disposed || !result.name.startsWith("Literature")) return;
+          if (result.projectId && result.projectId !== get().loadedProjectId) return;
           if (result.isError) {
             log("warn", LITERATURE_COPY[useStore.getState().language].store.agentToolFailed(result.name, result.output.slice(0, 160)));
             return;
@@ -2295,6 +2319,22 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
             const runId = String((output.searchRun as Record<string, unknown> | undefined)?.id ?? "");
             const count = Array.isArray(output.papers) ? output.papers.length : 0;
             log("ok", LITERATURE_COPY[useStore.getState().language].store.agentRecordedResults(count, runId));
+          } else if (result.name === "LiteratureLibraryManage" && output.applied === true) {
+            const copy = LITERATURE_COPY[useStore.getState().language].store;
+            const count = Number(output.count ?? 0);
+            if (output.action === "trash") log("warn", copy.papersDeleted(count));
+            if (output.action === "restore") log("ok", copy.papersRestored(count));
+            if (output.projectionWarning) log("warn", String(output.projectionWarning));
+            // A long-running turn can continue for minutes after a commit.
+            // Refresh from SQLite, not the tool's possibly truncated summaries.
+            const projectId = get().loadedProjectId;
+            if (projectId && !persistTimer && output.action !== "backup") {
+              void Promise.all([persistQueue, relationPersistQueue]).then(() => {
+                if (!disposed && !persistTimer && get().loadedProjectId === projectId) {
+                  return get().load(projectId, { quiet: true });
+                }
+              }).catch(() => { /* Pending edits failed: keep the local copy. */ });
+            }
           } else if (result.name === "LiteratureLibraryUpsert") {
             log("ok", LITERATURE_COPY[useStore.getState().language].store.agentRefreshedDatabase(Number(output.merged ?? 0)));
           } else if (result.name === "LiteraturePdfDownload") {
@@ -2304,8 +2344,8 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
       );
 
       register(
-        onChatDone(() => {
-          if (disposed) return;
+        onChatDone((event) => {
+          if (disposed || (event?.projectId && event.projectId !== get().loadedProjectId)) return;
           const touched = agentTouchedLibrary;
           agentTouchedLibrary = false;
           // A pending UI save means fresh local edits; let them win this round.
@@ -2313,7 +2353,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
           const projectId = get().loadedProjectId;
           if (!projectId) return;
           const before = get().library.papers.length;
-          set({ loaded: false });
+          // Keep the current list interactive while checking for external writes.
           void get()
             .load(projectId, { quiet: true })
             .then(() => {
@@ -2557,15 +2597,8 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
           ...(library.trash ?? []).filter((paper) => !targets.has(paper.id)),
           ...library.papers.filter((paper) => targets.has(paper.id)),
         ],
-        reviewTasks: library.reviewTasks.map((task) => ({
-          ...task,
-          suggestions: task.suggestions
-            .map((suggestion) => ({
-              ...suggestion,
-              basisPaperIds: suggestion.basisPaperIds.filter((id) => !targets.has(id)),
-            }))
-            .filter((suggestion) => suggestion.basisPaperIds.length > 0),
-        })),
+        // Suggestions are historical provenance. Do not erase their paper
+        // links on a reversible move (including an immediate undo).
       }));
       // Logged without opening the activity panel: the library shows its own
       // undo notice, and an expanding panel would shift the list under it.
@@ -2621,6 +2654,7 @@ export const useLiteratureStore = create<LiteratureState>((set, get) => {
           persistedLibrary = next;
           persistedLibraryProjectId = projectId;
           set({ library: next, error: null });
+          await refreshLibraryModel(projectId);
         } else {
           await get().load(projectId, { quiet: true });
         }
@@ -3881,6 +3915,7 @@ export const resetLiteratureStore = () => {
   persistedLibraryProjectId = null;
   persistQueue = Promise.resolve();
   loadGeneration += 1;
+  modelGeneration += 1;
   relationPersistQueue = Promise.resolve();
   detachedLibraries.clear();
   useLiteratureStore.setState({

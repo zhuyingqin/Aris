@@ -5,6 +5,39 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 
+/// A ToolSearch expansion already changed the schema array on the last
+/// request. Do not invalidate the same history again on the next turn by
+/// enumerating a different deferred subset. Never reuse an old permission set.
+pub(super) fn tool_directory(
+    plan: &aris_chat::ToolRoutingPlan,
+    turn: Option<&Turn>,
+) -> Option<String> {
+    fn render(label: &str, names: &BTreeSet<String>) -> Option<String> {
+        (!names.is_empty()).then(|| {
+            format!(
+                "{label}: {}.",
+                names
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+    }
+    if let Some(mut window) = turn.and_then(|t| t.window.lock().ok()) {
+        if window.cache_scope.is_some() && plan.catalog_names.contains("ToolSearch") {
+            // Don't repeat every visible name. Only list tools that have
+            // needed discovery at least once in this window.
+            window.directory.extend(plan.deferred_names.iter().cloned());
+            window
+                .directory
+                .retain(|name| plan.catalog_names.contains(name));
+            return render("Discoverable tools (some already visible; request missing definitions via ToolSearch)", &window.directory);
+        }
+    }
+    render("Other catalog tools (request missing definitions via ToolSearch)", &plan.deferred_names)
+}
+
 #[derive(Default)]
 struct Window {
     key: String,
@@ -19,7 +52,9 @@ struct Window {
     schemas: Option<BTreeSet<String>>,
     table_system: bool,
     order: Vec<String>,
+    directory: BTreeSet<String>,
     skills: Option<String>,
+    catalog_anchor: Option<runtime::CatalogAnchor>,
     prefixes: HashMap<(String, bool), Prefix>,
 }
 
@@ -76,6 +111,9 @@ impl Turn {
         self.window = shared.clone();
         // Manual and preflight compactions happen outside the turn client.
         // A compaction observed inside a turn already advanced this counter.
+        if generation != window.generation {
+            window.catalog_anchor = None;
+        }
         window.pending_compactions += generation - window.generation;
         window.generation = generation;
         if generation != window.catalog_generation {
@@ -92,21 +130,33 @@ impl Turn {
         window.schemas.clone()
     }
 
+    pub fn take_catalog_anchor(&self) -> Option<runtime::CatalogAnchor> {
+        self.window.lock().ok()?.catalog_anchor.take()
+    }
+
+    pub fn save_catalog_anchor(&self, anchor: Option<runtime::CatalogAnchor>) {
+        if let Ok(mut window) = self.window.lock() {
+            window.catalog_anchor = anchor;
+        }
+    }
+
     pub fn cache_scope(&self) -> Option<u128> {
         self.window.lock().ok()?.cache_scope
     }
 
     pub fn compacted(&self) {
         if let Ok(mut window) = self.window.lock() {
+            window.catalog_anchor = None;
             window.generation += 1;
             window.pending_compactions += 1;
         }
     }
 
-    pub fn order_catalog(&self, specs: &mut [aris_chat::ChatToolSpec], active: &BTreeSet<String>) {
-        if let Ok(window) = self.window.lock() {
-            aris_chat::efficiency::order_for_cache(specs, &window.order, active);
-        }
+    pub fn schema_order(&self) -> Vec<String> {
+        self.window
+            .lock()
+            .map(|window| window.order.clone())
+            .unwrap_or_default()
     }
 
     pub fn allow_table_system(&self) -> bool {
@@ -117,6 +167,11 @@ impl Turn {
 
     pub fn save(&self, names: &BTreeSet<String>, selected: &BTreeSet<String>, table_system: bool) {
         if let Ok(mut window) = self.window.lock() {
+            // A turn cancelled before its first routed request did not publish
+            // a replacement catalog. Keep the last observed wire baseline.
+            if self.sent_order.is_empty() && !window.order.is_empty() {
+                return;
+            }
             let previous = window.schemas.replace(names.clone()).unwrap_or_default();
             window.selected.retain(|name| names.contains(name));
             window
@@ -266,6 +321,100 @@ impl Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_window_directory_tracks_authorization_not_schema_visibility() {
+        let mut plan = aris_chat::route_chat_tools("", &[], aris_chat::ToolRoutingMode::Active);
+        plan.catalog_names =
+            BTreeSet::from(["ToolSearch".into(), "read_file".into(), "edit_file".into()]);
+        plan.active_names = BTreeSet::from(["ToolSearch".into(), "read_file".into()]);
+        plan.deferred_names = BTreeSet::from(["edit_file".into()]);
+        let mut turn = Turn::default();
+        let id = "token-window-directory";
+        turn.begin(id, "same".into(), 0, true);
+        let before = tool_directory(&plan, Some(&turn)).unwrap();
+        assert!(!before.contains("read_file"));
+        assert!(before.contains("edit_file"));
+        assert!(!tool_directory(&plan, None).unwrap().contains("read_file"));
+        plan.active_names.insert("edit_file".into());
+        plan.deferred_names.clear();
+        let mut next = Turn::default();
+        next.begin(id, "same".into(), 0, true);
+        assert_eq!(tool_directory(&plan, Some(&next)).unwrap(), before);
+        assert!(tool_directory(&plan, None).is_none());
+        plan.active_names.remove("edit_file");
+        plan.catalog_names.remove("edit_file");
+        assert!(tool_directory(&plan, Some(&next)).is_none());
+        forget(id);
+    }
+
+    #[test]
+    fn token_window_catalog_replay_is_append_only_until_the_window_changes() {
+        struct Probe(Arc<Mutex<Turn>>);
+        impl runtime::ApiClient for Probe {
+            fn stream(
+                &mut self,
+                request: runtime::ApiRequest,
+            ) -> Result<Vec<runtime::AssistantEvent>, runtime::RuntimeError> {
+                let messages: Vec<_> = request
+                    .messages
+                    .iter()
+                    .map(|m| {
+                        let content: Vec<_> = m
+                            .blocks
+                            .iter()
+                            .filter_map(|b| match b {
+                                runtime::ContentBlock::Text { text } => Some(text),
+                                _ => None,
+                            })
+                            .collect();
+                        json!({"role":format!("{:?}", m.role),"content":content})
+                    })
+                    .collect();
+                let mut turn = self.0.lock().unwrap();
+                turn.send(
+                    "chat",
+                    &json!({"messages":messages,"tools":[{"name":"ToolSearch"}]}),
+                );
+                turn.finish(true, None);
+                Ok(vec![
+                    runtime::AssistantEvent::TextDelta("ok".into()),
+                    runtime::AssistantEvent::MessageStop,
+                ])
+            }
+        }
+        let id = "token-window-catalog-replay";
+        let mut session = runtime::Session::new();
+        for (key, expected) in [
+            ("same", "initial"),
+            ("same", "append"),
+            ("other", "initial"),
+        ] {
+            let mut turn = Turn::default();
+            turn.begin(id, key.into(), 0, true);
+            let prior = turn.take_catalog_anchor();
+            assert_eq!(prior.is_some(), expected == "append");
+            let turn = Arc::new(Mutex::new(turn));
+            let mut client = runtime::ConversationRuntime::new(
+                session,
+                Probe(turn.clone()),
+                runtime::StaticToolExecutor::new(),
+                runtime::PermissionPolicy::new(runtime::PermissionMode::ReadOnly),
+                vec![],
+            );
+            client.set_catalog_context(
+                runtime::render_pack_skill_briefs(&["writing".into()]),
+                prior,
+            );
+            client.run_turn("continue", None).unwrap();
+            let turn = turn.lock().unwrap();
+            turn.save_catalog_anchor(client.catalog_anchor());
+            assert_eq!(turn.report()["attempts"][0]["estimate"]["change"], expected);
+            session = client.into_session();
+            assert!(session.messages.iter().all(|m| m.blocks.len() == 1));
+        }
+        forget(id);
+    }
 
     #[test]
     fn token_window_compaction_preserves_only_the_actual_prefix() {
@@ -476,6 +625,13 @@ mod tests {
             ["read_files", "ToolSearch"]
         );
         assert!(!turn.report().to_string().contains("read_files"));
+        let unsent = BTreeSet::from(["ToolSearch".into(), "write_file".into()]);
+        next.save(&unsent, &unsent, true);
+        let mut retry = Turn::default();
+        let prior = retry.begin(id, "permission-a".into(), 1, true).unwrap();
+        assert!(prior.contains("read_files") && !prior.contains("write_file"));
+        assert_eq!(retry.schema_order(), ["read_files", "ToolSearch"]);
+        assert!(!retry.allow_table_system());
         assert!(next
             .begin("token-window-other", "permission-a".into(), 1, true)
             .is_none());

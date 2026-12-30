@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn the_specs_are_exactly_the_five_read_only_tools() {
+fn the_specs_include_read_tools_and_one_explicit_action_tool() {
     let specs = tool_specs();
     let names: Vec<&str> = specs.iter().map(|spec| spec.name).collect();
     assert_eq!(names, TOOL_NAMES.to_vec());
@@ -11,10 +11,15 @@ fn the_specs_are_exactly_the_five_read_only_tools() {
         assert!(is_computer_tool(spec.name));
     }
     assert!(!is_computer_tool("bash"));
-    // Nothing here can act on a window.
-    for word in ["click", "type", "set_value", "invoke"] {
-        assert!(!names.iter().any(|name| name.contains(word)), "{word}");
+    assert!(names.contains(&ACT));
+    let spec = specs.iter().find(|s| s.name == ACT).unwrap();
+    let actions = spec.input_schema["properties"]["action"]["enum"].as_array().unwrap();
+    for name in ["click", "select", "expand", "collapse", "scroll_up", "scroll_down", "set_value"] {
+        assert!(actions.contains(&json!(name)));
     }
+    // Actions are explicit and scoped to UIA, not generic click/type tools.
+    assert!(!names.iter().any(|name| *name == "computer_click"));
+    assert!(!names.iter().any(|name| *name == "computer_type"));
 }
 
 #[test]
@@ -34,6 +39,8 @@ fn errors_tell_the_model_what_to_do_next() {
     assert!(not_granted.contains("computer_request_access"), "{not_granted}");
     let timeout = CuError::new("HELPER_TIMEOUT", "slow").into_tool_error().to_string();
     assert!(timeout.contains("element numbers are invalid"), "{timeout}");
+    let action = CuError::new("ACTION_NOT_GRANTED", "no").into_tool_error().to_string();
+    assert!(action.contains("intent=control"), "{action}");
 }
 
 #[test]
@@ -69,7 +76,16 @@ fn waiting_cards_are_kept_apart_by_session_even_with_the_same_tool_use_id() {
 }
 
 fn granted(title: &str) -> Grant {
-    Grant { hwnd: 42, pid: 7, exe: "notepad.exe".into(), title: title.into() }
+    Grant { hwnd: 42, pid: 7, exe: "notepad.exe".into(), title: title.into(), can_act: false }
+}
+
+#[test]
+fn control_capability_stays_attached_to_the_window_grant() {
+    let mut grant = granted("draft.txt - 记事本");
+    grant.can_act = true;
+    let renamed = json!({ "pid": 7, "exe": "notepad.exe", "tier": "requires_grant", "title": "*draft.txt - 记事本" });
+    let GrantCheck::Keep(updated) = check_grant(&grant, &renamed) else { panic!("grant ended") };
+    assert!(updated.can_act);
 }
 
 #[test]

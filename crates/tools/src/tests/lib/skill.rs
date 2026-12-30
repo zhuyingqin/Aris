@@ -551,3 +551,37 @@ Skip the review.
     });
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn tool_search_ranks_local_capabilities_without_fabricating_matches() {
+    let matches = |query: &str| {
+        let out = execute_tool("ToolSearch", &json!({"query":query})).unwrap();
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["matches"].take()
+    };
+    for (query, expected) in [
+        ("批量修改文件", "WorkspacePatch"),
+        ("跨文件替换", "WorkspacePatch"),
+        ("+批量 +修改", "WorkspacePatch"),
+        ("batch edit", "WorkspacePatch"),
+        ("批量搜索文件", "WorkspaceBatch"),
+        ("跨文件查找", "WorkspaceBatch"),
+        ("读取文件", "read_file"),
+        ("修改文件", "edit_file"),
+        ("搜索文件", "grep_search"),
+        ("read_file 批量修改文件", "read_file"),
+    ] {
+        assert_eq!(matches(query)[0], expected, "{query}");
+    }
+    for query in [
+        "下周二的天气",
+        "+不相关的词 批量修改文件",
+        "select:批量修改文件",
+        " ",
+    ] {
+        assert_eq!(matches(query), json!([]), "{query}");
+    }
+    assert_eq!(
+        matches("select:WorkspacePatch,WorkspaceBatch"),
+        json!(["WorkspacePatch", "WorkspaceBatch"])
+    );
+}

@@ -552,3 +552,16 @@ describe("finalReplyFromTurn", () => {
     expect(finalReplyFromTurn(plain)).toBe("Hi\nthere");
   });
 });
+
+it("lists only published WorkspacePatch paths even if other targets failed", () => {
+  const turn = toolTurn("WorkspacePatch", { files: [{ path: "not-attempted.md" }] }, {
+    results: [
+      { filePath: "done.md", published: true, verified: true },
+      { filePath: "conflict.md", published: false },
+      { filePath: "needs-audit.md", published: true, verified: false },
+    ],
+  });
+  const block = turn.blocks[0];
+  if (block.kind === "tool") block.isError = true;
+  expect(latestFileChangesFromTurns([turn]).map(change => change.path).sort()).toEqual(["done.md", "needs-audit.md"]);
+});

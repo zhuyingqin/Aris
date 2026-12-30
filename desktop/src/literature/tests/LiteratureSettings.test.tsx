@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { previewAttachmentName } from "./LiteratureSettings";
+import { previewAttachmentName } from "../LiteratureSettings";
 
 const SAMPLE = {
   creator: "Sutton",

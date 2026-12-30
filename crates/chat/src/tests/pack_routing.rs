@@ -31,39 +31,129 @@ use runtime::PermissionMode;
 /// matter to routing.
 pub(super) const FULL_DESKTOP_CATALOG: &[&str] = &[
     // tools::mvp_tool_specs
-    "bash", "read_file", "read_docx", "edit_docx", "export_docx", "format_docx",
-    "edit_docx_structure", "remove_odt_highlight", "read_odt", "delete_docx_paragraphs",
-    "export_docx_pdf", "render_docx", "read_files", "ReadMediaFile", "read_pdf_pages",
-    "WorkspaceLayout", "write_file", "write_files", "append_file", "begin_large_write",
-    "append_write_chunk", "commit_large_write", "abort_large_write", "edit_file", "multi_edit",
-    "change_list", "change_get", "change_revert", "glob_search", "grep_search", "memory",
-    "session_search", "WebFetch", "WebSearch", "LiteratureSearch", "RetrievalPlan",
-    "RetrievalCorpusSeal", "RetrievalEvidence", "RetrievalLedger", "LiteratureCitations",
-    "LiteratureSearchProtocolCreate", "LiteratureSearchPreview", "LiteratureSearchExecute",
-    "LiteratureLibraryUpsert", "LiteraturePdfDownload", "LiteratureBrowserDownloadTask",
-    "LibraryRetrieve", "KnowledgeSearch", "KnowledgeUpsert", "LaTeXCompile", "LaTeXRender",
-    "NotebookExecute", "NotebookKernel", "NotebookRun", "NotebookSweep", "TodoWrite",
-    "LlmReview", "Skill", "ToolSearch", "NotebookEdit", "Sleep", "SendUserMessage", "Config",
-    "StructuredOutput", "REPL", "PowerShell",
+    "bash",
+    "read_file",
+    "read_docx",
+    "edit_docx",
+    "export_docx",
+    "format_docx",
+    "edit_docx_structure",
+    "remove_odt_highlight",
+    "read_odt",
+    "delete_docx_paragraphs",
+    "export_docx_pdf",
+    "render_docx",
+    "read_files",
+    "ReadMediaFile",
+    "read_pdf_pages",
+    "WorkspaceLayout",
+    "write_file",
+    "write_files",
+    "append_file",
+    "begin_large_write",
+    "append_write_chunk",
+    "commit_large_write",
+    "abort_large_write",
+    "edit_file",
+    "multi_edit",
+    "change_list",
+    "change_get",
+    "change_revert",
+    "glob_search",
+    "grep_search",
+    "memory",
+    "session_search",
+    "WebFetch",
+    "WebSearch",
+    "LiteratureSearch",
+    "RetrievalPlan",
+    "RetrievalCorpusSeal",
+    "RetrievalEvidence",
+    "RetrievalLedger",
+    "LiteratureCitations",
+    "LiteratureSearchProtocolCreate",
+    "LiteratureSearchPreview",
+    "LiteratureSearchExecute",
+    "LiteratureLibraryQuery",
+    "LiteratureLibraryManage",
+    "LiteratureLibraryUpsert",
+    "LiteraturePdfDownload",
+    "LiteratureBrowserDownloadTask",
+    "LibraryRetrieve",
+    "KnowledgeSearch",
+    "KnowledgeUpsert",
+    "LaTeXCompile",
+    "LaTeXRender",
+    "NotebookExecute",
+    "NotebookKernel",
+    "NotebookRun",
+    "NotebookSweep",
+    "TodoWrite",
+    "LlmReview",
+    "Skill",
+    "ToolSearch",
+    "NotebookEdit",
+    "Sleep",
+    "SendUserMessage",
+    "Config",
+    "StructuredOutput",
+    "REPL",
+    "PowerShell",
     // collaboration
-    "spawn_agent", "send_message", "followup_task", "wait_agent", "list_agents",
+    "spawn_agent",
+    "send_message",
+    "followup_task",
+    "wait_agent",
+    "list_agents",
     "interrupt_agent",
     // desktop: official plugins
-    "mail_accounts", "mail_folders", "mail_search", "mail_read", "mail_send", "mail_mark",
-    "mail_move", "mail_literature_catch_up", "team_status", "team_assign", "team_report",
-    "team_check", "team_acknowledge", "team_remember", "cluster_status", "cluster_run",
-    "cluster_wait", "cluster_cancel",
+    "mail_accounts",
+    "mail_folders",
+    "mail_search",
+    "mail_read",
+    "mail_send",
+    "mail_mark",
+    "mail_move",
+    "mail_literature_catch_up",
+    "team_status",
+    "team_assign",
+    "team_report",
+    "team_check",
+    "team_acknowledge",
+    "team_remember",
+    "cluster_status",
+    "cluster_run",
+    "cluster_wait",
+    "cluster_cancel",
     // desktop: core and integrations
-    "AskUserQuestion", "ProjectEvidenceSearch", "PluginManager", "PluginPanel",
-    "ScheduleCreate", "ScheduleList", "ScheduleView", "ScheduleEdit", "JobStart", "JobStatus",
-    "JobControl", "JobItemResult", "ComputeNodes", "ComputeJobSubmit", "SomniImage",
-    "ChatGptWebImage", "ChatGptWebConsult",
+    "AskUserQuestion",
+    "ProjectEvidenceSearch",
+    "PluginManager",
+    "PluginPanel",
+    "ScheduleCreate",
+    "ScheduleList",
+    "ScheduleView",
+    "ScheduleEdit",
+    "JobStart",
+    "JobStatus",
+    "JobControl",
+    "JobItemResult",
+    "ComputeNodes",
+    "ComputeJobSubmit",
+    "SomniImage",
+    "ChatGptWebImage",
+    "ChatGptWebConsult",
     // MCP: a browser server
-    "mcp__playwright__browser_navigate", "mcp__playwright__browser_snapshot",
-    "mcp__playwright__browser_click", "mcp__playwright__browser_evaluate",
-    "mcp__playwright__browser_type", "mcp__playwright__browser_fill_form",
-    "mcp__playwright__browser_take_screenshot", "mcp__playwright__browser_wait_for",
-    "mcp__playwright__browser_press_key", "mcp__playwright__browser_resize",
+    "mcp__playwright__browser_navigate",
+    "mcp__playwright__browser_snapshot",
+    "mcp__playwright__browser_click",
+    "mcp__playwright__browser_evaluate",
+    "mcp__playwright__browser_type",
+    "mcp__playwright__browser_fill_form",
+    "mcp__playwright__browser_take_screenshot",
+    "mcp__playwright__browser_wait_for",
+    "mcp__playwright__browser_press_key",
+    "mcp__playwright__browser_resize",
     // MCP: an approved user plugin (journal advisor 0.7.1)
     "mcp__p5b38a2e3_elsevier__elsevier_journal_search",
     "mcp__p5b38a2e3_elsevier__elsevier_journal_lookup",
@@ -141,12 +231,20 @@ fn render_plan(prompt: &str, plan: &ToolRoutingPlan) -> String {
     let _ = writeln!(
         block,
         "active: {}",
-        plan.active_names.iter().cloned().collect::<Vec<_>>().join(", ")
+        plan.active_names
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     let _ = writeln!(
         block,
         "pinned: {}",
-        plan.pinned_names.iter().cloned().collect::<Vec<_>>().join(", ")
+        plan.pinned_names
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     block
 }
@@ -218,7 +316,13 @@ pub(super) struct EvalCase {
 fn strings(value: &Value) -> Vec<String> {
     value
         .as_array()
-        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -240,7 +344,11 @@ pub(super) fn load_eval() -> (Vec<EvalCase>, u32, u32) {
             source: case["source"].as_str().expect("source").to_string(),
         })
         .collect();
-    (cases, permille("tool_hits_permille"), permille("skill_hits_permille"))
+    (
+        cases,
+        permille("tool_hits_permille"),
+        permille("skill_hits_permille"),
+    )
 }
 
 /// The journal advisor's `agent.json` as the plugin store turns it into a
@@ -360,9 +468,17 @@ fn eval_cases_name_only_known_tools_and_skills() {
             case.request,
             case.source
         );
-        assert!(!case.tools.is_empty() || !case.skills.is_empty(), "{}", case.request);
+        assert!(
+            !case.tools.is_empty() || !case.skills.is_empty(),
+            "{}",
+            case.request
+        );
         for tool in &case.tools {
-            assert!(known_tools.contains(tool), "unknown tool {tool} in {}", case.request);
+            assert!(
+                known_tools.contains(tool),
+                "unknown tool {tool} in {}",
+                case.request
+            );
         }
         for skill in &case.skills {
             assert!(
@@ -400,12 +516,36 @@ fn eval_hit_rates_do_not_fall_below_the_baseline() {
         .iter()
         .filter(|(case, skill)| skill_described(&route_with_packs(&case.request), skill))
         .count();
-    println!("session cases: {described}/{} skills described", session_skills.len());
+    println!(
+        "session cases: {described}/{} skills described",
+        session_skills.len()
+    );
     for miss in &misses {
         println!("  miss: {miss}");
     }
-    assert!(tools >= tool_baseline, "tool hits {tools}‰ < baseline {tool_baseline}‰\n{}", misses.join("\n"));
-    assert!(skills >= skill_baseline, "skill hits {skills}‰ < baseline {skill_baseline}‰\n{}", misses.join("\n"));
+    assert!(
+        tools >= tool_baseline,
+        "tool hits {tools}‰ < baseline {tool_baseline}‰\n{}",
+        misses.join("\n")
+    );
+    assert!(
+        skills >= skill_baseline,
+        "skill hits {skills}‰ < baseline {skill_baseline}‰\n{}",
+        misses.join("\n")
+    );
+}
+
+#[test]
+fn library_cleanup_exposes_reversible_management_on_the_first_turn() {
+    let plan = route_with_packs("把选中的文献批量移到回收站");
+    assert!(
+        plan.active_names.contains("LiteratureLibraryQuery"),
+        "{plan:?}"
+    );
+    assert!(
+        plan.active_names.contains("LiteratureLibraryManage"),
+        "{plan:?}"
+    );
 }
 
 #[test]
@@ -433,8 +573,14 @@ fn a_connected_user_plugin_is_switched_on_by_its_own_words() {
 
     // A request that is not about journals leaves it on standby.
     let other = route_with_packs("修复登录页的样式问题");
-    assert!(other.packs.iter().all(|pack| pack.id != "@local/journal-advisor"));
-    assert!(other.active_names.iter().all(|name| !name.contains("elsevier")));
+    assert!(other
+        .packs
+        .iter()
+        .all(|pack| pack.id != "@local/journal-advisor"));
+    assert!(other
+        .active_names
+        .iter()
+        .all(|name| !name.contains("elsevier")));
 }
 
 #[test]
@@ -477,11 +623,17 @@ fn a_pack_only_carried_from_a_recent_turn_brings_no_new_tools() {
         .expect("carried pack");
     assert_eq!(pack.source, PackSource::Carried);
     // The tool it used stays; its other tools do not join and re-cut the array.
-    assert!(plan.active_names.contains("mcp__p5b38a2e3_elsevier__elsevier_journal_search"));
-    assert!(!plan.active_names.contains("mcp__p5b38a2e3_elsevier__elsevier_journal_lookup"));
+    assert!(plan
+        .active_names
+        .contains("mcp__p5b38a2e3_elsevier__elsevier_journal_search"));
+    assert!(!plan
+        .active_names
+        .contains("mcp__p5b38a2e3_elsevier__elsevier_journal_lookup"));
 
     // A skill used recently keeps its pack on as well.
-    let skills = ["elsevier-journal-advice".to_string()].into_iter().collect::<BTreeSet<_>>();
+    let skills = ["elsevier-journal-advice".to_string()]
+        .into_iter()
+        .collect::<BTreeSet<_>>();
     let plan = route_chat_tools_with_packs(
         "再看看第二个",
         &catalog,
@@ -511,15 +663,32 @@ fn at_most_three_packs_switch_on_and_the_weakest_signal_yields() {
         &connected_packs(),
         &BTreeSet::new(),
     );
-    assert_eq!(plan.packs.len(), super::MAX_ACTIVE_PACKS, "{:?}", plan.packs);
-    assert!(plan.packs.iter().all(|pack| pack.source == PackSource::Keyword), "{:?}", plan.packs);
+    assert_eq!(
+        plan.packs.len(),
+        super::MAX_ACTIVE_PACKS,
+        "{:?}",
+        plan.packs
+    );
+    assert!(
+        plan.packs
+            .iter()
+            .all(|pack| pack.source == PackSource::Keyword),
+        "{:?}",
+        plan.packs
+    );
     assert!(plan.active_names.len() <= super::MAX_ACTIVE_TOOLS);
 }
 
 #[test]
 fn office_visual_views_are_routed_without_a_new_global_tool() {
-    for prompt in ["看图 [Attached file: .somniq/uploads/答辩.pptx]", "检查报告.docx的排版"] {
-        assert!(tool_hit(&route_with_packs(prompt), "read_pdf_pages"), "{prompt}");
+    for prompt in [
+        "看图 [Attached file: .somniq/uploads/答辩.pptx]",
+        "检查报告.docx的排版",
+    ] {
+        assert!(
+            tool_hit(&route_with_packs(prompt), "read_pdf_pages"),
+            "{prompt}"
+        );
     }
     assert!(!tool_hit(&route_with_packs("你好"), "read_pdf_pages"));
 }

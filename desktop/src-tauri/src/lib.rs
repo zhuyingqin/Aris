@@ -861,7 +861,8 @@ pub fn run() {
             spawn_autorun_prompt(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let dispatch: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(tauri::generate_handler![
             updater::app_update_check,
             updater::app_update_download_and_install,
             open_chat_companion,
@@ -872,6 +873,7 @@ pub fn run() {
             screenshot::screenshot_cancel,
             screenshot::screenshot_attach,
             screenshot::screenshot_copy,
+            screenshot::screenshot_scroll_capture,
             screenshot::screenshot_pin,
             screenshot::screenshot_pin_image,
             screenshot::screenshot_pin_ready,
@@ -1094,6 +1096,7 @@ pub fn run() {
             oracle_web::oracle_web_account_model_set,
             oracle_web::oracle_web_account_remove,
             oracle_web::oracle_web_role_set,
+            mail::vault::vault_manage,
             mail::mail_accounts_get,
             mail::mail_connect,
             mail::mail_autoconfig,
@@ -1124,6 +1127,7 @@ pub fn run() {
             literature::literature_update_relations,
             literature::literature_update_item,
             literature::literature_create_item,
+            literature::literature_trash_items,
             literature::literature_restore_items,
             literature::literature_permanently_delete_items,
             literature::literature_storage_status,
@@ -1289,7 +1293,16 @@ pub fn run() {
             typeset_state::typeset_project_settings_read,
             typeset_state::typeset_project_settings_write,
             typeset_state::typeset_revision_blob_text,
-        ])
+            ]);
+            // External account windows never get the app's native command surface.
+            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                if invoke.message.webview_ref().label().starts_with("account-site-") {
+                    invoke.resolver.reject("Website windows cannot call desktop commands");
+                    return true;
+                }
+                dispatch(invoke)
+            }
+        })
         .build(app_context())
         .expect("error while building SomniQ Studio")
         .run(|app_handle, event| {

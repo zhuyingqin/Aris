@@ -15,6 +15,7 @@ import {
 } from "../api/tauri";
 import type { Language } from "../store";
 import { tr } from "../language";
+import { notifyReviewPreferenceUpdated, onReviewPreferenceUpdated } from "../modelEvents";
 import { SvgIcon } from "../SvgIcon";
 import { subscribeGitWorkspaceStatus } from "../git/workspaceStatusEvents";
 import ChatImagePreview from "./ChatImagePreview";
@@ -81,8 +82,13 @@ export function useProjectBrief(projectId?: string | null) {
   }, [id, refresh]);
 
   useEffect(() => {
-    if (!isTauri()) return;
     let active = true;
+    const unsubscribe = onReviewPreferenceUpdated((enabled) => {
+      active = false; // A confirmed change supersedes an older configGet.
+      setReviewEnabledState(enabled);
+      setReviewError(null);
+    });
+    if (!isTauri()) return unsubscribe;
     void configGet()
       .then((config) => {
         if (active) setReviewEnabledState(config.reviewEnabled === true);
@@ -92,6 +98,7 @@ export function useProjectBrief(projectId?: string | null) {
       });
     return () => {
       active = false;
+      unsubscribe();
     };
   }, []);
 
@@ -126,14 +133,9 @@ export function useProjectBrief(projectId?: string | null) {
   const setReviewEnabled = useCallback(async (enabled: boolean) => {
     setReviewSaving(true);
     setReviewError(null);
-    if (!isTauri()) {
-      setReviewEnabledState(enabled);
-      setReviewSaving(false);
-      return;
-    }
     try {
-      const config = await configSet({ reviewEnabled: enabled });
-      setReviewEnabledState(config.reviewEnabled !== false);
+      const confirmed = isTauri() ? (await configSet({ reviewEnabled: enabled })).reviewEnabled : enabled;
+      notifyReviewPreferenceUpdated(confirmed);
     } catch (error) {
       setReviewError(String(error));
     } finally {
@@ -233,7 +235,7 @@ const COPY = {
     reviewOn: "已开启",
     reviewOff: "已关闭",
     reviewToggle: "切换自动审核",
-    reviewHintOn: "实质性任务完成后由独立 Reviewer 核验",
+    reviewHintOn: "仅当执行模型判断有必要时，由独立 Reviewer 核对是否按要求完成",
     reviewHintOff: "后续聊天将跳过自动 Reviewer",
     context: "本对话上下文",
     contextShort: "上下文",
@@ -255,7 +257,7 @@ const COPY = {
     reviewOn: "On",
     reviewOff: "Off",
     reviewToggle: "Toggle automatic review",
-    reviewHintOn: "An independent Reviewer checks substantive completed work",
+    reviewHintOn: "The Executor requests an independent check against your requirements only when needed",
     reviewHintOff: "Future chat turns will skip the automatic Reviewer",
     context: "This chat's context",
     contextShort: "Context",
@@ -277,7 +279,7 @@ const COPY = {
     reviewOn: "Activada",
     reviewOff: "Desactivada",
     reviewToggle: "Activar o desactivar la revisión automática",
-    reviewHintOn: "Un Revisor independiente verifica el trabajo sustantivo completado",
+    reviewHintOn: "El Ejecutor solicita una revisión independiente de los requisitos solo cuando es necesario",
     reviewHintOff: "Los próximos turnos del chat omitirán el Revisor automático",
     context: "Contexto de este chat",
     contextShort: "Contexto",
@@ -395,10 +397,8 @@ function Disclosure({ open, onToggle, className, children }: {
  * The summary answers two questions: what is this project doing now, and does
  * anything need me. Live items that may need the user (drift, running
  * processes, agents, image assist) come first and only when present; then the
- * current focus; then one combined goal section. Detail that was always open
- * before (related work, success criteria, recent progress, reviewer coverage)
- * is one click or one hover away. The repository state is not repeated here:
- * the window header's Git menu already shows it.
+ * current focus and goal. Show the supporting detail on first open; users
+ * can fold related work and milestone details independently.
  */
 export default function ProjectBriefCard({
   brief,
@@ -483,8 +483,8 @@ export default function ProjectBriefCard({
       noGoal: "SomniQ está identificando el objetivo a largo plazo de este proyecto a partir de tus conversaciones.",
       noCriteria: "No hay criterios de éxito verificables registrados",
     });
-  const [relatedOpen, setRelatedOpen] = useState(false);
-  const [milestoneOpen, setMilestoneOpen] = useState(false);
+  const [relatedOpen, setRelatedOpen] = useState(true);
+  const [milestoneOpen, setMilestoneOpen] = useState(true);
   const intent = brief?.intent ?? null;
   const activity = brief?.activity ?? null;
   const milestone = brief?.goal ?? null;
@@ -671,12 +671,11 @@ export default function ProjectBriefCard({
           <div className="project-brief-row project-brief-activity">
             <RowIcon kind="status" />
             <div>
-              <span
-                title={`${labels.reviewCoverage(activity.conversationCount, activity.questionCount ?? 0, activity.messageCount)}\n${activity.reviewer} · ${activity.reviewedAt}`}
-              >
-                {labels.coreFocus}
-              </span>
-              <p title={activity.coreFocus}>{activity.coreFocus}</p>
+              <span>{labels.coreFocus}</span>
+              <p>{activity.coreFocus}</p>
+              <small className="project-brief-coverage" title={`${activity.reviewer} · ${activity.reviewedAt}`}>
+                {labels.reviewCoverage(activity.conversationCount, activity.questionCount ?? 0, activity.messageCount)}
+              </small>
               {activity.relatedWork.length > 0 && (
                 <>
                   <Disclosure open={relatedOpen} onToggle={() => setRelatedOpen((open) => !open)}>
@@ -719,7 +718,7 @@ export default function ProjectBriefCard({
                     className="project-brief-milestone"
                   >
                     <small className="project-brief-milestone-label">{labels.milestone}</small>
-                    <span className="project-brief-milestone-text">{milestone.objective}</span>
+                    {!milestoneOpen && <span className="project-brief-milestone-text">{milestone.objective}</span>}
                     {milestone.successCriteria.length > 0 && (
                       <small className={`project-brief-milestone-progress${verifiedCriteria === milestone.successCriteria.length ? " done" : ""}`}>
                         {labels.criteriaProgress(verifiedCriteria, milestone.successCriteria.length)}
@@ -729,6 +728,12 @@ export default function ProjectBriefCard({
                   {milestoneOpen && (
                     <div className="project-brief-milestone-details">
                       <p className="project-brief-milestone-objective">{milestone.objective}</p>
+                      {milestone.recentStatus && (
+                        <>
+                          <span className="project-brief-related-label">{labels.status}</span>
+                          <p>{milestone.recentStatus}</p>
+                        </>
+                      )}
                       <span className="project-brief-related-label">{copy.criteria}</span>
                       {milestone.successCriteria.length > 0 ? (
                         <ul className="project-brief-criteria">
@@ -746,8 +751,6 @@ export default function ProjectBriefCard({
                       ) : (
                         <p>{labels.noCriteria}</p>
                       )}
-                      <span className="project-brief-related-label">{labels.status}</span>
-                      <p title={milestone.recentStatus}>{milestone.recentStatus}</p>
                     </div>
                   )}
                 </>

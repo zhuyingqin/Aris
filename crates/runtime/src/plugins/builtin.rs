@@ -141,6 +141,8 @@ const LITERATURE_TOOLS: &[BuiltinTool] = &[
     tool("LiteratureSearchProtocolCreate"),
     tool("LiteratureSearchPreview"),
     search_tool("LiteratureSearchExecute"),
+    tool("LiteratureLibraryQuery"),
+    tool("LiteratureLibraryManage"),
     tool("LiteratureLibraryUpsert"),
     BuiltinTool {
         retrieval: Some(ToolRetrievalRole::Verification),
@@ -215,17 +217,19 @@ const LITERATURE_ACTIVATION: PackActivation = PackActivation {
     keywords: &[
         "research", "literature", "paper", "citation", "evidence", "search", "related work",
         "openalex", "open alex", "scopus", "arxiv", "研究", "文献", "论文", "引用", "证据", "检索",
-        "相关工作",
+        "相关工作", "回收站", "paper library", "library trash",
     ],
     // `research-lit` and `arxiv` are aliases that run `literature-search`.
     skills: &["literature-search", "literature-screen", "literature-evidence", "research-lit", "arxiv"],
     required: &["LiteratureSearch"],
     optional: &[
-        "LiteratureBrowserDownloadTask",
-        "LiteratureCitations",
+        "LiteratureLibraryQuery",
+        "LiteratureLibraryManage",
         "LiteratureLibraryUpsert",
         "LiteraturePdfDownload",
         "LiteratureSearchPreview",
+        "LiteratureCitations",
+        "LiteratureBrowserDownloadTask",
         "ProjectEvidenceSearch",
         "RetrievalCorpusSeal",
         "RetrievalEvidence",

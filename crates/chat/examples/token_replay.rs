@@ -22,6 +22,16 @@ fn names(v: &Value) -> BTreeSet<String> {
         .collect()
 }
 
+fn previous_order(v: &Value) -> Vec<String> {
+    v["previous"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
 fn catalog(v: &Value) -> Result<Value, String> {
     let specs = v["tools"]
         .as_array()
@@ -49,6 +59,14 @@ fn catalog(v: &Value) -> Result<Value, String> {
         mode: ToolRoutingMode::Active,
         profile: v["profile"].as_str().unwrap_or("core").to_owned(),
         catalog_names: all.clone(),
+        // Legacy traces do not distinguish required names from optional ones.
+        intent_names: if v["intentTools"].is_array() {
+            names(&v["intentTools"])
+        } else if v["profile"].as_str().unwrap_or("core") == "core" {
+            pinned.clone()
+        } else {
+            active.clone()
+        },
         active_names: active,
         pinned_names: pinned,
         deferred_names: BTreeSet::new(),
@@ -66,11 +84,12 @@ fn catalog(v: &Value) -> Result<Value, String> {
         estimate_text_tokens(&json!(schemas).to_string())
     };
     let before = measure(&plan.active_names);
-    efficiency::apply(
+    efficiency::apply_with_order(
         &mut plan,
         &specs,
         "",
         (!prior.is_empty()).then_some(&prior),
+        &previous_order(v),
         &carried,
         policy,
     );
@@ -161,29 +180,24 @@ fn route(v: &Value) -> Result<Value, String> {
         &prior,
     );
     let policy = efficiency::Policy::for_model(model);
+    let order = previous_order(v);
     let mut direct = false;
     if optimized {
         if !policy.shadow && !v["data"].is_null() {
             let scratch = sample_workspace(v)?;
             direct = plan.adapt_table_route(text, &specs, &scratch.0, Some(&prior), &prior);
         }
-        efficiency::apply(
+        efficiency::apply_with_order(
             &mut plan,
             &specs,
             text,
             (!prior.is_empty()).then_some(&prior),
+            &order,
             &prior,
             policy,
         );
     }
     if optimized && policy.stable_routing(&plan) {
-        let order = v["previous"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
         efficiency::order_for_cache(&mut specs, &order, &plan.active_names);
     }
     let guidance = if optimized {

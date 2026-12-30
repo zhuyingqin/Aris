@@ -13,6 +13,7 @@ pub mod client_identity;
 mod compact;
 mod config;
 mod conversation;
+mod request_context;
 pub mod data_script;
 pub mod docx;
 pub mod document_export;
@@ -69,6 +70,7 @@ mod tool_recovery;
 pub mod ui_lang;
 mod tool_output_artifact;
 mod tool_result_projection;
+mod visible_reads;
 pub mod token_diagnostics;
 mod usage;
 
@@ -112,6 +114,7 @@ pub use config::{
     ResolvedPermissionMode, RuntimeConfig, RuntimeFeatureConfig, RuntimeHookConfig,
     ScopedMcpServerConfig, CLAUDE_CODE_SETTINGS_SCHEMA_NAME,
 };
+pub use request_context::CatalogAnchor;
 pub use conversation::{
     assistant_text_from_turn_summary, auto_compaction_threshold_from_env,
     autonomous_max_turn_duration_from_env, autonomous_max_turn_iterations_from_env,
@@ -145,14 +148,16 @@ pub use file_ops::{
     multi_edit_file_with_context_expected, parse_image_tool_output, read_file,
     read_file_with_images, recover_pending_batch_writes_at, write_file, write_file_with_context,
     write_file_with_context_expected, write_files_with_context_expected, AppendFileOutput,
-    BatchWriteOutput, BatchWriteRecoveryOutput, BatchWriteRequest, EditContextWindow,
-    EditFileOutput, FileChange, FileRevisionConflictError, GlobSearchOutput, GrepSearchInput,
-    GrepSearchOutput, LargeWriteAbortOutput, LargeWriteBeginOutput, LargeWriteChunkOutput,
-    MultiEditOperation, MultiEditOutput, MultiEditValidationError, MultiEditValidationIssue,
-    ReadFileOutput, ReadFileResult, ReadImageOutput, StagedWriteCleanupOutput, StructuredPatchHunk,
+    BatchWriteOutput, BatchWriteRecoveryOutput, BatchWriteRequest, ContextSearch,
+    EditContextWindow, EditFileOutput, FileChange, FileContext, FileRevisionConflictError,
+    GlobSearchOutput, GrepSearchInput, GrepSearchOutput, LargeWriteAbortOutput,
+    LargeWriteBeginOutput, LargeWriteChunkOutput, MultiEditOperation, MultiEditOutput,
+    MultiEditValidationError, MultiEditValidationIssue, PatchTarget, PreparedPatch, ReadFileOutput,
+    ReadFileResult, ReadImageOutput, StagedWriteCleanupOutput, StructuredPatchHunk,
     TextFilePayload, WriteFileOutput, ABSENT_FILE_REVISION, DEFAULT_STAGED_WRITE_MAX_AGE,
     MAX_FILE_TOOL_PAYLOAD_BYTES,
 };
+
 pub use focus_trace::{
     FocusSignals, RABBIT_HOLE_ERROR_REPEATS, RABBIT_HOLE_FILE_REPEATS,
     RABBIT_HOLE_RENUDGE_TOOL_CALLS, RABBIT_HOLE_TOOL_CALLS,

@@ -61,7 +61,10 @@ fn classifier(tool_name: &str) -> Option<fn(&str) -> bool> {
         "NotebookExecute" | "NotebookRun" | "NotebookSweep" => notebook_output_reports_failure,
         "WebSearch" => web_search_output_reports_failure,
         "ComputeJobSubmit" => compute_job_output_reports_failure,
-        "read_files" => batch_read_output_reports_failure,
+        "WorkspacePatch" => |output| {
+            !serde_json::from_str::<serde_json::Value>(output).is_ok_and(|v| v["ok"] == true)
+        },
+        "read_files" | "WorkspaceBatch" => batch_read_output_reports_failure,
         "read_xlsx" => |_| false,
         "DataScript" => |output| {
             serde_json::from_str::<serde_json::Value>(output)

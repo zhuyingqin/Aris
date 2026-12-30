@@ -108,6 +108,8 @@ pub(super) fn annotate(context: &ToolRunContext, name: &str, output: String) -> 
         || !matches!(
             name,
             "read_file"
+                | "WorkspaceBatch"
+                | "WorkspacePatch"
                 | "read_files"
                 | "edit_file"
                 | "multi_edit"
@@ -134,11 +136,17 @@ pub(super) fn annotate(context: &ToolRunContext, name: &str, output: String) -> 
     };
     match name {
         "read_file" if result["type"] == "text" => annotate_file(&mut result["file"]),
-        "read_files" | "write_files" => {
+        "read_files" | "WorkspaceBatch" | "WorkspacePatch" | "write_files" => {
             if let Some(items) = result["results"].as_array_mut() {
                 for item in items.iter_mut().filter(|item| item["ok"] == true) {
-                    if name == "write_files" {
+                    if matches!(name, "write_files" | "WorkspacePatch") {
                         annotate_file(item);
+                    } else if name == "WorkspaceBatch" && item["kind"] == "search_context" {
+                        if let Some(files) = item["result"]["files"].as_array_mut() {
+                            for file in files {
+                                annotate_file(file);
+                            }
+                        }
                     } else if item["result"]["type"] == "text" {
                         annotate_file(&mut item["result"]["file"]);
                     }
@@ -148,5 +156,9 @@ pub(super) fn annotate(context: &ToolRunContext, name: &str, output: String) -> 
         "read_file" => return output,
         _ => annotate_file(&mut result),
     }
-    serde_json::to_string_pretty(&result).unwrap_or(output)
+    if matches!(name, "WorkspacePatch" | "WorkspaceBatch") {
+        result.to_string()
+    } else {
+        serde_json::to_string_pretty(&result).unwrap_or(output)
+    }
 }

@@ -18,6 +18,7 @@ export const CHAT_COPY: Record<Language, {
   unread: string;
   running: string;
   messagePlaceholder: string;
+  aiNotice: string;
   queuePlaceholder: string;
   configurePlaceholder: string;
   slashMenu: string;
@@ -101,6 +102,7 @@ export const CHAT_COPY: Record<Language, {
     newChatInThisProject: "在此项目中新建任务",
     unread: "未读",
     running: "运行中",
+    aiNotice: "回答由 AI 生成，请核实引用和数据。对外发布时请注明 AI 生成。",
     messagePlaceholder: "给 SomniQ 发送消息",
     queuePlaceholder: "正在回答…输入下一条，回车排队，本轮结束后自动发送",
     configurePlaceholder: "配置 API Key，或输入 /help",
@@ -189,6 +191,7 @@ export const CHAT_COPY: Record<Language, {
     newChatInThisProject: "New task in this project",
     unread: "Unread",
     running: "Running",
+    aiNotice: "AI-generated responses. Verify citations and data, and disclose AI use when publishing.",
     messagePlaceholder: "Message SomniQ",
     queuePlaceholder: "Answering… type your next message; Enter queues it for after this turn",
     configurePlaceholder: "Configure an API key, or type /help",
@@ -277,6 +280,7 @@ export const CHAT_COPY: Record<Language, {
     newChatInThisProject: "Nueva tarea en este proyecto",
     unread: "No leído",
     running: "En ejecución",
+    aiNotice: "Respuestas generadas por IA. Verifica las citas y los datos e indica el uso de IA al publicar.",
     messagePlaceholder: "Escribe a SomniQ",
     queuePlaceholder: "Respondiendo… escribe el siguiente mensaje; Enter lo pone en cola para después de este turno",
     configurePlaceholder: "Configura una clave de API o escribe /help",

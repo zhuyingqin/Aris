@@ -1,3 +1,4 @@
+use crate::data_script::{Outcome as ScriptOutcome, Scratch, ScriptCall, ScriptTool};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use std::sync::{
@@ -415,10 +416,22 @@ pub trait ToolExecutor {
         Err(ToolError::new("DataScript unavailable in this session"))
     }
 
-    /// Use the same local query implementation without streaming a second
-    /// model tool card. No caller-supplied tool name crosses this boundary.
-    fn execute_script_query(&mut self, id: &str, input: &str) -> Result<ToolOutput, ToolError> {
-        self.execute_output_with_id(id, "DataQuery", input)
+    /// An opted-in local host must explicitly bind file reads to a project.
+    fn script_workspace(&self) -> Option<&std::path::Path> {
+        None
+    }
+
+    fn execute_script_batch(&mut self, calls: &[ScriptCall]) -> Vec<Result<ToolOutput, ToolError>> {
+        calls.iter().map(|call| call.execute(self)).collect()
+    }
+
+    fn execute_script_child(
+        &mut self,
+        id: &str,
+        tool: ScriptTool,
+        input: &str,
+    ) -> Result<ToolOutput, ToolError> {
+        self.execute_output_with_id(id, tool.name(), input)
     }
 
     fn execute(&mut self, tool_name: &str, input: &str) -> Result<String, ToolError>;
@@ -908,15 +921,7 @@ pub struct ConversationRuntime<C, T> {
     /// Tool results this turn whose evidence the ledger had not seen before:
     /// what counts as progress for the unfinished-plan check.
     evidence_new_tool_uses: HashSet<String>,
-    /// Text the caller wants the model to see with this turn's user message
-    /// only (the per-turn recall block when it is placed on the user side).
-    /// It is added to the request copy of that message, never to the Session,
-    /// so history stays as the user wrote it and earlier turns keep their
-    /// cached prefix. Cleared when the turn ends.
-    turn_context: Option<String>,
-    /// The user message the context belongs to, to find it again after an
-    /// in-turn compaction moves messages around.
-    turn_context_anchor: Option<ConversationMessage>,
+    request_context: crate::request_context::RequestContext,
 }
 
 /// A turn's model-visible tool projection, as the caller computes it.
@@ -938,12 +943,17 @@ struct DynamicToolRoutingState {
     active: BTreeSet<String>,
     pinned: BTreeSet<String>,
     max_active: usize,
+    // Only initially visible tools can tie for "never used": activation
+    // touches every new name. A larger position is cheaper to evict.
+    initial_positions: BTreeMap<String, usize>,
     /// Monotonic use counter per tool; absent means "not used yet this turn".
     last_used: BTreeMap<String, u64>,
     tick: u64,
-    /// Exact tools that executed this turn. Only these cross the next turn
-    /// boundary; an unused browser family therefore expires after one turn.
+    /// Executed tools and deferred discoveries carry forward separately.
     used_this_turn: BTreeSet<String>,
+    pending_next_turn: BTreeSet<String>,
+    /// Only a targeted search that actually changes visibility spends this.
+    search_expanded: bool,
 }
 
 impl DynamicToolRoutingState {
@@ -952,70 +962,69 @@ impl DynamicToolRoutingState {
         self.last_used.insert(name.to_string(), self.tick);
     }
 
-    /// Add names to the active set and evict back down to the ceiling.
-    ///
-    /// Returns `(activated, evicted)`. Eviction never touches a pinned tool or
-    /// one activated in this same call, and prefers tools this turn has not
-    /// used; an evicted tool loses only its schema, never its authorization, so
-    /// a later call to it still runs and re-activates it.
     #[cfg(test)]
     fn activate(&mut self, names: Vec<String>) -> (Vec<String>, Vec<String>) {
         self.activate_budgeted(names, &BTreeMap::new(), None)
     }
 
+    /// Admit in request order up to the hard count cap. Pins and admitted
+    /// names survive the soft token budget; evict only optional schemas.
     fn activate_budgeted(
         &mut self,
         names: Vec<String>,
         costs: &BTreeMap<String, usize>,
         budget: Option<usize>,
     ) -> (Vec<String>, Vec<String>) {
-        let mut expanded = Vec::with_capacity(names.len() + 3);
-        let mut needs_collab_companions = false;
-        for name in names {
-            if matches!(name.as_str(), "spawn_agent" | "Agent") {
-                needs_collab_companions = true;
-            }
-            expanded.push(name);
-        }
-        if needs_collab_companions {
-            for companion in ["followup_task", "wait_agent", "list_agents"] {
-                if self.catalog.contains(companion)
-                    && !expanded.iter().any(|existing| existing == companion)
-                {
-                    expanded.push(companion.to_string());
-                }
-            }
-        }
-        let requested = expanded.iter().cloned().collect::<BTreeSet<_>>();
+        let mut requested = self.pinned.clone();
         let mut activated = Vec::new();
+        let mut expanded = names;
+        if expanded.iter().any(|name| {
+            matches!(name.as_str(), "spawn_agent" | "Agent") && self.catalog.contains(name)
+        }) {
+            expanded.extend(["followup_task", "wait_agent", "list_agents"].map(str::to_owned));
+        }
         for name in expanded {
-            if !self.catalog.contains(&name) {
+            if !self.catalog.contains(&name) || requested.contains(&name) {
                 continue;
             }
+            if self.max_active > 0 && requested.len() >= self.max_active {
+                break;
+            }
+            requested.insert(name.clone());
             if self.active.insert(name.clone()) {
+                self.pending_next_turn.remove(&name);
                 activated.push(name.clone());
             }
             self.touch(&name);
         }
-        let just_activated = if budget.is_some() {
-            requested
-        } else {
-            activated.iter().cloned().collect()
-        };
+        if activated.is_empty() {
+            return (activated, Vec::new());
+        }
         let mut evicted = Vec::new();
         while (self.max_active > 0 && self.active.len() > self.max_active)
-            || budget.is_some_and(|cap| self.active.iter().filter_map(|n| costs.get(n)).sum::<usize>() > cap)
+            || budget.is_some_and(|cap| {
+                self.active
+                    .iter()
+                    .filter_map(|n| costs.get(n))
+                    .sum::<usize>()
+                    > cap
+            })
         {
             let victim = self
                 .active
                 .iter()
-                .filter(|name| !self.pinned.contains(*name) && !just_activated.contains(*name))
+                .filter(|name| !requested.contains(*name))
                 .min_by(|left, right| {
                     self.last_used
                         .get(*left)
                         .copied()
                         .unwrap_or_default()
                         .cmp(&self.last_used.get(*right).copied().unwrap_or_default())
+                        .then_with(|| {
+                            self.initial_positions
+                                .get(*right)
+                                .cmp(&self.initial_positions.get(*left))
+                        })
                         .then_with(|| left.cmp(right))
                 })
                 .cloned();
@@ -1042,24 +1051,42 @@ impl<C: ApiClient, T: ToolExecutor> crate::data_script::Host for ScriptHost<'_, 
         self.runtime.cancellation_requested()
     }
 
-    fn query(
-        &mut self,
-        index: usize,
-        input: &str,
-        deadline: std::time::Instant,
-    ) -> Result<String, ToolError> {
-        let id = format!("{}:query:{index}", self.parent_id);
-        self.runtime
-            .execute_script_query(&id, input, self.prompter, deadline)
+    fn parent_id(&self) -> &str {
+        self.parent_id
     }
 
-    fn record(&mut self, index: usize, input: &str, table: Option<&str>) {
+    fn workspace(&self) -> Option<&std::path::Path> {
+        self.runtime.tool_executor.script_workspace()
+    }
+
+    fn session(&self) -> &str {
+        &self.runtime.compaction_session_id
+    }
+
+    fn allow_scratch(&self) -> bool {
+        self.runtime.permission_policy.active_mode() != crate::PermissionMode::Prompt
+            && self.runtime.hook_runner == HookRunner::default()
+    }
+
+    fn invoke(&mut self, calls: &[ScriptCall]) -> Vec<ScriptOutcome> {
+        self.runtime.execute_script_wave(calls, self.prompter)
+    }
+
+    fn record(
+        &mut self,
+        tool: ScriptTool,
+        index: usize,
+        input: &str,
+        table: Option<&str>,
+        failed: bool,
+    ) {
         *self.tool_calls = self.tool_calls.saturating_add(1);
         self.runtime.emit_event(EventType::DataScriptQuery {
+            tool_name: tool.name().into(),
             parent_id: self.parent_id.to_owned(),
-            child_id: format!("{}:query:{index}", self.parent_id),
+            child_id: tool.id(self.parent_id, index),
             input_hash: crate::content_revision(input.as_bytes()),
-            is_error: table.is_none(),
+            is_error: failed,
             table_id: table.map(str::to_owned),
         });
     }
@@ -1145,8 +1172,7 @@ where
             evidence_guard_mode: evidence_guard_mode(),
             evidence_observed_tool_uses: HashSet::new(),
             evidence_new_tool_uses: HashSet::new(),
-            turn_context: None,
-            turn_context_anchor: None,
+            request_context: Default::default(),
         }
     }
 
@@ -1169,9 +1195,12 @@ where
             active,
             pinned,
             max_active,
+            initial_positions: BTreeMap::new(),
             last_used: BTreeMap::new(),
             tick: 0,
             used_this_turn: BTreeSet::new(),
+            pending_next_turn: BTreeSet::new(),
+            search_expanded: false,
         });
         self.refresh_context_overhead();
         self
@@ -1183,6 +1212,23 @@ where
         self
     }
 
+    /// Ephemeral recall and task-specific cues belong only to this turn.
+    pub fn set_turn_context(&mut self, text: Option<String>) {
+        self.request_context.turn = text.filter(|text| !text.trim().is_empty());
+    }
+
+    /// Reuse the original position only for an identical, freshly rendered
+    /// catalog. Never put memory, task instructions or permissions here.
+    pub fn set_catalog_context(&mut self, text: Option<String>, prior: Option<crate::CatalogAnchor>) {
+        self.request_context.catalog = text.filter(|text| !text.trim().is_empty());
+        self.request_context.anchor = prior;
+    }
+
+    #[must_use]
+    pub fn catalog_anchor(&self) -> Option<crate::CatalogAnchor> {
+        self.request_context.anchor
+    }
+
     /// Turn off the retrieval guard for a runtime that has no retrieval tools.
     ///
     /// The guard classifies a turn from the user text and, on a candidate
@@ -1191,21 +1237,6 @@ where
     /// prompt merely *quotes* a research request — chat-title and intent
     /// inference both quote one, and both need the bare model output. Such a
     /// turn cannot retrieve anything, so it has no coverage to declare.
-    /// Text for the next turn's request only, attached to that turn's user
-    /// message. See the `turn_context` field.
-    pub fn set_turn_context(&mut self, text: Option<String>) {
-        self.turn_context = text.filter(|text| !text.trim().is_empty());
-    }
-
-    fn attach_turn_context(&self, messages: &mut [ConversationMessage]) {
-        let (Some(text), Some(anchor)) = (&self.turn_context, &self.turn_context_anchor) else {
-            return;
-        };
-        if let Some(message) = messages.iter_mut().rev().find(|message| *message == anchor) {
-            message.blocks.push(ContentBlock::Text { text: text.clone() });
-        }
-    }
-
     #[must_use]
     pub fn without_retrieval_guard(mut self) -> Self {
         self.retrieval_guard_enabled = false;
@@ -1426,6 +1457,21 @@ where
         self
     }
 
+    /// Break LRU ties from the tail of the first request's schema array.
+    /// The caller supplies only the order, not visibility or permissions.
+    #[must_use]
+    pub fn with_initial_schema_order(mut self, order: Vec<String>) -> Self {
+        if let Some(routing) = &mut self.dynamic_tool_routing {
+            routing.initial_positions = order
+                .into_iter()
+                .filter(|name| routing.active.contains(name))
+                .enumerate()
+                .map(|(i, name)| (name, i))
+                .collect();
+        }
+        self
+    }
+
     #[must_use]
     pub fn with_schema_budget(mut self, budget: Option<usize>) -> Self {
         self.schema_budget = budget.map(|b| b.saturating_sub(self.tool_schema_wrapper_overhead_tokens));
@@ -1481,8 +1527,7 @@ where
             if let Some(source) = self.turn_input_source.as_mut() { source.checkpoint(&self.session)?; }
             Ok(summary)
         });
-        self.turn_context = None;
-        self.turn_context_anchor = None;
+        self.request_context.finish(&self.session, result.is_ok());
         let (outcome, last_message) = match &result {
             Ok(summary) => (summary.outcome.clone(), last_assistant_text(summary)),
             Err(error) if error.is_interrupted() => (TurnOutcome::Interrupted, None),
@@ -1532,7 +1577,7 @@ where
         } else {
             TaskPlanCompletion::default()
         };
-        self.turn_context_anchor = self.turn_context.as_ref().map(|_| user_message.clone());
+        self.request_context.begin(&self.session);
         self.session.messages.push(user_message);
 
         if self.resume_retrieval_on_next_user_message {
@@ -1561,7 +1606,13 @@ where
         self.evidence_observed_tool_uses.clear();
         self.evidence_new_tool_uses.clear();
         if let Some(routing) = self.dynamic_tool_routing.as_mut() {
+            // A non-desktop host may reuse a runtime across user turns.
             routing.used_this_turn.clear();
+            routing.search_expanded = false;
+            let pending = std::mem::take(&mut routing.pending_next_turn);
+            if !pending.is_empty() {
+                self.activate_tools(pending.into_iter().collect());
+            }
         }
 
         let mut assistant_messages = Vec::new();
@@ -1575,6 +1626,7 @@ where
         let mut task_plan_completion = carried_plan;
         let mut auto_compaction = None;
         let mut turn_tool_calls = 0_usize;
+        let mut script_scratch = Scratch::default();
         let mut last_soft_checkpoint_tool_calls = 0_usize;
         let mut last_soft_checkpoint_tokens = 0_usize;
         let soft_checkpoint_tool_call_interval = soft_checkpoint_tool_call_interval_from_env();
@@ -1594,6 +1646,12 @@ where
         // closes once the model has produced visible answer text and reopens
         // only if the same turn then does more work (a tool call).
         let mut accepts_turn_input = true;
+        // The model-facing view of old tool results is frozen for this turn.
+        // New results are appended and may receive only deterministic local
+        // projection; they never cause an older result to be folded later in
+        // the same turn.
+        let mut frozen_tool_result_views = BTreeMap::new();
+        let mut tool_result_projection_frozen = false;
 
         loop {
             // Check for Ctrl+C or caller-provided cancellation between iterations.
@@ -1717,12 +1775,25 @@ where
             }
 
             let mut messages = self.session.messages.clone();
+            // Use canonical indices before any request-only filtering.
+            self.request_context.attach(&mut messages);
             project_legacy_delivery_controls(&mut messages);
             limit_request_images(&mut messages, request_image_limit);
             // Request copy only: the session keeps the full change echoes the
-            // UI renders diffs from.
-            crate::tool_result_projection::project_tool_results_for_model(&mut messages);
-            self.attach_turn_context(&mut messages);
+            // UI renders diffs from. Freeze the old model view once per turn;
+            // recomputing folding on every provider iteration would rewrite an
+            // already-sent prefix when a new batch of tool results arrives.
+            if !tool_result_projection_frozen {
+                frozen_tool_result_views =
+                    crate::tool_result_projection::freeze_tool_result_views(&mut messages);
+                tool_result_projection_frozen = true;
+            } else {
+                crate::tool_result_projection::apply_frozen_tool_result_views(
+                    &mut messages,
+                    &mut frozen_tool_result_views,
+                );
+            }
+            crate::visible_reads::project(&mut messages);
             // Runtime instructions are not user history. Apply them only to
             // this request copy, including retries, never to the next turn.
             if delivery_checkpoint_active {
@@ -2113,11 +2184,23 @@ where
                     interrupted = true;
                     break;
                 }
+                // Publish scratch writes only after the parent post-hook succeeds.
+                let mut staged_scratch = None;
                 let mut results = match invocations.as_slice() {
                     [script] if script.tool_name == "DataScript" => {
-                        vec![self.execute_data_script(script, &mut prompter, &mut turn_tool_calls)]
+                        let mut staged = script_scratch.clone();
+                        let result = self.execute_data_script(
+                            script, &mut prompter, &mut turn_tool_calls, &mut staged,
+                        );
+                        staged_scratch = Some(staged);
+                        vec![result]
                     }
-                    _ => self.tool_executor.execute_output_batch(&invocations),
+                    _ => {
+                        if !invocations.is_empty() {
+                            script_scratch = Scratch::default();
+                        }
+                        self.tool_executor.execute_output_batch(&invocations)
+                    }
                 }
                 .into_iter();
                 let mut group_interrupted = false;
@@ -2134,7 +2217,17 @@ where
                         &pre_hook_result,
                         execution_result,
                     ) {
-                        Ok(blocks) => ordered_blocks[index] = Some(blocks),
+                        Ok(blocks) => {
+                            if let Some(staged) = staged_scratch.take() {
+                                if matches!(
+                                    blocks.first(),
+                                    Some(ContentBlock::ToolResult { is_error: false, .. })
+                                ) {
+                                    script_scratch = staged;
+                                }
+                            }
+                            ordered_blocks[index] = Some(blocks);
+                        }
                         Err(error) if error.is_interrupted() => {
                             ordered_blocks[index] = Some(vec![Self::interrupted_tool_result(
                                 interrupt_id,
@@ -2447,6 +2540,7 @@ where
         if require_shrink && estimate_session_tokens(&result.compacted_session) >= plan.tokens_before {
             return self.uncompacted_result();
         }
+        self.request_context.compacted(result.removed_message_count);
         self.session = result.compacted_session.clone();
         self.api_client
             .on_session_compacted(result.removed_message_count);
@@ -2614,15 +2708,17 @@ where
         parent: &ToolInvocation,
         prompter: &mut Option<&mut dyn PermissionPrompter>,
         tool_calls: &mut usize,
+        scratch: &mut Scratch,
     ) -> Result<ToolOutput, ToolError> {
         // Even Allow/DangerFullAccess cannot enable a script in another
         // surface (Reviewer, plugin, computer, autonomous workflow, etc.).
-        if !["DataScript", "DataQuery"]
-            .iter()
-            .all(|name| self.permission_policy.registered(name))
+        if !self.permission_policy.registered("DataScript")
+            || !ScriptTool::ALL.iter().any(|tool| {
+                self.permission_policy.required_mode_for(tool.name()) == crate::PermissionMode::ReadOnly
+            })
         {
             return Err(ToolError::new(
-                "DataScript and DataQuery must both be enabled",
+                "DataScript and a read-only child must both be enabled",
             ));
         }
         self.tool_executor.begin_data_script(&parent.tool_use_id)?;
@@ -2634,48 +2730,104 @@ where
                 prompter,
                 tool_calls,
             },
+            scratch,
         )
     }
 
-    fn execute_script_query(
+    fn execute_script_wave(
         &mut self,
-        id: &str,
-        input: &str,
+        calls: &[ScriptCall],
         prompter: &mut Option<&mut dyn PermissionPrompter>,
-        deadline: std::time::Instant,
+    ) -> Vec<ScriptOutcome> {
+        // Authorize every logical call, including duplicates. Only identical
+        // post-preflight requests in this wave can share a native execution.
+        let mut unique = Vec::new();
+        let mut slots = HashMap::new();
+        let mut prepared = Vec::new();
+        for original in calls {
+            let mut call = original.clone();
+            let tool = call.tool;
+            let input = &original.invocation.input;
+            let hook = original.scoped(|| {
+                let allowed = |name: &str| {
+                    self.permission_policy.required_mode_for(name)
+                        == crate::PermissionMode::ReadOnly
+                };
+                if !allowed(tool.name()) || !tool.permitted_children(input, allowed) {
+                    return Err(ToolError::new("script child not registered as read-only"));
+                }
+                if self.cancellation_requested() {
+                    return Err(ToolError::interrupted_by_user());
+                }
+                if crate::data_script::deadline_reached() {
+                    return Err(ToolError::timed_out("DataScript deadline"));
+                }
+                let hook = self
+                    .prepare_tool_invocation(&mut call.invocation, prompter, &mut None)
+                    .map_err(|reason| {
+                        self.observe_tool_evidence(tool.name(), input, &reason, true);
+                        ToolError::new(reason)
+                    })?;
+                if call.invocation.input != *input {
+                    return Err(ToolError::new("script input changed after validation"));
+                }
+                let key = (tool.name(), input.as_str());
+                if call.mergeable() {
+                    if let Some(&slot) = slots.get(&key) {
+                        return Ok((hook, slot, true));
+                    }
+                    slots.insert(key, unique.len());
+                }
+                unique.push(call.clone());
+                Ok((hook, unique.len() - 1, false))
+            });
+            prepared.push((call, hook));
+        }
+        let outputs = self.tool_executor.execute_script_batch(&unique);
+        prepared
+            .into_iter()
+            .map(|(call, admission)| match admission {
+                Err(error) => ScriptOutcome {
+                    result: Err(error),
+                    executed: false,
+                    shared: false,
+                },
+                Ok((hook, slot, shared)) => {
+                    let result = outputs
+                        .get(slot)
+                        .cloned()
+                        .unwrap_or_else(|| Err(ToolError::new("missing script result")));
+                    let result = call.scoped(|| {
+                        self.finish_script_child(call.invocation.clone(), &hook, result)
+                    });
+                    ScriptOutcome {
+                        result,
+                        executed: !shared,
+                        shared,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn finish_script_child(
+        &mut self,
+        call: ToolInvocation,
+        hook: &HookRunResult,
+        result: Result<ToolOutput, ToolError>,
     ) -> Result<String, ToolError> {
-        let mut call = ToolInvocation {
-            tool_name: "DataQuery".into(),
-            tool_use_id: id.into(),
-            input: input.into(),
-        };
-        let hook = self
-            .prepare_tool_invocation(&mut call, prompter, &mut None)
-            .map_err(|reason| {
-                self.observe_tool_evidence("DataQuery", input, &reason, true);
-                ToolError::new(reason)
-            })?;
-        if self.cancellation_requested() {
-            return Err(ToolError::interrupted_by_user());
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(ToolError::timed_out("DataScript deadline"));
-        }
-        let result = crate::data_script::with_deadline(deadline, || {
-            self.tool_executor.execute_script_query(id, &call.input)
-        });
         // Pass only the validated JSON page to JS. Hook annotations belong
         // to the host. In particular never give it the payload of a denial.
         let page = result.as_ref().ok().map(|out| out.text.clone());
-        let blocks = self.finish_tool_invocation(call, &hook, result)?;
+        let blocks = self.finish_tool_invocation(call, hook, result)?;
         match blocks.first() {
             Some(ContentBlock::ToolResult {
                 is_error: false, ..
-            }) => page.ok_or_else(|| ToolError::new("missing query page")),
+            }) => page.ok_or_else(|| ToolError::new("missing script result")),
             Some(ContentBlock::ToolResult { output, .. }) if page.is_none() => {
                 Err(ToolError::new(output))
             }
-            _ => Err(ToolError::new("DataQuery failed or was blocked by a hook")),
+            _ => Err(ToolError::new("script child failed or was blocked by a hook")),
         }
     }
 
@@ -2769,16 +2921,19 @@ where
             post_hook_result.is_denied(),
         );
         if tool_name == "ToolSearch" && !is_error {
-            output = self.activate_tool_search_matches(output);
+            output = self.activate_tool_search_matches(&input, output);
         }
         // A PDF whose text layer is missing or damaged names `read_pdf_pages`
-        // as the way forward; publish that tool's schema now so the model can
-        // follow the hint instead of improvising with the shell.
+        // as the way forward. Defer its schema to the next user turn instead
+        // of cutting the provider's schema head in the middle of this turn.
         if !is_error
             && matches!(tool_name.as_str(), "read_file" | "read_files")
             && crate::pdf_text::output_needs_page_view(&output)
         {
-            self.activate_tools(vec![crate::pdf_render::READ_PDF_PAGES_TOOL.to_string()]);
+            let deferred = self.defer_tools([crate::pdf_render::READ_PDF_PAGES_TOOL.to_string()]);
+            if !deferred.is_empty() {
+                output.push_str("\n\nRuntime: read_pdf_pages will be available next turn.");
+            }
         }
         if self.observe_tool_evidence(&tool_name, &input, &evidence_output, is_error)
             == Some(EvidenceNovelty::New)
@@ -2786,7 +2941,7 @@ where
             self.evidence_new_tool_uses.insert(tool_use_id.clone());
         }
         self.evidence_observed_tool_uses.insert(tool_use_id.clone());
-        if read_file_image.is_none() {
+        if read_file_image.is_none() && !crate::data_script::workspace_active() {
             let artifact_threshold = self.tool_output_artifact_threshold_chars();
             let artifact = crate::tool_output_artifact::ensure_tool_output_artifact(
                 &tool_use_id,
@@ -2843,7 +2998,9 @@ where
             session_id: String::new(),
             event_type: EventType::ToolCall {
                 tool_name: tool_name.clone(),
-                input_summary: if matches!(tool_name.as_str(), "DataScript" | "DataQuery") {
+                input_summary: if crate::data_script::workspace_active()
+                    || matches!(tool_name.as_str(), "DataScript" | "DataQuery")
+                {
                     crate::content_revision(input.as_bytes())
                 } else {
                     input.chars().take(200).collect()
@@ -2885,94 +3042,142 @@ where
         let Some(routing) = self.dynamic_tool_routing.as_mut() else {
             return (Vec::new(), Vec::new());
         };
-        let (activated, evicted) = routing.activate_budgeted(
-            names, &self.tool_schema_tokens_by_name, self.schema_budget,
-        );
+        let (activated, evicted) =
+            routing.activate_budgeted(names, &self.tool_schema_tokens_by_name, self.schema_budget);
+        if activated.is_empty() && evicted.is_empty() {
+            return (activated, evicted);
+        }
+        // Both provider adapters project their *current* native definitions by
+        // name. Never install a schema supplied by a tool result or prior turn.
         self.api_client.set_active_tools(Some(&routing.active));
         let active_tool_count = routing.active.len();
         self.refresh_context_overhead();
-        if !activated.is_empty() || !evicted.is_empty() {
+        self.event_sink.emit(&RuntimeEvent {
+            timestamp: now_iso8601(),
+            session_id: String::new(),
+            event_type: EventType::ToolRoutingChanged {
+                activated: activated.clone(),
+                deactivated: evicted.clone(),
+                active_tool_count,
+            },
+        });
+        (activated, evicted)
+    }
+
+    /// A broad ranking is not a request to load every candidate. Publish at
+    /// most one targeted expansion per turn, before the next provider request.
+    fn activate_tool_search_matches(&mut self, input: &str, output: String) -> String {
+        use serde_json::{json, Value};
+        let Some(routing) = self.dynamic_tool_routing.as_ref() else {
+            return output;
+        };
+        // Successful hooks can append feedback after the JSON. Inspect the
+        // receipt only after all policy decisions; preserve the feedback verbatim.
+        let mut records = serde_json::Deserializer::from_str(&output).into_iter::<Value>();
+        let (Ok(input), Some(Ok(mut value))) =
+            (serde_json::from_str::<Value>(input), records.next())
+        else {
+            return output;
+        };
+        let (Some(query), Some(raw)) = (input["query"].as_str(), value["matches"].as_array())
+        else {
+            return output;
+        };
+        let query = query.trim().to_ascii_lowercase();
+        let mut seen = BTreeSet::new();
+        let matches: Vec<_> = raw
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|name| routing.catalog.contains(*name) && seen.insert(*name))
+            .map(str::to_owned)
+            .collect();
+        let requested = if query.starts_with("select:") || matches.len() == 1 {
+            matches.clone()
+        } else {
+            // A bare exact name may also match descriptions of other tools.
+            matches
+                .iter()
+                .filter(|name| {
+                    name.eq_ignore_ascii_case(&query)
+                        || name
+                            .rsplit_once("__")
+                            .is_some_and(|(_, tail)| tail.eq_ignore_ascii_case(&query))
+                })
+                .cloned()
+                .collect()
+        };
+        let expand = !routing.search_expanded
+            && !query.is_empty()
+            && requested.iter().any(|name| !routing.active.contains(name));
+        let (activated, evicted) = if expand {
+            self.activate_tools(requested.clone())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let deferred = self.defer_tools(requested);
+        let routing = self
+            .dynamic_tool_routing
+            .as_mut()
+            .expect("routing is installed");
+        routing.search_expanded |= !activated.is_empty();
+        let available: Vec<_> = matches
+            .iter()
+            .filter(|name| routing.active.contains(*name))
+            .collect();
+        value["next_step"] = json!(if !deferred.is_empty() {
+            "Some schemas could not fit or the turn expansion was used. Do not retry deferred names this turn."
+        } else if available.len() < matches.len() && !routing.search_expanded {
+            "Request missing definitions together with ToolSearch query select:name_a,name_b."
+        } else if available.is_empty() {
+            "No matching definition is visible. Do not guess tool arguments."
+        } else {
+            "Call available tools directly using their native definitions on the next request. Permissions still apply."
+        });
+        value["matches"] = json!(matches);
+        value["available"] = json!(available);
+        value["activated"] = json!(activated);
+        value["deactivated"] = json!(evicted);
+        value["deferred_until_next_turn"] = json!(deferred);
+        value["active_tool_count"] = json!(routing.active.len());
+        let mut receipt = value.to_string();
+        receipt.push_str(&output[records.byte_offset()..]);
+        receipt
+    }
+
+    /// Remember discovered tools for the next turn without changing the
+    /// provider-facing schema in the current turn.
+    fn defer_tools<I>(&mut self, names: I) -> Vec<String>
+    where
+        I: IntoIterator<Item = String>,
+    {
+        let Some(routing) = self.dynamic_tool_routing.as_mut() else {
+            return Vec::new();
+        };
+        let deferred = names
+            .into_iter()
+            .filter(|name| routing.catalog.contains(name) && !routing.active.contains(name))
+            .collect::<Vec<_>>();
+        let newly_deferred: Vec<_> = deferred
+            .iter()
+            .filter(|name| routing.pending_next_turn.insert((*name).clone()))
+            .cloned()
+            .collect();
+        if !newly_deferred.is_empty() {
+            let active_tool_count = routing.active.len();
             self.event_sink.emit(&RuntimeEvent {
                 timestamp: now_iso8601(),
                 session_id: String::new(),
-                event_type: EventType::ToolRoutingChanged {
-                    activated: activated.clone(),
-                    deactivated: evicted.clone(),
+                event_type: EventType::ToolRoutingDeferred {
+                    deferred: newly_deferred,
                     active_tool_count,
                 },
             });
         }
-        (activated, evicted)
+        deferred
     }
 
-    fn activate_tool_search_matches(&mut self, output: String) -> String {
-        if self.dynamic_tool_routing.is_none() {
-            return output;
-        }
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&output) else {
-            return output;
-        };
-        let matches = value
-            .get("matches")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        let (activated, evicted) = self.activate_tools(matches);
-
-        let Some(object) = value.as_object_mut() else {
-            return output;
-        };
-        object.insert(
-            "activated".to_string(),
-            serde_json::Value::Array(
-                activated
-                    .into_iter()
-                    .map(serde_json::Value::String)
-                    .collect(),
-            ),
-        );
-        if !evicted.is_empty() {
-            // Named rather than silent: an evicted tool is still callable and
-            // still authorized, so the model should know it can ask for it back
-            // instead of assuming the capability disappeared.
-            object.insert(
-                "deactivated".to_string(),
-                serde_json::Value::Array(
-                    evicted.into_iter().map(serde_json::Value::String).collect(),
-                ),
-            );
-        }
-        let active_tool_count = self
-            .dynamic_tool_routing
-            .as_ref()
-            .map_or(0, |routing| routing.active.len() as u64);
-        object.insert(
-            "active_tool_count".to_string(),
-            serde_json::Value::Number(active_tool_count.into()),
-        );
-        serde_json::to_string_pretty(&value).unwrap_or(output)
-    }
-
-    /// Record that a tool actually ran, so the LRU evicts what the turn is not
-    /// using, and remember a tool that ran while deferred so the *next* turn
-    /// ships its schema.
-    ///
-    /// This deliberately does not re-activate mid-turn. Tool definitions sit at
-    /// the head of the prompt, so adding one is an insertion before the entire
-    /// conversation, not an append: every provider prefix cache is invalidated
-    /// and the whole transcript is billed again as fresh input. Measured on a
-    /// real session, five such mid-turn additions re-paid 249k of the 364k
-    /// input tokens the session spent — 68% of its input bill to publish five
-    /// schemas worth about 2k.
-    ///
-    /// Deferring costs nothing in capability. Routing governs visibility only:
-    /// the call that triggered this already executed and returned its result,
-    /// and any further call to the same tool executes too. The tool becomes
-    /// visible again at the next turn boundary, where
-    /// [`Self::dynamic_tool_routing_carry_forward`] hands it to the next plan.
+    /// Direct execution and implicit hints never rewrite the provider prefix.
+    /// Only a targeted ToolSearch may pay that cost during the current turn.
     fn note_dynamic_tool_use(&mut self, tool_name: &str) {
         let Some(routing) = self.dynamic_tool_routing.as_mut() else {
             return;
@@ -2984,19 +3189,18 @@ where
         routing.touch(tool_name);
     }
 
-    /// Tools the next turn should start with active: only tools this turn
-    /// actually executed. An unused carried browser schema therefore expires
-    /// after one turn.
-    ///
-    /// Without this, each user turn re-planned from the prompt text alone and
-    /// threw away what the session had already paid to publish — one observed
-    /// turn boundary dropped four tools the previous turn had used and admitted
-    /// two that were never called.
+    /// Only executed tools and still-deferred discoveries carry forward.
     #[must_use]
     pub fn dynamic_tool_routing_carry_forward(&self) -> BTreeSet<String> {
         self.dynamic_tool_routing
             .as_ref()
-            .map(|routing| routing.used_this_turn.clone())
+            .map(|routing| {
+                routing
+                    .used_this_turn
+                    .union(&routing.pending_next_turn)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -3317,6 +3521,7 @@ where
     fn estimated_request_tokens(&self) -> usize {
         estimate_session_tokens(&self.session)
             .saturating_add(self.context_overhead_estimated_tokens)
+            .saturating_add(self.request_context.tokens)
     }
 
     /// Whether the pending request is large enough that an otherwise

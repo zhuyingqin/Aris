@@ -14,6 +14,7 @@ enum FailureKind {
     Quoting,
     MissingPath,
     StaleAnchor,
+    PartialPatch,
     ScriptType,
 }
 
@@ -24,6 +25,7 @@ impl FailureKind {
             Self::Quoting => "quoting",
             Self::MissingPath => "missing_path",
             Self::StaleAnchor => "stale_edit_anchor",
+            Self::PartialPatch => "partial_patch",
             Self::ScriptType => "script_type_error",
         }
     }
@@ -34,6 +36,7 @@ impl FailureKind {
             Self::Quoting => "Avoid nested quoting: use a standalone script with arguments, or edit_file for text changes.",
             Self::MissingPath => "Check the working directory and locate the path with glob/read_file before retrying.",
             Self::StaleAnchor => "Check the reported lines and revision. Retry with an exact unique anchor from the current text.",
+            Self::PartialPatch => "Never replay the entire batch. Repair only unpublished paths; inspect published but unverified files without replaying them.",
             Self::ScriptType => "Check the actual value/type before retrying the failing step.",
         }
     }
@@ -61,6 +64,12 @@ impl ToolRecoveryState {
 
     pub(crate) fn before_tool(&self, tool_name: &str, input: &str) -> Option<String> {
         let failure = self.requests.get(&request_key(tool_name, input))?;
+        if failure.kind == FailureKind::PartialPatch {
+            return Some(json!({
+                "status":"blocked", "reason":"patch_already_partially_published",
+                "recoveryHint":failure.kind.hint()
+            }).to_string());
+        }
         if failure.count < MAX_UNCHANGED_FAILURES {
             return None;
         }
@@ -91,6 +100,7 @@ impl ToolRecoveryState {
                 tool_name,
                 "edit_file"
                     | "multi_edit"
+                    | "WorkspacePatch"
                     | "edit_docx"
                     | "write_file"
                     | "write_files"
@@ -239,12 +249,15 @@ fn request_key(tool_name: &str, input: &str) -> String {
 fn failure_kind(tool_name: &str, output: &str) -> Option<FailureKind> {
     // Never infer execution errors from a successful file read or search hit.
     let shell = matches!(tool_name, "bash" | "PowerShell");
-    let editing = matches!(tool_name, "edit_file" | "multi_edit");
+    let editing = matches!(tool_name, "edit_file" | "multi_edit" | "WorkspacePatch");
     let reading = matches!(tool_name, "read_file" | "read_files");
     if !shell && !editing && !reading {
         return None;
     }
     let detail = match serde_json::from_str::<Value>(output) {
+        Ok(value) if tool_name == "WorkspacePatch" && value["published"].as_u64().is_some_and(|n| n > 0) => {
+            return Some(FailureKind::PartialPatch);
+        }
         Ok(value @ Value::Object(_)) => diagnostic_text(&value),
         _ => output.to_string(),
     }
@@ -264,7 +277,7 @@ fn failure_kind(tool_name: &str, output: &str) -> Option<FailureKind> {
     {
         return Some(FailureKind::Quoting);
     }
-    if editing && detail.contains("old_string_not_found") {
+    if editing && (detail.contains("old_string_not_found") || detail.contains("revision_conflict")) {
         return Some(FailureKind::StaleAnchor);
     }
     if editing

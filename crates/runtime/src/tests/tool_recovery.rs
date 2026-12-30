@@ -185,3 +185,21 @@ fn search_advice_preserves_failure_and_does_not_block_retries() {
         result.to_string()
     );
 }
+
+#[test]
+fn partial_patch_preserves_receipts_and_blocks_the_unchanged_batch() {
+    let mut state = ToolRecoveryState::default();
+    let all = r#"{"files":[{"path":"a"},{"path":"b"}]}"#;
+    let partial = json!({"published":1,"changeIds":["id-a"],"unpublished":["b"],"ok":false});
+    let observation = state.observe("WorkspacePatch", all, partial.to_string(), true);
+    let result: Value = serde_json::from_str(&observation).unwrap();
+    assert_eq!(result["changeIds"], partial["changeIds"]);
+    assert_eq!(result["unpublished"], partial["unpublished"]);
+    assert!(state
+        .before_tool("WorkspacePatch", all)
+        .unwrap()
+        .contains("patch_already_partially_published"));
+    assert!(state
+        .before_tool("WorkspacePatch", r#"{"files":[{"path":"b"}]}"#)
+        .is_none());
+}

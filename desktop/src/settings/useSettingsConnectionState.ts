@@ -1,4 +1,4 @@
-import { useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   configSet,
   isTauri,
@@ -8,7 +8,7 @@ import {
 import { useStore, type Language } from "../store";
 import { hasNativeBackend } from "../api/transport";
 import { formatUserFacingError } from "../errorMessage";
-import { notifyChatModelsUpdated } from "../modelEvents";
+import { notifyChatModelsUpdated, notifyReviewPreferenceUpdated, onReviewPreferenceUpdated } from "../modelEvents";
 import type { ConfigPatch, ConfigView } from "../types";
 import { useModelAutoSave } from "./useModelAutoSave";
 import { normalizeLanguage } from "./settingsFormatters";
@@ -156,6 +156,24 @@ export function useSettingsConnectionState({
     }
   };
 
+  useEffect(() => onReviewPreferenceUpdated((reviewEnabled) => {
+    setConfigView((current) => current && current.reviewEnabled !== reviewEnabled
+      ? { ...current, reviewEnabled } : current);
+  }), [setConfigView]);
+
+  // Save whether automatic independent review is enabled independently from
+  // pending model edits, so the same preference can be changed from Settings
+  // and from the project summary card.
+  const applyReviewEnabled = async (enabled: boolean) => {
+    if (enabled === (configView?.reviewEnabled ?? false)) return;
+    try {
+      const confirmed = hasNativeBackend() ? (await configSet({ reviewEnabled: enabled })).reviewEnabled : enabled;
+      notifyReviewPreferenceUpdated(confirmed);
+    } catch (error) {
+      setError(formatUserFacingError(error, language));
+    }
+  };
+
   // Save the review mode independently of pending model edits.
   const applyReviewMode = async (mode: ReviewMode) => {
     if (mode === (configView?.reviewMode ?? "thread")) return;
@@ -193,7 +211,7 @@ export function useSettingsConnectionState({
     memorySaveState, memorySaveError, saveMemoryWriteApproval, saveLanguage,
     retryMemoryWriteApproval: () => saveMemoryWriteApproval(memorySaveTarget.current),
     managedModelsLoading, managedModelsError,
-    loadConfig, applyManagedModel, applyManagedReviewerModel, applyReviewMode, loadManagedModels,
+    loadConfig, applyManagedModel, applyManagedReviewerModel, applyReviewEnabled, applyReviewMode, loadManagedModels,
   };
 }
 

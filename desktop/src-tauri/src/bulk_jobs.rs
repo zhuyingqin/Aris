@@ -581,6 +581,7 @@ fn run_item(
         let item_session = format!("{}-{}", job.id, item.ordinal);
         let executor = JobItemTools {
             inner: KernelToolExecutor {
+                account_access: None,
                 session_id: item_session.clone(),
                 turn_id: format!("{item_session}-{}", item.attempts),
                 turn_agent: None,

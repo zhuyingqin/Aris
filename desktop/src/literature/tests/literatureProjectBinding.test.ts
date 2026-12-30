@@ -136,6 +136,36 @@ afterEach(() => {
 });
 
 describe("project binding", () => {
+  it("revalidates the exact project snapshot without rebuilding an unchanged item graph", async () => {
+    mocks.literatureLoad.mockResolvedValueOnce({ ...libraryWith(paperA), libraryRevision: "1:7" });
+    await store().load("project-a");
+    await flush();
+    const { library, libraryModel } = store();
+    mocks.literatureLoad.mockResolvedValueOnce({ unchanged: true, libraryRevision: "1:7" });
+    await store().load("project-a");
+    expect(mocks.literatureLoad).toHaveBeenLastCalledWith({ projectId: "project-a", knownRevision: "1:7" });
+    expect(store().library).toBe(library);
+    expect(store().libraryModel).toBe(libraryModel);
+    expect(mocks.literatureLibraryModel).toHaveBeenCalledTimes(1);
+    mocks.literatureLoad.mockResolvedValueOnce(libraryWith(paperB));
+    await store().load("project-b");
+    expect(mocks.literatureLoad).toHaveBeenLastCalledWith({ projectId: "project-b", knownRevision: "" });
+    expect(store().library.papers[0].id).toBe(paperB.id);
+  });
+
+  it("ignores an older graph response after an Agent write refreshes the same project", async () => {
+    const stale = deferred<ReturnType<typeof modelFor>>();
+    mocks.literatureLibraryModel.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(modelFor(paperA, 2));
+    await store().load("project-a");
+    await store().load("project-a", { quiet: true });
+    await flush();
+    const current = store().libraryModel;
+    expect(current?.items[0].item.version).toBe(2);
+    stale.resolve(modelFor(paperA, 1));
+    await flush();
+    expect(store().libraryModel).toBe(current);
+  });
+
   it("only binds ids the project registry lists", () => {
     expect(boundProjectId("project-a")).toBe("project-a");
     // The page uses "default" as a placeholder until the registry loads.

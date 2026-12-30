@@ -986,7 +986,10 @@ fn unreadable_pdf_text_publishes_the_page_view_tool_for_the_next_step() {
     runtime.run_turn("read scan.pdf", None).expect("turn");
     let history = history.lock().expect("active history");
     assert!(!history[0].contains("read_pdf_pages"), "{history:?}");
-    assert!(history.last().is_some_and(|active| active.contains("read_pdf_pages")), "{history:?}");
+    assert_eq!(history.len(), 1, "the schema must stay frozen within the turn: {history:?}");
+    assert!(runtime
+        .dynamic_tool_routing_carry_forward()
+        .contains("read_pdf_pages"));
 }
 
 #[test]
@@ -5304,7 +5307,7 @@ fn ordinary_turns_have_no_default_hard_deadline_or_request_limit() {
 }
 
 #[test]
-fn tool_search_activates_deferred_schemas_before_the_next_model_step() {
+fn tool_search_publishes_a_unique_match_before_the_next_request() {
     #[derive(Clone)]
     struct RoutingClient {
         calls: usize,
@@ -5370,13 +5373,91 @@ fn tool_search_activates_deferred_schemas_before_the_next_model_step() {
     assert_eq!(history.len(), 2);
     assert!(!history[0].contains("browser_snapshot"));
     assert!(history[1].contains("browser_snapshot"));
-    assert!(summary
-        .tool_results
-        .iter()
-        .any(|message| message.blocks.iter().any(|block| matches!(
-            block,
-            ContentBlock::ToolResult { output, .. } if output.contains("activated")
-        ))));
+    let ContentBlock::ToolResult { output, .. } = &summary.tool_results[0].blocks[0] else {
+        panic!("missing discovery receipt");
+    };
+    let receipt: serde_json::Value = serde_json::from_str(output).unwrap();
+    assert_eq!(
+        receipt["activated"],
+        serde_json::json!(["browser_snapshot"])
+    );
+    assert_eq!(receipt["available"], receipt["activated"]);
+    assert_eq!(receipt["deferred_until_next_turn"], serde_json::json!([]));
+    assert!(!runtime
+        .dynamic_tool_routing_carry_forward()
+        .contains("browser_snapshot"));
+}
+
+#[test]
+fn tool_search_only_changes_the_prefix_once_and_reports_actual_visibility() {
+    use serde_json::{json, Value};
+    use std::collections::BTreeSet;
+    #[derive(Default)]
+    struct Client(usize);
+    impl ApiClient for Client {
+        fn set_active_tools(&mut self, _: Option<&BTreeSet<String>>) {
+            self.0 += 1;
+        }
+        fn stream(&mut self, _: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            Ok(vec![
+                AssistantEvent::TextDelta("done".into()),
+                AssistantEvent::MessageStop,
+            ])
+        }
+    }
+    let mut runtime = ConversationRuntime::new(
+        Session::new(),
+        Client::default(),
+        StaticToolExecutor::new(),
+        PermissionPolicy::new(PermissionMode::ReadOnly),
+        vec![],
+    )
+    .with_dynamic_tool_routing(DynamicToolRouting {
+        catalog: ["ToolSearch", "a", "b", "c"].map(str::to_owned).into(),
+        active: ["ToolSearch", "a"].map(str::to_owned).into(),
+        pinned: ["ToolSearch".into()].into(),
+        max_active: 2,
+    });
+    let mut search = |query: &str, matches: &[&str]| -> Value {
+        serde_json::from_str(&runtime.activate_tool_search_matches(
+            &json!({"query":query}).to_string(),
+            json!({"matches":matches,"activated":["unknown"]}).to_string(),
+        ))
+        .unwrap()
+    };
+    let broad = search("keyword", &["a", "b", "unknown", "c"]);
+    assert_eq!(broad["matches"], json!(["a", "b", "c"]));
+    assert_eq!(broad["available"], json!(["a"]));
+    assert_eq!(broad["activated"], json!([]));
+    assert_eq!(search("select:unknown", &["unknown"])["matches"], json!([]));
+    assert_eq!(search("select:a", &["a"])["activated"], json!([]));
+    let exact = search("select:b,b,c", &["b", "b", "c"]);
+    assert_eq!(exact["activated"], json!(["b"]));
+    assert_eq!(exact["deactivated"], json!(["a"]));
+    assert_eq!(exact["active_tool_count"], 2);
+    assert_eq!(exact["deferred_until_next_turn"], json!(["c"]));
+    assert_eq!(search("select:b", &["b"])["activated"], json!([]));
+    let late = search("select:c", &["c"]);
+    assert_eq!(late["available"], json!([]));
+    assert_eq!(late["deferred_until_next_turn"], json!(["c"]));
+    assert_eq!(runtime.api_client.0, 2, "initial plus one real change");
+    assert_eq!(
+        runtime.dynamic_tool_routing_carry_forward(),
+        ["c".into()].into()
+    );
+    runtime.run_turn("next user turn", None).unwrap();
+    assert!(runtime.active_schema_names().unwrap().contains("c"));
+    assert!(runtime.dynamic_tool_routing_carry_forward().is_empty());
+    let result = runtime.activate_tool_search_matches(
+        r#"{"query":"a"}"#,
+        format!("{}\n\nHook feedback:\nkeep", json!({"matches":["a","c"]})),
+    );
+    let body = result.strip_suffix("\n\nHook feedback:\nkeep").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap()["activated"],
+        json!(["a"])
+    );
+    assert_eq!(runtime.api_client.0, 4);
 }
 
 fn routing_state(active: &[&str], pinned: &[&str], max_active: usize) -> DynamicToolRoutingState {
@@ -5397,7 +5478,10 @@ fn routing_state(active: &[&str], pinned: &[&str], max_active: usize) -> Dynamic
         max_active,
         last_used: std::collections::BTreeMap::new(),
         tick: 0,
+        initial_positions: Default::default(),
         used_this_turn: std::collections::BTreeSet::new(),
+        pending_next_turn: std::collections::BTreeSet::new(),
+        search_expanded: false,
     }
 }
 
@@ -5441,6 +5525,35 @@ fn active_but_unused_browser_tool_is_not_carried_to_the_next_turn() {
     assert!(!runtime
         .dynamic_tool_routing_carry_forward()
         .contains("browser_snapshot"));
+}
+
+#[test]
+fn dynamic_tool_routing_breaks_unused_ties_at_the_schema_tail_only() {
+    let mut state = routing_state(
+        &["ToolSearch", "glob_search", "grep_search", "read_file"],
+        &["ToolSearch"],
+        4,
+    );
+    let mut legacy = state.clone();
+    assert_eq!(
+        legacy.activate(vec!["browser_click".into()]).1,
+        ["glob_search"]
+    );
+    state.initial_positions = ["ToolSearch", "glob_search", "grep_search", "read_file"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (n.to_owned(), i))
+        .collect();
+    let mut used = state.clone();
+    used.touch("read_file");
+    assert_eq!(
+        used.activate(vec!["browser_click".into()]).1,
+        ["grep_search"]
+    );
+    let (_, evicted) = state.activate(vec!["browser_click".into(), "browser_snapshot".into()]);
+    assert_eq!(evicted, ["read_file", "grep_search"]);
+    assert!(state.active.contains("glob_search"));
+    assert!(state.used_this_turn.is_empty());
 }
 
 #[test]
@@ -5491,21 +5604,11 @@ fn dynamic_tool_routing_never_evicts_a_pinned_tool() {
         "browser_snapshot".to_string(),
     ]);
 
-    // Nothing evictable exists yet: pinned tools are off limits and a freshly
-    // activated tool is never its own victim, so the set the model just asked
-    // for survives intact and the next activation trims it back.
-    assert_eq!(activated.len(), 2);
+    // When pins fill all slots, report no admission instead of silently
+    // exceeding the live cap or publishing a phantom activation.
+    assert!(activated.is_empty());
     assert!(evicted.is_empty());
-    assert!(state.pinned.iter().all(|name| state.active.contains(name)));
-
-    state.touch("browser_click");
-    let (_, evicted) = state.activate(vec!["glob_search".to_string()]);
-    // Least recently used first, and the pinned pair keeps the set above the
-    // ceiling rather than being evicted to satisfy it.
-    assert_eq!(evicted, vec!["browser_snapshot", "browser_click"]);
-    assert!(state.active.contains("ToolSearch"));
-    assert!(state.active.contains("read_file"));
-    assert!(state.active.contains("glob_search"));
+    assert_eq!(state.active, state.pinned);
 }
 
 #[test]
@@ -6196,6 +6299,105 @@ fn turn_context_rides_on_this_turns_user_message_in_requests_only() {
     assert!(last > 4);
 }
 
+#[test]
+fn catalog_context_reuses_only_an_identical_live_catalog_across_runtimes() {
+    #[derive(Default)]
+    struct Recorder(Vec<Vec<ConversationMessage>>);
+    impl ApiClient for Recorder {
+        fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError> {
+            self.0.push(request.messages);
+            Ok(vec![
+                AssistantEvent::TextDelta("done".into()),
+                AssistantEvent::MessageStop,
+            ])
+        }
+    }
+    let make = |session| {
+        ConversationRuntime::new(
+            session,
+            Recorder::default(),
+            StaticToolExecutor::new(),
+            PermissionPolicy::new(PermissionMode::Allow),
+            vec!["system".into()],
+        )
+    };
+    let mut first = make(Session::new());
+    first.set_catalog_context(Some("live skills".into()), None);
+    first.run_turn("continue", None).unwrap();
+    let prefix = first.api_client.0[0].clone();
+    assert_eq!(prefix[0].blocks.len(), 2);
+    let anchor = first.catalog_anchor().unwrap();
+    let stored = first.into_session();
+    assert_eq!(
+        stored.messages[0],
+        ConversationMessage::user_text("continue")
+    );
+    let mut second = make(stored.clone());
+    second.set_catalog_context(Some("live skills".into()), Some(anchor));
+    second.set_turn_context(Some("private recall".into()));
+    second.run_turn("continue", None).unwrap();
+    let request = &second.api_client.0[0];
+    assert!(request.starts_with(&prefix));
+    assert_eq!(request[2].blocks.len(), 2);
+    assert!(
+        matches!(&request[2].blocks[1], ContentBlock::Text { text } if text == "private recall")
+    );
+    assert_eq!(
+        second.session().messages[2],
+        ConversationMessage::user_text("continue")
+    );
+    // A changed catalog is attached to the new user, not the old one.
+    let previous = second.catalog_anchor();
+    second.set_catalog_context(Some("different skills".into()), previous);
+    second.run_turn("new task", None).unwrap();
+    let changed = &second.api_client.0[1];
+    assert_eq!(&changed[..4], &second.session().messages[..4]);
+    assert!(
+        matches!(&changed[4].blocks[1], ContentBlock::Text { text } if text == "different skills")
+    );
+    // No catalog supplied on a revision: no automatic replay of any prior data.
+    second.run_turn("revision", None).unwrap();
+    assert_eq!(second.api_client.0[2], second.session().messages[..7]);
+    assert!(second.catalog_anchor().is_none());
+    let mut edited = stored;
+    edited.messages[0] = ConversationMessage::user_text("replacement");
+    let mut replaced = make(edited);
+    replaced.set_catalog_context(Some("live skills".into()), Some(anchor));
+    replaced.run_turn("next", None).unwrap();
+    assert_eq!(replaced.api_client.0[0][0].blocks.len(), 1);
+    assert_eq!(replaced.api_client.0[0][2].blocks.len(), 2);
+}
+
+#[test]
+fn catalog_context_compaction_reanchors_only_to_a_surviving_request() {
+    let mut session = Session::new();
+    let mut context = crate::request_context::RequestContext::default();
+    context.catalog = Some("live catalog".into());
+    context.begin(&session);
+    session
+        .messages
+        .push(ConversationMessage::user_text("first"));
+    context.finish(&session, true);
+    context.catalog = Some("live catalog".into());
+    context.turn = Some("current cue".into());
+    context.begin(&session);
+    assert!(context.tokens > crate::estimate_text_tokens("live catalog"));
+    let summary = ConversationMessage::user_text("summary");
+    let mut messages = vec![summary.clone(), ConversationMessage::user_text("second")];
+    context.compacted(1);
+    context.attach(&mut messages);
+    assert_eq!(messages[0], summary);
+    assert_eq!(messages[1].blocks.len(), 3);
+    context.compacted(2);
+    let mut removed = vec![summary.clone(), ConversationMessage::user_text("second")];
+    context.attach(&mut removed);
+    assert_eq!(removed[0], summary);
+    assert_eq!(removed[1].blocks.len(), 1);
+    context.finish(&session, false);
+    assert!(context.anchor.is_none());
+    assert_eq!(context.tokens, 0);
+}
+
 /// A removed transcript that needs several Map calls and a Reduce.
 fn map_reduce_sized_session() -> Session {
     let filler = "context ".repeat(1_000); // ~8k chars per message
@@ -6600,7 +6802,10 @@ fn activating_spawn_agent_via_tool_search_also_activates_collaboration_companion
         max_active: 24,
         last_used: BTreeMap::new(),
         tick: 0,
+        initial_positions: Default::default(),
         used_this_turn: BTreeSet::new(),
+        pending_next_turn: BTreeSet::new(),
+        search_expanded: false,
     };
 
     let (activated, _) = state.activate(vec!["spawn_agent".to_string()]);
@@ -6889,41 +7094,46 @@ fn single_threshold_rejects_an_expanding_auto_summary_without_altering_history()
 
 #[test]
 fn data_script_uses_child_permissions_and_both_hooks() {
-    let call = |policy: PermissionPolicy, hooks: RuntimeHookConfig, should_execute: bool| {
-        let mut rt = ConversationRuntime::new_with_features(
-            Session::new(),
-            ScriptedApiClient { call_count: 0 },
-            StaticToolExecutor::new().register("DataQuery", move |_| {
-                assert!(should_execute);
-                Ok("private page".into())
-            }),
-            policy,
-            vec![],
-            RuntimeFeatureConfig::default().with_hooks(hooks),
+    use crate::data_script::ScriptTool;
+    for (tool, input) in [
+        (ScriptTool::Query, r#"{"source":"a.csv"}"#),
+        (ScriptTool::Read, r#"{"path":"a.md"}"#),
+    ] {
+        let call = |policy: PermissionPolicy, hooks: RuntimeHookConfig, should_execute: bool| {
+            let mut rt = ConversationRuntime::new_with_features(
+                Session::new(),
+                ScriptedApiClient { call_count: 0 },
+                StaticToolExecutor::new().register(tool.name(), move |_| {
+                    assert!(should_execute);
+                    Ok("private page".into())
+                }),
+                policy,
+                vec![],
+                RuntimeFeatureConfig::default().with_hooks(hooks),
+            );
+            let child = crate::data_script::ScriptCall::new(
+                tool, "p:child:1".into(), input.into(), None,
+                std::time::Instant::now() + std::time::Duration::from_secs(20),
+            );
+            let result = rt.execute_script_wave(&[child], &mut None).pop().unwrap().result;
+            let err = result.unwrap_err().to_string();
+            assert!(!err.contains("private page"));
+        };
+        let allow = PermissionPolicy::new(PermissionMode::ReadOnly)
+            .with_tool_requirement(tool.name(), PermissionMode::ReadOnly);
+        call(
+            PermissionPolicy::new(PermissionMode::ReadOnly),
+            RuntimeHookConfig::new(vec![], vec![]),
+            false,
         );
-        let result = rt.execute_script_query(
-            "p:query:1",
-            r#"{"source":"a.csv"}"#,
-            &mut None,
-            std::time::Instant::now() + std::time::Duration::from_secs(20),
+        let deny = shell_snippet("printf 'blocked'; exit 2");
+        call(
+            allow.clone(),
+            RuntimeHookConfig::new(vec![deny.clone()], vec![]),
+            false,
         );
-        let err = result.unwrap_err().to_string();
-        assert!(!err.contains("private page"));
-    };
-    let allow = PermissionPolicy::new(PermissionMode::ReadOnly)
-        .with_tool_requirement("DataQuery", PermissionMode::ReadOnly);
-    call(
-        PermissionPolicy::new(PermissionMode::ReadOnly),
-        RuntimeHookConfig::new(vec![], vec![]),
-        false,
-    );
-    let deny = shell_snippet("printf 'blocked'; exit 2");
-    call(
-        allow.clone(),
-        RuntimeHookConfig::new(vec![deny.clone()], vec![]),
-        false,
-    );
-    call(allow, RuntimeHookConfig::new(vec![], vec![deny]), true);
+        call(allow, RuntimeHookConfig::new(vec![], vec![deny]), true);
+    }
 }
 
 #[test]
@@ -6950,6 +7160,7 @@ fn data_script_requires_explicit_catalog_and_host_opt_in() {
                 },
                 &mut None,
                 &mut 0,
+                &mut crate::data_script::Scratch::default(),
             )
             .unwrap_err();
         assert!(err.to_string().contains(if include_query {

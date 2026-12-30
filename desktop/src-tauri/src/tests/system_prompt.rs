@@ -18,7 +18,7 @@ fn prompt_cache_key_for_test(review_enabled: bool) -> SystemPromptCacheKey {
         include_builtin_memory: true,
         project_goal: String::new(),
         instruction_fingerprint: String::new(),
-        review_enabled,
+        review: if review_enabled { ReviewAvailability::Ready } else { ReviewAvailability::Off },
         builtin_disabled: Vec::new(),
         plugin_set: String::new(),
     }
@@ -34,8 +34,10 @@ fn the_completion_contract_only_promises_a_reviewer_that_will_run() {
         "# Project continuity\nLong-term project intent: Preserve evidence.".to_string();
     let with_review = build_system_prompt_uncached(&with_review_key).join("\n");
     assert!(with_review.contains("independent Reviewer"));
-    assert!(with_review.contains("review-eligible"));
-    assert!(with_review.contains("not automatically reviewed"));
+    assert!(with_review.contains("RequestIndependentReview"));
+    assert!(with_review.contains("A file change alone is not a reason"));
+    assert!(with_review.contains("code/frontend"));
+    assert!(with_review.contains("paper revisions"));
     assert!(with_review.contains("optional improvements do not block delivery"));
     assert!(with_review.contains("do not claim review passed"));
     assert!(with_review.contains("one-step edit"));
@@ -48,9 +50,19 @@ fn the_completion_contract_only_promises_a_reviewer_that_will_run() {
                 .expect("planning contract")
     );
 
+    let mut enabled_without_reviewer = prompt_cache_key_for_test(true);
+    enabled_without_reviewer.review = ReviewAvailability::MissingModel;
+    let missing_reviewer = build_system_prompt_uncached(&enabled_without_reviewer).join("\n");
+    assert!(missing_reviewer.contains("no independent Reviewer model is configured"));
+    assert!(missing_reviewer.contains("Settings > Models"));
+
     let without_review = build_system_prompt_uncached(&prompt_cache_key_for_test(false)).join("\n");
-    assert!(!without_review.contains("independent Reviewer"));
-    assert!(without_review.contains("Nothing reviews your result after this turn"));
+    assert!(without_review.contains("Respect that choice without reminders"));
+    assert!(!without_review.contains("RequestIndependentReview"));
+    let mut unset = prompt_cache_key_for_test(false);
+    unset.review = ReviewAvailability::Unset;
+    assert!(build_system_prompt_uncached(&unset).join("\n").contains("enable it or leave it off"));
+    assert!(without_review.contains("Settings > Models or the project summary"));
     // The rest of the contract is unchanged either way.
     assert!(without_review.contains("Complex task contract"));
     assert!(without_review.contains("TodoWrite"));

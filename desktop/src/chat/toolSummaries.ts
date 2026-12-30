@@ -682,7 +682,7 @@ export function imagePathsFromTool(
   // (for example when copying the generated artifact into a figures folder).
   // Keep the path in the auditable tool body, but do not create another image
   // preview from incidental command/log text.
-  if (["bash", "grep_search", "glob_search", "list_dir"].includes(block.name)) return paths;
+  if (["bash", "grep_search", "glob_search", "WorkspaceBatch", "WorkspacePatch", "list_dir"].includes(block.name)) return paths;
 
   collectImagePathsFromValue(parseToolBlockJson(block, "output"), paths, seen);
   if (block.output) collectImagePathsFromText(block.output, paths, seen);

@@ -81,6 +81,7 @@ function accountSummary(accounts: MailAccount[], copy: SettingsMailCopy) {
 export function MailSettingsDetail() {
   const language = useStore((state) => state.language);
   const copy = SETTINGS_COPY[language].mail;
+  const [readOnly, setReadOnly] = useState(true);
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
   const [form, setForm] = useState<GenericMailAccountInput>(DEFAULT_MAIL);
   const [discoveryResult, setDiscoveryResult] = useState<MailAutoconfigResult | null>(null);
@@ -170,6 +171,7 @@ export function MailSettingsDetail() {
     setTestResult(null);
     try {
       const account = await mailGenericConnect(normalizeMail(form));
+      setForm(current => ({ ...current, imapPassword: "", smtpPassword: "" }));
       setAccounts((current) => [...current.filter((item) => item.id !== account.id), account]);
       setTestResult({
         ok: true,
@@ -190,7 +192,7 @@ export function MailSettingsDetail() {
     setError(null);
     setTestResult(null);
     try {
-      const account = await mailConnect(provider);
+      const account = await mailConnect(provider, readOnly);
       setAccounts((current) => [...current.filter((item) => item.id !== account.id), account]);
     } catch (e) {
       setError(String(e));
@@ -229,6 +231,7 @@ export function MailSettingsDetail() {
           <div className="mail-settings-oauth-copy">
             <strong>{copy.oauthTitle}</strong>
             <span>{copy.oauthSub}</span>
+            <label className="vault-check"><input type="checkbox" checked={readOnly} disabled={busy !== null} onChange={e => setReadOnly(e.target.checked)} /> {language === "cn" ? "只读连接（不能发送或修改邮件）" : language === "es" ? "Solo lectura (sin enviar ni modificar)" : "Read-only connection (no sending or editing)"}</label>
           </div>
           <div className="mail-settings-oauth-actions">
             <button

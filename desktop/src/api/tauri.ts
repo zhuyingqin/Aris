@@ -114,6 +114,9 @@ export const screenshotCancel = () => invoke<void>("screenshot_cancel");
 
 /** Put the annotated crop on the system clipboard and dismiss the overlay. */
 export const screenshotCopy = (png: string) => invoke<void>("screenshot_copy", { png });
+/** Capture the selected browser region while scrolling the original window and stitch it. */
+export const screenshotScrollCapture = (rect: ScreenshotPinRect) =>
+  invoke<string>("screenshot_scroll_capture", { rect });
 
 /** Hand a staged crop to the main window's chat composer. */
 export const screenshotAttach = (path: string, name: string, preview: string | null) =>
@@ -962,8 +965,8 @@ export const oracleWebRoleSet = (input: OracleWebRoleSetInput) =>
 // ── Mail (Gmail API + Microsoft Graph) ────────────────────────────────────────
 
 export const mailAccountsGet = () => invoke<MailAccount[]>("mail_accounts_get");
-export const mailConnect = (provider: "gmail" | "outlook") =>
-  invoke<MailAccount>("mail_connect", { provider });
+export const mailConnect = (provider: "gmail" | "outlook", readOnly = false) =>
+  invoke<MailAccount>("mail_connect", { provider, readOnly });
 export const mailAutoconfig = (email: string) =>
   invoke<MailAutoconfigResult>("mail_autoconfig", { email });
 export const mailGenericTest = (input: GenericMailAccountInput) =>
@@ -1205,7 +1208,8 @@ export const reviewWorkflowDelete = (id: string) =>
 
 // ── Literature library ────────────────────────────────────────────────────────
 
-export const literatureLoad = <T>() => invoke<T>("literature_load");
+export const literatureLoad = <T>(options?: { projectId: string | null; knownRevision: string }) =>
+  invoke<T>("literature_load", options);
 export const literatureLibraryModel = <T>(projectId?: string | null) =>
   invoke<T>("literature_library_model", { projectId: projectId ?? null });
 export const literatureUpdateCollections = <T>(collections: unknown, projectId?: string | null) =>
@@ -1228,6 +1232,8 @@ export const literatureUpdateItem = <T>(itemId: string, patch: unknown, projectI
   invoke<T>("literature_update_item", { itemId, patch, projectId: projectId ?? null });
 export const literatureCreateItem = <T>(item: unknown, projectId?: string | null) =>
   invoke<T>("literature_create_item", { item, projectId: projectId ?? null });
+export const literatureTrashItems = <T>(itemIds: string[], projectId?: string | null) =>
+  invoke<T>("literature_trash_items", { itemIds, projectId: projectId ?? null });
 export const literatureRestoreItems = <T>(itemIds: string[], projectId?: string | null) =>
   invoke<T>("literature_restore_items", { itemIds, projectId: projectId ?? null });
 export const literaturePermanentlyDeleteItems = <T>(itemIds: string[], projectId?: string | null) =>
@@ -2527,9 +2533,9 @@ export const computerControlStatus = () =>
 export const computerControlStop = () => invoke<number>("computer_control_stop");
 /** Answer a window-access card: the chosen window's handle, or null to refuse. */
 export const computerAccessRespond = (sessionId: string, toolUseId: string, hwnd: number | null) =>
-  invoke<void>("computer_access_respond", { sessionId, toolUseId, hwnd });
+  tauriInvoke<void>("computer_access_respond", { sessionId, toolUseId, hwnd });
 export const computerAccessPending = (sessionId: string) =>
-  invoke<import("../chat/ComputerUseControls").ComputerAccessRequest[]>("computer_access_pending", { sessionId });
+  tauriInvoke<import("../chat/ComputerUseControls").ComputerAccessRequest[]>("computer_access_pending", { sessionId });
 export const chatPermissionRespond = (promptId: string, allow: boolean) =>
   invoke<void>("chat_permission_respond", { promptId, allow });
 export const chatQuestionRespond = (toolUseId: string, answer: string) =>

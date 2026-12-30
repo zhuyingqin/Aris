@@ -49,7 +49,7 @@ import LiteratureToolbar, { type LiteratureSortKey, type LibraryQuickFilter } fr
 import LibraryTopbar from "./LibraryTopbar";
 import ZoteroImportDialog from "./ZoteroImportDialog";
 import { noteText } from "./noteText";
-import { SETTINGS_TAB_REQUEST_EVENT, SETTINGS_TAB_REQUEST_KEY } from "../settingsTabRequest";
+import LiteratureSettings from "./LiteratureSettings";
 import DetailTabRail from "./LiteratureDetailTabs";
 import LibraryActionMenu, { LibraryMenuPopup, type LibraryMenuAction, type LibraryMenuAnchor } from "./LibraryActionMenu";
 import LiteratureBatchBar from "./LiteratureBatchBar";
@@ -1802,6 +1802,25 @@ class PdfImportCanceled extends Error {
   }
 }
 
+// Reuse a recent scan only for the very same loaded library. The weak key
+// does not keep an old project's papers alive after switching workspaces.
+const healthChecks = new WeakMap<LiteratureLibrary, {
+  expires: number;
+  result: Promise<LiteratureStorageStatus>;
+}>();
+
+function recentLibraryHealth() {
+  const library = useLiteratureStore.getState().library;
+  const cached = healthChecks.get(library);
+  if (cached && cached.expires > Date.now()) return cached.result;
+  const result = literatureStorageStatus<LiteratureStorageStatus>(true);
+  healthChecks.set(library, { result, expires: Date.now() + 60_000 });
+  void result.catch(() => {
+    if (healthChecks.get(library)?.result === result) healthChecks.delete(library);
+  });
+  return result;
+}
+
 export default function Literature({
   pageView: controlledPageView,
   onPageViewChange,
@@ -1818,7 +1837,7 @@ export default function Literature({
   const restorePapers = useLiteratureStore((s) => s.restorePapers);
   const permanentlyDeletePapers = useLiteratureStore((s) => s.permanentlyDeletePapers);
   const createManualItemInStore = useLiteratureStore((s) => s.createManualItem);
-  const loaded = useLiteratureStore((s) => s.loaded);
+  const loaded = useLiteratureStore((s) => s.loaded && s.loadedProjectId === (currentProject?.id ?? "default"));
   const activityOpen = useLiteratureStore((s) => s.activityOpen);
   const storeError = useLiteratureStore((s) => s.error);
   const load = useLiteratureStore((s) => s.load);
@@ -1930,6 +1949,7 @@ export default function Literature({
   const drawerRevealTimerRef = useRef<number | null>(null);
   const [newItemOpen, setNewItemOpen] = useState(false);
   const [zoteroOpen, setZoteroOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [newItemSaving, setNewItemSaving] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
   const [tagFilter, setTagFilter] = useState("");
@@ -2186,6 +2206,7 @@ export default function Literature({
     setSelectedTags(new Set());
     setSelectionCleared(false);
     setChecked(new Set());
+    setSettingsOpen(false);
     void load(projectId);
   }, [load, projectId]);
 
@@ -2272,7 +2293,7 @@ export default function Literature({
   // the integrity report below reads every page of the database.
   useEffect(() => {
     let disposed = false;
-    if (!isTauri()) {
+    if (!isTauri() || !loaded) {
       setStorageStatus(null);
       return () => { disposed = true; };
     }
@@ -2284,7 +2305,7 @@ export default function Literature({
         if (!disposed) setStorageStatus(null);
       });
     return () => { disposed = true; };
-  }, [library.searches.length, papers.length, projectId]);
+  }, [loaded, library.searches.length, papers.length, projectId]);
 
   // One integrity check per project, kept out of the poll above and deferred
   // until the library itself has loaded: it reads every page of the database,
@@ -2294,7 +2315,7 @@ export default function Literature({
     let disposed = false;
     setStorageHealth(null);
     if (!isTauri() || !loaded) return () => { disposed = true; };
-    void literatureStorageStatus<LiteratureStorageStatus>(true)
+    void recentLibraryHealth()
       .then((checked) => {
         if (!disposed) setStorageHealth(checked.health ?? null);
       })
@@ -2306,7 +2327,7 @@ export default function Literature({
 
   useEffect(() => {
     let cancelled = false;
-    if (!isTauri()) {
+    if (!isTauri() || !loaded) {
       setDuplicateCandidates([]);
       return () => { cancelled = true; };
     }
@@ -2318,7 +2339,7 @@ export default function Literature({
         if (!cancelled) setDuplicateCandidates([]);
       });
     return () => { cancelled = true; };
-  }, [papers.length, papers, projectId]);
+  }, [loaded, papers, projectId]);
 
   const createStorageBackup = async () => {
     if (!isTauri() || creatingStorageBackup) return;
@@ -3829,11 +3850,7 @@ export default function Literature({
     );
   };
 
-  const openLibrarySettings = () => {
-    try { sessionStorage.setItem(SETTINGS_TAB_REQUEST_KEY, "literature"); } catch { /* Session storage may be disabled. */ }
-    window.dispatchEvent(new CustomEvent(SETTINGS_TAB_REQUEST_EVENT, { detail: "literature" }));
-    setTab("settings");
-  };
+  const openLibrarySettings = () => setSettingsOpen(true);
   const searchTerm = searchFilter.trim().toLocaleLowerCase();
   const sidebarSearches = searchTerm
     ? library.searches.filter(({ name, query }) =>
@@ -4102,7 +4119,7 @@ export default function Literature({
         </NavSection>
 
       </div>
-      <button type="button" className="lit-sidebar-settings" onClick={openLibrarySettings}><SvgIcon name="settings" size={18} />{copy.libraryUi.settings}</button>
+      <button type="button" className="lit-sidebar-settings" aria-haspopup="dialog" onClick={openLibrarySettings}><SvgIcon name="settings" size={18} />{copy.libraryUi.settings}</button>
     </aside>
   );
 
@@ -4529,6 +4546,10 @@ export default function Literature({
 
   return (
     <div className="lit-page" ref={pageRef}>
+      {settingsOpen && (
+        <LiteratureSettings key={projectId} language={language} projectId={boundProjectId(projectId)}
+          onClose={() => setSettingsOpen(false)} onRenamed={() => load(projectId, { quiet: true })} />
+      )}
       {zoteroOpen && (
         <ZoteroImportDialog
           onClose={() => setZoteroOpen(false)}

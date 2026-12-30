@@ -10,8 +10,8 @@ import {
   writeProfileAvatar,
 } from "../profileAvatar";
 import { SETTINGS_COPY, type SettingsProfileCopy } from "./i18n";
-import { buildProfileActivitySeries, buildProfileHeatmap, type HeatmapMode } from "./profileHeatmap";
-import ProfileActivityChart from "./ProfileActivityChart";
+import { buildProfileActivitySeries, buildProfileHeatmap, recentUsage, usageWindow, type HeatmapMode } from "./profileHeatmap";
+import ProfileActivityChart, { formatRate } from "./ProfileActivityChart";
 import { readCachedProfileStats, refreshProfileStats, PROFILE_STATS_REFRESH_MS } from "./profileStatsCache";
 import "./Profile.css";
 
@@ -28,15 +28,6 @@ function formatTokens(value: number, language: Language, copy: SettingsProfileCo
   return Math.round(value).toLocaleString(languageLocale(language));
 }
 
-function formatDuration(seconds: number | null, unavailable: string, copy: SettingsProfileCopy): string {
-  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return unavailable;
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  if (hours > 0) return copy.durationHoursMinutes(hours, minutes);
-  if (minutes > 0) return copy.durationMinutes(minutes);
-  return copy.durationSeconds(Math.round(seconds));
-}
-
 function avatarInitial(account: NewApiAccount | null): string {
   const source = account?.displayName || account?.username || "";
   const first = source.trim().charAt(0);
@@ -49,14 +40,14 @@ export default function Profile({
   active = true,
   accountError = "",
   children,
-  renderActivity = (activity) => activity,
+  renderContent,
 }: {
   account: NewApiAccount | null;
   language: Language;
   active?: boolean;
   accountError?: string;
   children?: ReactNode;
-  renderActivity?: (activity: ReactNode) => ReactNode;
+  renderContent?: (renderHeader: (actions?: ReactNode) => ReactNode, activity: ReactNode) => ReactNode;
 }) {
   const copy = SETTINGS_COPY[language].profile;
   const backendAvailable = hasNativeBackend();
@@ -158,18 +149,8 @@ export default function Profile({
   const plan = verifiedAccount?.subscriptionName || verifiedAccount?.group || "";
   const group = verifiedAccount?.group && verifiedAccount.group !== plan ? verifiedAccount.group : "";
 
-  const tiles = stats
-    ? [
-        { label: copy.statCumulative, value: formatTokens(stats.cumulativeTokens, language, copy), detail: `${stats.cumulativeTokens.toLocaleString()} ${copy.tokenUnit}` },
-        { label: copy.statPeak, value: formatTokens(stats.peakDailyTokens, language, copy), detail: `${stats.peakDailyTokens.toLocaleString()} ${copy.tokenUnit}` },
-        { label: copy.statLongestTask, value: formatDuration(stats.longestTaskSeconds, copy.unavailable, copy), detail: copy.taskDurationHint },
-        { label: copy.statCurrentStreak, value: copy.days(stats.currentStreak), detail: copy.utcDays },
-        { label: copy.statLongestStreak, value: copy.days(stats.longestStreak), detail: copy.utcDays },
-      ]
-    : [];
-
-  return (
-    <div className="sp-profile">
+  const renderHeader = (actions?: ReactNode) => (
+    <>
       <div className="sp-profile-hero">
         <div className="sp-profile-identity">
           <button
@@ -209,25 +190,21 @@ export default function Profile({
             {avatarError && <div className="sp-profile-avatar-error" role="alert">{avatarError}</div>}
           </div>
         </div>
+        {actions}
       </div>
       {accountError && <div className="sp-profile-unavailable" role="alert">{copy.accountRefreshFailed} {accountError}</div>}
-
       {children}
+    </>
+  );
 
-      {renderActivity(<>
+  const activity = (
+    <>
       {statsUnavailable && <div className="sp-profile-unavailable" role="status">{stats ? copy.statsRefreshFailed : copy.statsUnavailable}</div>}
       {!stats && !statsUnavailable ? (
         <div className="sp-profile-loading">{copy.loading}</div>
       ) : stats ? (
         <>
-          <div className="sp-profile-tiles">
-            {tiles.map((tile) => (
-              <div className="sp-profile-tile" key={tile.label} title={tile.detail}>
-                <strong>{tile.value}</strong>
-                <span>{tile.label}</span>
-              </div>
-            ))}
-          </div>
+          <UsageChart daily={stats.daily} language={language} copy={copy} />
 
           <section className="sp-profile-activity">
             <div className="sp-profile-section-head">
@@ -304,21 +281,7 @@ export default function Profile({
               {!stats.metaLoggingEnabled && <div className="sp-profile-meta-hint">{copy.metaHint}</div>}
             </section>
 
-            <section className="sp-profile-skills">
-              <div className="sp-profile-section-title">{copy.topSkillsTitle}</div>
-              {stats.topSkills.length > 0 ? (
-                <div className="sp-profile-skill-list">
-                  {stats.topSkills.map((skill) => (
-                    <div className="sp-profile-skill-row" key={skill.name}>
-                      <span className="sp-profile-skill-name">/{skill.name}</span>
-                      <span className="sp-profile-skill-runs">{copy.runs(skill.runs)}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="sp-profile-empty">{copy.topSkillsEmpty}</div>
-              )}
-            </section>
+            <TopSkills skills={stats.topSkills} language={language} copy={copy} />
           </div>
           <section className="sp-profile-models">
             <div className="sp-profile-section-title">{copy.modelsTitle}</div>
@@ -333,7 +296,106 @@ export default function Profile({
           </section>
         </>
       ) : null}
-      </>)}
+    </>
+  );
+
+  return (
+    <div className="sp-profile">
+      {renderContent ? renderContent(renderHeader, activity) : <>{renderHeader()}{activity}</>}
     </div>
+  );
+}
+
+function TopSkills({ skills, language, copy }: {
+  skills: ProfileStats["topSkills"];
+  language: Language;
+  copy: SettingsProfileCopy;
+}) {
+  const maxRuns = skills.reduce((max, skill) => Math.max(max, skill.runs), 1);
+  return (
+    <section className="sp-profile-skills">
+      {skills.length ? (
+        <table className="sp-profile-skill-list" aria-label={copy.topSkillsTitle}>
+          <thead>
+            <tr>
+              <th scope="col" className="sp-profile-section-title">{copy.topSkillsTitle}</th>
+              <th scope="col">{copy.skillRunsTitle}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {skills.map((skill, index) => (
+              <tr key={skill.name}>
+                <th scope="row">
+                  <div className="sp-profile-skill-row">
+                    <span className="sp-profile-skill-rank" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
+                    <span className="sp-profile-skill-name" title={`/${skill.name}`}>/{skill.name}</span>
+                    <span className="sp-profile-skill-meter" aria-hidden="true">
+                      <span style={{ width: `${skill.runs / maxRuns * 100}%` }} />
+                    </span>
+                  </div>
+                </th>
+                <td>{skill.runs.toLocaleString(languageLocale(language))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <>
+          <div className="sp-profile-section-title">{copy.topSkillsTitle}</div>
+          <div className="sp-profile-empty">{copy.topSkillsEmpty}</div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function UsageChart({ daily, language, copy }: {
+  daily: ProfileStats["daily"];
+  language: Language;
+  copy: SettingsProfileCopy;
+}) {
+  const [metric, setMetric] = useState<"tokens" | "cache">("tokens");
+  const [period, setPeriod] = useState("30");
+  const [custom, setCustom] = useState(() => usageWindow(30));
+  const isCustom = period === "custom";
+  const preset = usageWindow(isCustom ? 30 : Number(period));
+  const { start, end } = isCustom ? custom : preset;
+  const label = isCustom ? `${start} – ${end}` : copy.recentUsage(Number(period));
+  const usage = useMemo(() => start >= preset.earliest && end <= preset.end
+    ? recentUsage(daily, start, end) : null, [daily, start, end, preset.earliest, preset.end]);
+
+  return (
+    <section className="sp-profile-activity" aria-label={label}>
+      <div className="sp-profile-section-head sp-profile-period">
+        <div className="sp-profile-section-title">{copy.activityTitle} · UTC</div>
+        <select aria-label={copy.usagePeriod} value={period} onChange={(event) => {
+          if (event.target.value === "custom") setCustom(preset);
+          setPeriod(event.target.value);
+        }}>
+          {[7, 30, 90].map((days) => <option value={days} key={days}>{copy.recentUsage(days)}</option>)}
+          <option value="custom">{copy.customPeriod}</option>
+        </select>
+      </div>
+      {isCustom && <div className="sp-profile-period sp-profile-dates">
+        <label>{copy.startDate}<input type="date" min={preset.earliest} max={preset.end} value={start}
+          onChange={(event) => setCustom({ ...custom, start: event.target.value })} /></label>
+        <label>{copy.endDate}<input type="date" min={preset.earliest} max={preset.end} value={end}
+          onChange={(event) => setCustom({ ...custom, end: event.target.value })} /></label>
+      </div>}
+      {!usage ? <div className="sp-profile-empty" role="alert">{copy.invalidPeriod}</div> : <>
+        <div className="sp-profile-metrics">
+          <button type="button" aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>
+            Tokens<strong title={usage.tokens.toLocaleString(languageLocale(language))}>{formatTokens(usage.tokens, language, copy)}</strong>
+          </button>
+          <button type="button" aria-pressed={metric === "cache"} onClick={() => setMetric("cache")} title={copy.cacheHint}>
+            {copy.cacheRate}<strong>{formatRate(usage.cacheRate, language)}</strong>
+          </button>
+        </div>
+        {usage.tokens > 0 ? <ProfileActivityChart key={label} rangeLabel={label} points={usage.points} mode={metric}
+          language={language} copy={copy} formatValue={(value) => formatTokens(value, language, copy)} />
+          : <div className="sp-profile-empty">{copy.emptyPeriod}</div>}
+        {metric === "cache" && <div className="sp-profile-chart-hint">{copy.cacheHint}</div>}
+      </>}
+    </section>
   );
 }

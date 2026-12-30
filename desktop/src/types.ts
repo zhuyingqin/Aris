@@ -1821,8 +1821,11 @@ export interface ChatEventsReplay {
 
 /** One day's aggregated activity, for the Profile Token-activity heatmap. */
 export interface ProfileDailyBucket {
-  /** Local calendar date, `YYYY-MM-DD`. */
+  /** UTC calendar date, `YYYY-MM-DD`. */
   date: string;
+  /** Absent in snapshots saved before cache reporting. */
+  promptTokens?: number;
+  cacheReadTokens?: number;
   tokens: number;
   turns: number;
 }

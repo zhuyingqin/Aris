@@ -259,6 +259,7 @@ pub(super) fn embedded(
             std::fs::write(&file, &data)?;
             ocr_text = recognize_or_warn(
                 &file,
+                None,
                 number,
                 cancel,
                 &mut output.ocr_engine,
