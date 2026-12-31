@@ -1,3 +1,6 @@
+import JournalAdvisor, { type Results } from "../journals/JournalAdvisor";
+import { invoke } from "../api/transport";
+import { openExternalUrl } from "../api/tauri";
 // A plugin panel in the `nav.page` slot: a page of its own, opened from the
 // navigation rail. Either the same declared panel the Chat sidebar draws, laid
 // out in columns, or (a panel with a `page`) the package's own HTML in a
@@ -88,7 +91,12 @@ export default function PluginPage({ panel, store, projectPath, language, onActi
       <PluginWebControls url={panel.web} language={language} onReload={web.reload} web={web} />
       {edit}
     </header>
-    <PluginWebFrame panel={panel} language={language} web={web} />
+    {/* The official page runs as trusted host UI, not a remote frame with an account bridge.
+        Drafts and any other package remain unprivileged web panels. */}
+    {!preview && panel.pluginName === "@local/journal-advisor" && panel.id === "journals" && panel.web === "https://ensuanx.com/journals.html"
+      ? <JournalAdvisor key={`${projectPath}:${web.reloadKey}`} language={language} open={openExternalUrl}
+          search={input => invoke<Results>("journal_search", { input })} />
+      : <PluginWebFrame panel={panel} language={language} web={web} />}
   </div>;
   if (panel.page) return <div className="plugin-page plugin-page-own" aria-label={title}>
     <header className="plugin-page-head">

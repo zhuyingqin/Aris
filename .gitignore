@@ -99,3 +99,10 @@ __pycache__/
 *.py[cod]
 # Generated, target-specific OCR runtime (no model binaries in Git).
 /desktop/src-tauri/resources/ocr/
+
+# Offline journal preparation, snapshots and exports stay outside public releases.
+/tools/journal-advisor/
+
+# Never package the separate legacy example's local journal records.
+/examples/plugins/elsevier-journals/elsevier-journals.json
+/examples/plugins/elsevier-journals/data/

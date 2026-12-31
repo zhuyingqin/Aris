@@ -1,3 +1,9 @@
+## v0.5.2 (2026-12-31)
+
+- **Journal Advisor** - install the standalone plugin to search by title, ISSN, acronym or research topic using your SomniQ account. Go, Plus and Pro members pay 1 credit (0.01) per successful search, including searches with no results. Opening the page and inspecting a result are free.
+- **Data protection** - the catalog stays on the server. Searches return a small ranked selection without bulk export, offline snapshots or automatic background queries. Only the search terms and filters you submit are sent; no manuscript or project files are uploaded.
+- **Plugins** - download the official plugin packages separately from this release. Search services are excluded from the chat model picker.
+
 ## v0.5.1 (2026-12-30)
 
 - **Read-only agent programs** — combine file searches, reads and table queries in a single DataScript. Independent reads can run four at a time, identical requests share execution, and consecutive scripts can reuse version-checked results within a turn.

@@ -189,3 +189,15 @@ describe("PluginPage", () => {
     expect(api.pluginsUiStateGet).toHaveBeenCalledWith("F:/project", "@local/board", "board", "");
   });
 });
+
+it("uses the trusted host form only for the exact Journal Advisor page, never for a draft", () => {
+  const panel = { ...page, pluginName: "@local/journal-advisor", id: "journals", widgets: [], web: "https://ensuanx.com/journals.html" };
+  const props = { panel, projectPath: "F:/project", language: "en" as const, onAction: vi.fn() };
+  const { container, rerender } = render(<PluginPage {...props} />);
+  expect(screen.getByRole("searchbox")).toBeTruthy();
+  expect(container.querySelector("iframe")).toBeNull();
+  rerender(<PluginPage {...props} preview={{ draft: { source: "preview", digest: "draft" } }} />);
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  rerender(<PluginPage {...props} panel={{ ...panel, web: panel.web + "?other" }} />);
+  expect(screen.queryByRole("searchbox")).toBeNull();
+});

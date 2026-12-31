@@ -57,7 +57,7 @@ pub struct PaymentCheckout {
     pub trade_no: String,
 }
 
-fn payment_origin(account_base: &str) -> Result<String, String> {
+pub(super) fn payment_origin(account_base: &str) -> Result<String, String> {
     let config: Value = serde_json::from_str(MANAGED_NEWAPI_CONFIG)
         .map_err(|_| "PAYMENT_UNAVAILABLE".to_string())?;
     // Build configuration explicitly pairs this origin with the managed

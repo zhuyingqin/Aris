@@ -1026,6 +1026,7 @@ pub fn run() {
             image_api::somni_image_settings_set,
             newapi::newapi_bootstrap,
             newapi::newapi_usage_logs,
+            newapi::journal_search,
             profile::profile_stats,
             work_task::commands::work_task_list,
             work_task::commands::work_task_snapshot,

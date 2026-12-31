@@ -4129,3 +4129,18 @@ fn a_broken_agent_declaration_blocks_the_package() {
         .iter()
         .any(|d| d.code == "agent" && d.path.as_deref() == Some("/somniq/agent")));
 }
+
+#[test]
+fn journal_advisor_only_declares_the_official_web_panel() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/journal-advisor");
+    let temp = tempfile::tempdir().unwrap();
+    let store = test_store(&temp, temp.path());
+    let preview = store.preview(&source).unwrap();
+    assert!(preview.can_enable, "{:?}", preview.diagnostics);
+    let caps = preview.capabilities;
+    assert!(caps.mcp_servers.is_empty() && caps.skills.is_empty());
+    assert_eq!(caps.ui_panels.len(), 1);
+    let panel = &caps.ui_panels[0];
+    assert_eq!(panel.web.as_deref(), Some("https://ensuanx.com/journals.html"));
+    assert!(panel.page.is_none() && panel.tools.is_empty());
+}
