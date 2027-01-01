@@ -13,6 +13,8 @@ runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# Live CPU/memory/disk/GPU load for the pool view; only the parts we read.
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "gpu"] }
 thiserror = "1"
 walkdir = "2"
 

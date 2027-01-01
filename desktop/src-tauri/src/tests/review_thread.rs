@@ -9,6 +9,45 @@ use runtime::{
 };
 use std::collections::VecDeque;
 
+#[test]
+fn a_budget_limited_reviewer_turn_keeps_its_final_verdict() {
+    let chat = chat("checkpoint-verdict");
+    let mut steps = (0..MAX_ROUND_ITERATIONS)
+        .map(|i| Step::Tool(TOOL_READ, json!({"path":"notes.md", "startLine":i + 1}).to_string()))
+        .collect::<Vec<_>>();
+    steps.push(Step::Say(verdict("revise")));
+    let backend = FakeBackend::new("model-a", steps);
+    let output = round(&chat, &backend, 1, "FULL", "INCREMENT").unwrap();
+    assert_eq!(output.text, verdict("revise"));
+    assert_eq!(backend.requests().len(), MAX_ROUND_ITERATIONS + 1);
+}
+
+#[test]
+fn a_checkpoint_without_a_verdict_does_not_advance_review() {
+    let mut summary = runtime::TurnSummary {
+        assistant_messages: Vec::new(),
+        tool_results: Vec::new(),
+        iterations: MAX_ROUND_ITERATIONS + 1,
+        usage: TokenUsage::default(),
+        auto_compaction: None,
+        delivery_checkpoint: Some("duration_budget".to_string()),
+        outcome: runtime::TurnOutcome::BudgetLimited,
+        answer_start: None,
+    };
+    for text in ["", "Work may remain unfinished.", "{}", r#"{"verdict":"pass"}"#] {
+        summary.assistant_messages = vec![ConversationMessage::assistant(vec![ContentBlock::Text {
+            text: text.into(),
+        }])];
+        assert_eq!(final_review_text(&summary), Err(RoundError::BudgetLimited(text.into())));
+    }
+    summary.assistant_messages = vec![ConversationMessage::assistant(vec![ContentBlock::Text {
+        text: verdict("pass"),
+    }])];
+    assert_eq!(final_review_text(&summary).unwrap(), verdict("pass"));
+    summary.outcome = runtime::TurnOutcome::Blocked;
+    assert!(final_review_text(&summary).is_err());
+}
+
 // ---- a scripted Reviewer model --------------------------------------------------
 
 /// The verdict a Reviewer answers with.

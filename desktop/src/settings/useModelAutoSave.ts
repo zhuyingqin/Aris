@@ -5,7 +5,7 @@ import { useStore, type Language } from "../store";
 import { formatUserFacingError } from "../errorMessage";
 import { notifyChatModelsUpdated } from "../modelEvents";
 
-const MODEL_FIELDS = ["summarizerModel", "retrievalCardModel", "webProxyUrl"] as const;
+const MODEL_FIELDS = ["summarizerModel", "retrievalCardModel", "webProxyUrl", "gptCompactionK"] as const;
 interface Params {
   configView: ConfigView | null;
   setConfigView: Dispatch<SetStateAction<ConfigView | null>>;

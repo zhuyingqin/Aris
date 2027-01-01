@@ -13,6 +13,9 @@ function reviewerName(block: ReviewBlock, language: Language) {
 
 function reviewStatus(block: ReviewBlock, language: Language) {
   const reviewer = reviewerName(block, language);
+  if (block.phase === "paused" && block.verdict === "revise") {
+    return tr(language, "修订已暂停，尚未通过审核", "Revision paused; review not passed", "Revisión en pausa; falta aprobación");
+  }
   if (language === "cn") {
     if (block.phase === "reviewing") return `${reviewer} 正在独立审核`;
     if (block.phase === "revising") {

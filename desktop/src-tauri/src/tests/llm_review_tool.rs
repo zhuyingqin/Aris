@@ -156,6 +156,7 @@ fn kernel_llm_review_uses_the_configured_child_and_explicit_compatibility_routes
         configure_reviewer(&mut fixture, &gateway, mode);
         let chat = crate::review_thread::tests::chat(&format!("kernel-llm-{mode}-{bound}"));
         let mut executor = KernelToolExecutor {
+            account_access: None,
             session_id: chat.agent.session_id().into(),
             turn_id: chat.agent.turn_id().into(),
             turn_agent: bound.then(|| chat.agent.clone()),

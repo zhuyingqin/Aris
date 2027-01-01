@@ -1338,6 +1338,40 @@ pub fn render_docx(
     render_bytes(&path, &bytes, cancel)
 }
 
+/// Convert an already preflighted snapshot in a private directory, never the user's open file.
+pub(crate) fn convert_local_pdf(dir: &Path, input: &Path, slides: bool, cancel: &dyn Fn() -> bool) -> io::Result<String> {
+    let profile = dir.join("profile");
+    fs::create_dir(&profile)?;
+    let mut soffice = executable("SOMNIQ_LIBREOFFICE", if cfg!(windows) { "soffice.com" } else { "soffice" });
+    if !soffice.is_absolute() && crate::execution_env_var_os("SOMNIQ_LIBREOFFICE").is_none() {
+        let standard = if cfg!(target_os = "macos") {
+            PathBuf::from("/Applications/LibreOffice.app/Contents/MacOS/soffice")
+        } else if cfg!(windows) {
+            PathBuf::from(r"C:\Program Files\LibreOffice\program\soffice.com")
+        } else { PathBuf::from("/usr/bin/soffice") };
+        if standard.is_file() { soffice = standard; }
+    }
+    let version = engine_version(&soffice, "LibreOffice", cancel)?;
+    let profile_url = url::Url::from_directory_path(&profile)
+        .map_err(|()| failure("profile_path", "cannot construct local profile URL"))?;
+    let mut command = crate::hidden_command(soffice);
+    command
+        .arg(format!("-env:UserInstallation={profile_url}"))
+        .args([
+            "--headless",
+            "--nologo",
+            "--nodefault",
+            "--norestore",
+            "--convert-to",
+            if slides { "pdf:impress_pdf_Export" } else { "pdf:writer_pdf_Export" },
+            "--outdir",
+        ])
+        .arg(dir)
+        .arg(input);
+    run(&mut command, "LibreOffice PDF", cancel)?;
+    Ok(version)
+}
+
 fn render_bytes(
     path: &Path,
     bytes: &[u8],
@@ -1360,33 +1394,7 @@ fn render_bytes(
     let profile = job.path().join("profile");
     let output = job.path().join("document.pdf");
     fs::write(&input, bytes)?;
-    fs::create_dir(&profile)?;
-    let soffice = executable(
-        "SOMNIQ_LIBREOFFICE",
-        if cfg!(windows) {
-            "soffice.com"
-        } else {
-            "soffice"
-        },
-    );
-    let version = engine_version(&soffice, "LibreOffice", cancel)?;
-    let profile_url = url::Url::from_directory_path(&profile)
-        .map_err(|()| failure("profile_path", "cannot construct local profile URL"))?;
-    let mut command = crate::hidden_command(soffice);
-    command
-        .arg(format!("-env:UserInstallation={profile_url}"))
-        .args([
-            "--headless",
-            "--nologo",
-            "--nodefault",
-            "--norestore",
-            "--convert-to",
-            "pdf:writer_pdf_Export",
-            "--outdir",
-        ])
-        .arg(job.path())
-        .arg(&input);
-    run(&mut command, "LibreOffice PDF", cancel)?;
+    let version = convert_local_pdf(job.path(), &input, false, cancel)?;
     let pdf = bounded_read(&output, MAX_DOCUMENT)?;
     let parsed = lopdf::Document::load_mem(&pdf).map_err(|e| failure("invalid_pdf", e))?;
     let pages = parsed.get_pages().len();

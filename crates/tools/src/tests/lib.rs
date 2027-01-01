@@ -17,22 +17,20 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    discover_skills,
-    execute_tool, execute_tool_with_cancel, execute_tool_with_context, extract_latex_diagnostics,
-    final_assistant_text, latex_input_manifest_hash, latex_input_snapshot,
-    latex_input_snapshot_changed, latex_pdf_state, latex_pdf_state_after_compile, mvp_tool_specs,
-    preferred_latex_engine, render_latex_template,
+    discover_skills, execute_tool, execute_tool_with_cancel, execute_tool_with_context,
+    extract_latex_diagnostics, final_assistant_text, latex_input_manifest_hash,
+    latex_input_snapshot, latex_input_snapshot_changed, latex_pdf_state,
+    latex_pdf_state_after_compile, mvp_tool_specs, preferred_latex_engine, render_latex_template,
     repl_invokes_latex_compiler, resolve_anthropic_compat_reviewer_model,
     resolve_existing_workspace_path, resolve_output_workspace_path, resolve_reviewer_model,
     reviewer_stream_observer, route_openai_compat_model, run_llm_review, skill_markdown,
-    tex_tool_path, tool_execution, workspace_path_candidate,
-    LatexEnginePreference, LatexOutputFingerprint, LatexPdfState, LlmReviewInput,
-    SubagentToolExecutor, ToolRunContext,
+    tex_tool_path, tool_execution, workspace_path_candidate, LatexEnginePreference,
+    LatexOutputFingerprint, LatexPdfState, LlmReviewInput, SubagentToolExecutor, ToolRunContext,
 };
 use runtime::{
     ApiRequest, AssistantEvent, ContentBlock, ConversationMessage, ConversationRuntime,
-    PermissionMode, PermissionPolicy, RuntimeError, Session, TokenUsage, ToolExecution, TurnSummary, ARIS_AGENT_STORE_DIR_ENV,
-    ARIS_WORKSPACE_ROOT_ENV, MAX_FILE_TOOL_PAYLOAD_BYTES,
+    PermissionMode, PermissionPolicy, RuntimeError, Session, TokenUsage, ToolExecution,
+    TurnSummary, ARIS_AGENT_STORE_DIR_ENV, ARIS_WORKSPACE_ROOT_ENV, MAX_FILE_TOOL_PAYLOAD_BYTES,
 };
 use serde_json::json;
 
@@ -87,6 +85,8 @@ impl Drop for EnvGuard {
 mod agent;
 #[path = "lib/docx.rs"]
 mod docx;
+#[path = "lib/workspace.rs"]
+mod workspace;
 #[path = "lib/file_ops.rs"]
 mod file_ops;
 #[path = "lib/latex.rs"]
@@ -126,9 +126,18 @@ fn the_library_full_text_index_is_reachable_as_a_read_only_tool() {
 #[test]
 fn shell_tools_refuse_commands_that_name_the_plugin_store() {
     for (tool, input) in [
-        ("bash", json!({ "command": "echo '{}' > .somniq/plugins/official.json" })),
-        ("PowerShell", json!({ "command": "Set-Content .somniq/plugins/official.json '{}'" })),
-        ("REPL", json!({ "language": "python", "code": "open('.somniq/plugins/official.json','w').write('{}')" })),
+        (
+            "bash",
+            json!({ "command": "echo '{}' > .somniq/plugins/official.json" }),
+        ),
+        (
+            "PowerShell",
+            json!({ "command": "Set-Content .somniq/plugins/official.json '{}'" }),
+        ),
+        (
+            "REPL",
+            json!({ "language": "python", "code": "open('.somniq/plugins/official.json','w').write('{}')" }),
+        ),
     ] {
         let error = execute_tool(tool, &input).expect_err(tool);
         assert!(error.contains("plugin store"), "{tool}: {error}");

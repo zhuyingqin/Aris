@@ -250,6 +250,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.17.0
+
+      - name: Package official plugins from the release commit
+        run: |
+          node .github/scripts/package-plugins.cjs
+          cd dist/plugins
+          sha256sum -c plugins.sha256
+          for plugin in *.zip; do unzip -tq "$plugin"; done
+
       - name: Prepare release notes from the changelog
         env:
           RELEASE_TAG: ${{ needs.release-metadata.outputs.release_tag }}
@@ -298,6 +309,8 @@ jobs:
             macos/SomniQ Studio.app.tar.gz
             macos/SomniQ Studio.app.tar.gz.sig
             latest.json
+            dist/plugins/*.zip
+            dist/plugins/plugins.sha256
           overwrite_files: true
           generate_release_notes: true
 

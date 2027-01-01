@@ -33,6 +33,11 @@ pub struct PdfExtractionMetadata {
     pub warnings: Vec<String>,
     pub page_count: Option<usize>,
     pub pages_without_text: Vec<u32>,
+    /// Pages fully included in this particular text window, not merely parsed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returned_pages: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suspicious_pages: Vec<u32>,
     /// A text layer cannot certify layout, formula structure, or glyph identity.
     pub exact_content_verified: bool,
     pub verification_hint: String,
@@ -42,6 +47,7 @@ pub struct PdfExtractionMetadata {
 pub struct PdfTextExtraction {
     pub text: String,
     pub metadata: PdfExtractionMetadata,
+    pub(crate) page_lines: Vec<(u32, usize, usize)>,
 }
 
 impl PdfTextExtraction {
@@ -73,14 +79,14 @@ pub fn extract_pdf_text_with_quality(bytes: &[u8]) -> Option<PdfTextExtraction> 
     // Unsupported fonts/content can panic in the upstream extractor. Preserve
     // the conversation and disclose the fallback rather than losing the turn.
     let extracted = std::panic::catch_unwind(|| extract_by_page(bytes));
-    let (text, method, mut warnings, page_count, pages_without_text) = match extracted {
-        Ok(Ok(extraction)) => (extraction.text, "pdf_extract", extraction.warnings, Some(extraction.page_count), extraction.pages_without_text),
+    let (text, method, mut warnings, page_count, pages_without_text, suspicious_pages, page_lines) = match extracted {
+        Ok(Ok(extraction)) => (extraction.text, "pdf_extract", extraction.warnings, Some(extraction.page_count), extraction.pages_without_text, extraction.suspicious_pages, extraction.page_lines),
         Ok(Err(_)) | Err(_) => (
             crate::file_ops::extract_pdf_text_legacy(bytes).unwrap_or_default(),
             "legacy_fallback",
             vec!["The bundled PDF extractor could not decode this document; the simplified fallback may misread font encodings or omit content.".to_string()],
             None,
-            Vec::new(),
+            Vec::new(), Vec::new(), Vec::new(),
         ),
     };
     let text = text.replace('\0', "").trim().to_string();
@@ -97,12 +103,15 @@ pub fn extract_pdf_text_with_quality(bytes: &[u8]) -> Option<PdfTextExtraction> 
     };
     Some(PdfTextExtraction {
         text,
+        page_lines,
         metadata: PdfExtractionMetadata {
             method: method.to_string(),
             quality,
             warnings,
             page_count,
             pages_without_text,
+            suspicious_pages,
+            returned_pages: Vec::new(),
             exact_content_verified: false,
             verification_hint: "Text-layer extraction only. Check the rendered PDF page before claiming exact verification of formulas, numeric values, or quotations.".to_string(),
         },
@@ -113,6 +122,8 @@ struct PageExtraction {
     text: String,
     page_count: usize,
     pages_without_text: Vec<u32>,
+    suspicious_pages: Vec<u32>,
+    page_lines: Vec<(u32, usize, usize)>,
     warnings: Vec<String>,
 }
 
@@ -129,6 +140,8 @@ fn extract_by_page(bytes: &[u8]) -> Result<PageExtraction, String> {
         text: String::new(),
         page_count: pages.len(),
         pages_without_text: Vec::new(),
+        suspicious_pages: Vec::new(),
+        page_lines: Vec::new(),
         warnings: Vec::new(),
     };
     if pages.len() > MAX_TEXT_PAGES {
@@ -152,6 +165,16 @@ fn extract_by_page(bytes: &[u8]) -> Result<PageExtraction, String> {
                 if !result.text.is_empty() {
                     result.text.push_str("\n\n");
                 }
+                if has_suspicious_text(&text) {
+                    result.suspicious_pages.push(*page);
+                    result.warnings.push(format!(
+                        "Page {page} has suspicious glyphs; inspect this page with read_pdf_pages."
+                    ));
+                }
+                let start = result.page_lines.last().map_or(1, |(_, _, end)| end + 2);
+                result
+                    .page_lines
+                    .push((*page, start, start + text.lines().count() - 1));
                 result.text.push_str(&text);
             }
             Ok(Ok(_)) => result.pages_without_text.push(*page),
@@ -183,7 +206,7 @@ pub fn extract_pdf_text_from_bytes(bytes: &[u8]) -> Option<String> {
     extract_pdf_text_with_quality(bytes).map(|extraction| extraction.text_for_reading())
 }
 
-fn has_suspicious_text(text: &str) -> bool {
+pub fn has_suspicious_text(text: &str) -> bool {
     let mut characters = 0usize;
     let mut damaged = 0usize;
     for character in text.chars() {

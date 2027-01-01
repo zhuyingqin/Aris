@@ -1,9 +1,4 @@
 use super::*;
-use crate::{read_file_cache_get, read_file_cache_put, ReadFileCacheKey, READ_FILE_CACHE};
-use std::collections::VecDeque;
-use std::sync::Mutex;
-use std::time::SystemTime;
-
 fn execute_file_tool(name: &str, input: &serde_json::Value) -> Result<String, String> {
     let mut input = input.clone();
     if matches!(
@@ -325,50 +320,6 @@ fn file_tools_cover_read_write_and_edit_behaviors() {
 
     std::env::set_current_dir(&original_dir).expect("restore cwd");
     let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn read_file_cache_is_lru_and_keys_distinct_read_windows() {
-    let mut cache = READ_FILE_CACHE
-        .get_or_init(|| Mutex::new(VecDeque::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.clear();
-    drop(cache);
-
-    let path = PathBuf::from("cache-unit.txt");
-    let modified = SystemTime::UNIX_EPOCH;
-    let first = ReadFileCacheKey {
-        path: path.clone(),
-        modified,
-        len: 12,
-        revision: "sha256:first".to_string(),
-        offset: None,
-        limit: None,
-    };
-    let window = ReadFileCacheKey {
-        path,
-        modified,
-        len: 12,
-        revision: "sha256:first".to_string(),
-        offset: Some(2),
-        limit: Some(3),
-    };
-
-    read_file_cache_put(first.clone(), "full".to_string());
-    read_file_cache_put(window.clone(), "window".to_string());
-    assert_eq!(read_file_cache_get(&first).as_deref(), Some("full"));
-    assert_eq!(read_file_cache_get(&window).as_deref(), Some("window"));
-
-    let changed_file = ReadFileCacheKey {
-        modified: modified + std::time::Duration::from_secs(1),
-        revision: "sha256:changed".to_string(),
-        ..first
-    };
-    assert!(
-        read_file_cache_get(&changed_file).is_none(),
-        "a changed mtime must invalidate the cached read"
-    );
 }
 
 #[test]
@@ -988,6 +939,7 @@ fn shell_file_writes_report_the_revision_the_next_edit_needs() {
         .iter()
         .find(|(path, _)| path.ends_with("tracked.txt"))
         .expect("tracked.txt change");
+    assert!(change["revisionRef"].is_string());
     let reported = change["revision"].as_str().expect("reported revision");
     assert_eq!(
         reported,
@@ -1535,4 +1487,156 @@ fn file_mutations_reject_missing_revisions_even_without_schema_validation() {
             "{name}: {error}"
         );
     }
+}
+
+#[test]
+fn multi_edit_parameter_errors_locate_bad_items_without_echoing_content() {
+    let mut request = json!({
+        "path": "doc.txt", "expected_revision": "absent",
+        "edits": [{"old_string":"a", "new_string":"b"}, {"old_string":"b", "private text":"c"}]
+    });
+    let err = crate::parse_multi_edit(&request).unwrap_err();
+    assert!(err.contains("edit 2") && err.contains("new_string"));
+    assert!(!err.contains("private text"));
+    request["edits"] = json!("[private text]");
+    let err = crate::parse_multi_edit(&request).unwrap_err();
+    assert!(err.contains("array") && !err.contains("private text"));
+}
+
+#[test]
+#[ignore = "local workspace audit timing, not a CI performance gate"]
+fn benchmark_workspace_audit_unchanged() {
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = temp_path("audit-no-change-benchmark");
+    fs::create_dir_all(&dir).unwrap();
+    let _workspace = EnvGuard::set("ARIS_WORKSPACE_ROOT", &dir);
+    let text = "abcd".repeat(65536);
+    for n in 0..128 {
+        fs::write(dir.join(format!("sample-{n}.txt")), &text).unwrap();
+    }
+    assert_eq!(
+        crate::capture_workspace_text_snapshot()
+            .unwrap()
+            .files
+            .len(),
+        128
+    );
+    let mut times = Vec::new();
+    for _ in 0..9 {
+        let started = std::time::Instant::now();
+        let result =
+            crate::run_json_with_workspace_audit("bash", &ToolRunContext::default(), || {
+                Ok(json!({}))
+            })
+            .unwrap();
+        times.push(started.elapsed().as_micros());
+        assert_eq!(result, "{}");
+    }
+    times.sort_unstable();
+    eprintln!(
+        "audit-only 128 x 256 KiB, median {} us: {times:?}",
+        times[4]
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn revision_refs_are_optional_and_bound_to_observed_session_path_and_bytes() {
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let root = temp_path("revision-refs");
+    fs::create_dir_all(root.join("child")).unwrap();
+    let _workspace = EnvGuard::set("ARIS_WORKSPACE_ROOT", &root);
+    for file in ["child/a.txt", "child/b.txt"] {
+        fs::write(root.join(file), "original").unwrap();
+    }
+    let call = |session: &str, tool: &str, args: serde_json::Value| {
+        let ctx = ToolRunContext {
+            session_id: Some(session.into()),
+            ..ToolRunContext::default()
+        };
+        execute_tool_with_context(tool, &args, ctx)
+            .map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap())
+    };
+    let read = call("author", "read_file", json!({"path":"child/a.txt"})).unwrap();
+    let handle = read["file"]["revisionRef"].as_str().unwrap();
+    assert!(handle.starts_with("r:") && handle.len() < 24);
+    assert!(read["file"]["revision"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+    let request = |path: &str| json!({"path":path,"expected_revision":handle,"old_string":"original","new_string":"updated"});
+    assert!(call("reviewer", "edit_file", request("child/a.txt"))
+        .unwrap_err()
+        .contains("revisionRef"));
+    assert!(call("author", "edit_file", request("child/b.txt"))
+        .unwrap_err()
+        .contains("revisionRef"));
+    {
+        let _nested = EnvGuard::set("ARIS_WORKSPACE_ROOT", root.join("child"));
+        assert!(call("author", "edit_file", request("a.txt"))
+            .unwrap_err()
+            .contains("revisionRef"));
+    }
+    let changed = call("author", "edit_file", request("child/a.txt")).unwrap();
+    let current = changed["revisionRef"].as_str().unwrap();
+    assert_ne!(handle, current);
+    assert!(call("author", "edit_file", request("child/a.txt"))
+        .unwrap_err()
+        .contains("revision_conflict"));
+    fs::write(root.join("child/a.txt"), "outside").unwrap();
+    let err = call(
+        "author",
+        "write_file",
+        json!({"path":"child/a.txt","expected_revision":current,"content":"overwrite"}),
+    )
+    .unwrap_err();
+    assert!(err.contains("revision_conflict"));
+    assert_eq!(
+        fs::read_to_string(root.join("child/a.txt")).unwrap(),
+        "outside"
+    );
+    let batch = call(
+        "author",
+        "read_files",
+        json!({"requests":[{"path":"child/a.txt"},{"path":"child/b.txt"}]}),
+    )
+    .unwrap();
+    let results = &batch["results"];
+    let written = call("author", "write_files", json!({"files":[
+        {"path":"child/a.txt","expected_revision":results[0]["result"]["file"]["revisionRef"],"content":"A"},
+        {"path":"child/b.txt","expected_revision":results[1]["result"]["file"]["revision"],"content":"B"}
+    ]})).unwrap();
+    assert!(written["results"][0]["revisionRef"].is_string());
+    assert_eq!(fs::read_to_string(root.join("child/b.txt")).unwrap(), "B");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn audit_scan_retains_only_delta_including_same_size_rewrites() {
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let root = temp_path("audit-delta");
+    fs::create_dir_all(&root).unwrap();
+    let _workspace = EnvGuard::set("ARIS_WORKSPACE_ROOT", &root);
+    for name in ["stable.txt", "removed.txt", "changed.txt"] {
+        fs::write(root.join(name), "before").unwrap();
+    }
+    let mut before = crate::capture_workspace_text_snapshot().unwrap();
+    fs::remove_file(root.join("removed.txt")).unwrap();
+    fs::write(root.join("changed.txt"), "change").unwrap();
+    fs::write(root.join("new.txt"), "new").unwrap();
+    let after = crate::scan_workspace_text(Some(&mut before)).unwrap();
+    assert_eq!(before.files.len(), 2);
+    assert_eq!(after.files.len(), 2);
+    let root = runtime::canonicalize(root).unwrap();
+    assert_eq!(before.files[&root.join("changed.txt")], "before");
+    assert_eq!(after.files[&root.join("changed.txt")], "change");
+    assert!(before.files.contains_key(&root.join("removed.txt")));
+    assert!(after.files.contains_key(&root.join("new.txt")));
+    fs::remove_dir_all(root).unwrap();
 }

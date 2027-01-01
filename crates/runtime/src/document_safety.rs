@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-pub const LOCAL_DOCUMENT_READ_GUIDANCE: &str = "Read local documents from their saved file snapshot. Prefer read_docx/read_file/read_files for DOCX and file parsers for other formats; these reads do not include unsaved edits in Word/WPS. Never attach to or create Word/WPS automation objects to read a document, call Application.Quit/Documents.Close, close an editor window, or terminate an editor process to release a file lock. If a file is locked or access is denied, try a readable saved copy; otherwise explain that the current saved file cannot be read and let the user save/export a copy while keeping the editor open. Legacy .doc conversion must work on a copy without controlling the user's editor.";
+pub const LOCAL_DOCUMENT_READ_GUIDANCE: &str = "Read local documents from their saved file with read_docx/read_file/read_files; these reads do not include unsaved edits in Word/WPS. Do not automate, close or terminate the user's Word/WPS editor to read or unlock a file: if it is locked, use a readable saved copy or ask the user to save/export one while keeping the editor open. Convert legacy .doc files on a copy.";
 
 fn rejection(reason: &str) -> io::Error {
     io::Error::new(

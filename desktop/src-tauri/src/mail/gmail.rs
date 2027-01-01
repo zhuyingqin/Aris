@@ -19,7 +19,11 @@ const BASE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const PAGE_SIZE: u32 = 25;
 
 fn client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::new()
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .expect("mail HTTP client")
 }
 
 fn get(token: &str, url: &str) -> Result<Value, String> {
@@ -155,6 +159,15 @@ pub fn list(
     query: &str,
     page_token: Option<&str>,
 ) -> Result<MailMessageList, String> {
+    list_checked(token, folder, query, page_token, || Ok(()))
+}
+pub(super) fn list_checked(
+    token: &str,
+    folder: &str,
+    query: &str,
+    page_token: Option<&str>,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<MailMessageList, String> {
     let mut url = format!("{BASE}/messages?maxResults={PAGE_SIZE}");
     if !folder.is_empty() {
         url.push_str(&format!("&labelIds={}", urlencoding::encode(folder)));
@@ -178,6 +191,7 @@ pub fn list(
         .unwrap_or(&empty);
     let mut messages = Vec::new();
     for reference in refs {
+        check()?;
         let Some(id) = reference.get("id").and_then(Value::as_str) else {
             continue;
         };

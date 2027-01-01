@@ -1,0 +1,102 @@
+{
+  "about": "Requests with the tools and skills a good turn reaches for. source=session: the request text of a real turn that invoked that skill or needed that tool; source=curated: written from how users phrase this kind of work. A tool hits when it is active from the first request; a skill hits when its description is in front of the model at turn start. See docs/development-logic/chat-kernel-plugin-packs.md (P0).",
+  "baseline": {
+    "tool_hits_permille": 972,
+    "skill_hits_permille": 985
+  },
+  "cases": [
+    {"source": "session", "request": "审查这篇论文， /research-review ，给出一个审查的报告，使用Latex进行报告撰写，可以使用Scopus搜索相关文献评估其创新性，审查完后使用LLM Review对我们报告提出修改意见，并且进行修改", "skills": ["research-review"], "tools": ["LiteratureSearch", "LlmReview"]},
+    {"source": "session", "request": "Review the current paper for its research question, method design, evidence chain, structure, and writing quality, then give actionable revision suggestions.", "skills": ["research-review"]},
+    {"source": "session", "request": "这个文献 帮我审一下", "skills": ["research-review"]},
+    {"source": "session", "request": "使用openalex搜索呢", "skills": ["openalex"], "tools": ["LiteratureSearch"]},
+    {"source": "session", "request": "只用open Alex进行搜索呢", "skills": ["openalex"]},
+    {"source": "session", "request": "你从scopus上搜索文献，近5年发表的，通过分析摘要，然后告诉我应该如何做", "tools": ["LiteratureSearch"], "skills": ["literature-search"]},
+    {"source": "session", "request": "继续完善文献的搜索，我感觉还有A novel semisupervised approach for caustic concentration prediction in alumina production这类文献没有检索到，完善检索库后，采用写作skills，完善问题定义前面的第二段及第三段部分", "skills": ["paper-write", "literature-search"], "tools": ["LiteratureSearch", "edit_file"]},
+    {"source": "session", "request": "帮我构建一个ESN的图，使用网页GPT", "tools": ["ChatGptWebImage"]},
+    {"source": "session", "request": "请在当前 SomniQ 项目中使用 web-design Skill，创建一个简洁的研究仪表盘网页（中文，包含标题、指标卡片、趋势图占位和响应式布局）", "skills": ["web-design"], "tools": ["write_file"]},
+    {"source": "session", "request": "生成一个ESN的ppt呢", "skills": ["paper-slides"]},
+    {"source": "session", "request": "画一张图：黄昏时分海上的一台白色风力发电机，橙红色天空，16:9", "tools": ["SomniImage"]},
+
+    {"source": "curated", "request": "帮我写论文的引言部分", "skills": ["paper-write"]},
+    {"source": "curated", "request": "根据实验结果写一份论文大纲", "skills": ["paper-plan"]},
+    {"source": "curated", "request": "从报告到 PDF，把整篇论文写完", "skills": ["paper-writing"]},
+    {"source": "curated", "request": "Write the related work section of my paper", "skills": ["paper-write"]},
+    {"source": "curated", "request": "核对一下论文里的数字和原始结果是否一致", "skills": ["paper-claim-audit"]},
+    {"source": "curated", "request": "检查参考文献是不是真实存在、引用是否准确", "skills": ["citation-audit"]},
+    {"source": "curated", "request": "帮我把论文润色两轮", "skills": ["auto-paper-improvement-loop"]},
+    {"source": "curated", "request": "审稿意见回来了，帮我写 rebuttal", "skills": ["rebuttal"]},
+    {"source": "curated", "request": "被拒了，改投另一个会议", "skills": ["resubmit-pipeline"]},
+    {"source": "curated", "request": "帮我写国自然面上项目申请书", "skills": ["grant-proposal"]},
+    {"source": "curated", "request": "把论文同步到 Overleaf", "skills": ["overleaf-sync"]},
+
+    {"source": "curated", "request": "把 main.tex 用 xelatex 编译一下", "skills": ["paper-compile"], "tools": ["LaTeXCompile"]},
+    {"source": "curated", "request": "编译论文，生成 PDF", "skills": ["paper-compile"], "tools": ["LaTeXCompile"]},
+    {"source": "curated", "request": "用 TikZ 画一个流程图放进论文", "skills": ["latex-diagrams"], "tools": ["LaTeXRender"]},
+
+    {"source": "curated", "request": "做一个组会汇报的 PPT", "skills": ["paper-slides"]},
+    {"source": "curated", "request": "Make conference talk slides from this paper", "skills": ["paper-slides"]},
+    {"source": "curated", "request": "幻灯片字体太小了，逐页检查一下排版", "skills": ["slides-polish"]},
+    {"source": "curated", "request": "给这篇论文做一个学术海报", "skills": ["paper-poster-html"]},
+    {"source": "curated", "request": "做一个完整的会议报告 talk，包括讲稿", "skills": ["paper-talk"]},
+
+    {"source": "curated", "request": "帮我找一个可以发表的研究 idea", "skills": ["idea-creator"]},
+    {"source": "curated", "request": "从零开始找方向，完整的 idea 探索流程", "skills": ["idea-discovery"]},
+    {"source": "curated", "request": "查新：这个想法有没有人做过", "skills": ["novelty-check"]},
+    {"source": "curated", "request": "帮我梳理这个方向的相关工作", "skills": ["research-lit"], "tools": ["LiteratureSearch"]},
+    {"source": "curated", "request": "find papers on retrieval augmented generation", "skills": ["research-lit"], "tools": ["LiteratureSearch"]},
+    {"source": "curated", "request": "把这个研究方案打磨一下", "skills": ["research-refine"]},
+    {"source": "curated", "request": "建一个研究知识库，把这些论文加进去", "tools": ["LiteratureLibraryUpsert"]},
+    {"source": "curated", "request": "从 arXiv 下载这篇论文的 PDF", "skills": ["arxiv"]},
+    {"source": "curated", "request": "模拟最苛刻的审稿人给出拒稿理由", "skills": ["kill-argument"]},
+    {"source": "curated", "request": "自动多轮审查并修改，直到评审通过", "skills": ["auto-review-loop"], "tools": ["LlmReview"]},
+
+    {"source": "curated", "request": "检索近五年扩散模型做蛋白质设计的文献", "skills": ["literature-search"], "tools": ["LiteratureSearch"]},
+    {"source": "curated", "request": "按纳入排除标准筛选这批文献", "skills": ["literature-screen"]},
+    {"source": "curated", "request": "从文献中提取证据，做证据表", "skills": ["literature-evidence"]},
+    {"source": "curated", "request": "把这几篇论文的 PDF 下载下来", "tools": ["LiteraturePdfDownload"]},
+
+    {"source": "curated", "request": "根据研究方案写详细的实验计划", "skills": ["experiment-plan"]},
+    {"source": "curated", "request": "把实验计划实现成代码并跑起来", "skills": ["experiment-bridge"]},
+    {"source": "curated", "request": "审计一下实验结果有没有造假或数据泄漏", "skills": ["experiment-audit"]},
+    {"source": "curated", "request": "跑一下消融实验并监控训练", "skills": ["ablation-planner", "monitor-experiment"]},
+    {"source": "curated", "request": "实验跑完了吗，看看结果", "skills": ["monitor-experiment"]},
+    {"source": "curated", "request": "分析实验结果，算一下统计显著性", "skills": ["analyze-results"]},
+    {"source": "curated", "request": "这个结果能支撑论文里的结论吗", "skills": ["result-to-claim"]},
+    {"source": "curated", "request": "检查一下训练曲线是否正常", "skills": ["training-check"]},
+    {"source": "curated", "request": "部署到 GPU 服务器上跑实验", "skills": ["run-experiment"]},
+    {"source": "curated", "request": "做参数扫描，找最优配置", "skills": ["dse-loop"]},
+
+    {"source": "curated", "request": "把这个实验分布式跑在多台电脑上", "skills": ["distributed-verification"], "tools": ["cluster_run"]},
+    {"source": "curated", "request": "在配对电脑上复现验证这个结果", "skills": ["distributed-verification"], "tools": ["cluster_run"]},
+
+    {"source": "curated", "request": "推导一下这个公式", "skills": ["formula-derivation"]},
+    {"source": "curated", "request": "帮我写这个定理的证明", "skills": ["proof-writer"]},
+    {"source": "curated", "request": "检查这个证明有没有漏洞", "skills": ["proof-checker"]},
+    {"source": "curated", "request": "用 Lean 形式化验证这个引理", "skills": ["lean-formalize"]},
+
+    {"source": "curated", "request": "帮我写一份专利申请", "skills": ["patent-pipeline"]},
+    {"source": "curated", "request": "写一份技术交底书", "skills": ["patent-disclosure-skill"]},
+    {"source": "curated", "request": "专利查新，看看现有技术", "skills": ["patent-novelty"]},
+    {"source": "curated", "request": "申请软件著作权，整理材料", "skills": ["soft-copyright"]},
+
+    {"source": "curated", "request": "把基线复现派给工程师", "skills": ["research-team"], "tools": ["team_assign"]},
+    {"source": "curated", "request": "研究团队现在的进度怎么样", "skills": ["research-team"], "tools": ["team_status"]},
+
+    {"source": "curated", "request": "看看我的收件箱有什么新邮件", "tools": ["mail_search"]},
+    {"source": "curated", "request": "回复导师的邮件", "tools": ["mail_send"]},
+
+    {"source": "curated", "request": "这篇稿子投哪个期刊合适", "skills": ["elsevier-journal-advice"], "tools": ["elsevier_journal_search"]},
+    {"source": "curated", "request": "Applied Energy 的审稿周期多长", "skills": ["elsevier-journal-advice"], "tools": ["elsevier_journal_lookup"]},
+    {"source": "curated", "request": "帮我选刊，能源方向，中科院一区", "skills": ["elsevier-journal-advice"], "tools": ["elsevier_journal_search"]},
+    {"source": "curated", "request": "Which journal should I submit this battery paper to?", "skills": ["elsevier-journal-advice"], "tools": ["elsevier_journal_search"]},
+
+    {"source": "curated", "request": "修改论文.docx 中这段正文", "tools": ["edit_docx"]},
+    {"source": "curated", "request": "把文档按公文格式重新排版", "tools": ["format_docx"]},
+    {"source": "curated", "request": "帮我写一个 SomniQ 插件", "skills": ["somniq-plugin-development"], "tools": ["PluginManager"]},
+    {"source": "curated", "request": "每天早上帮我汇总一下新邮件", "tools": ["ScheduleCreate"]},
+    {"source": "curated", "request": "请独立审查这份报告", "tools": ["LlmReview"]},
+    {"source": "curated", "request": "搜索一下最新的新闻", "tools": ["WebSearch"]},
+    {"source": "curated", "request": "修复 React UI，并在浏览器验收", "tools": ["browser_navigate", "edit_file"]},
+    {"source": "curated", "request": "把这个任务并行派给子智能体", "tools": ["spawn_agent"]}
+  ]
+}

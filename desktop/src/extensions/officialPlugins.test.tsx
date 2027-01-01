@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as transport from "../api/transport";
+import { resetComputerUseAllowedCache, setComputerUseAllowed } from "../chat/computerUsePrefs";
 import { useStore } from "../store";
 import OfficialPluginsSection from "./OfficialPluginsSection";
 import { OFFICIAL_PLUGIN_NAV_ITEMS } from "./officialPluginNav";
@@ -83,15 +84,22 @@ describe("store mirror of the Mail plugin", () => {
 });
 
 describe("OfficialPluginsSection", () => {
-  it("lists every official plugin and only lets mail be switched", async () => {
+  it("lists every official plugin and only lets mail and computer use be switched", async () => {
     const setHideMail = vi.fn().mockResolvedValue(undefined);
     useStore.setState({ officialPlugins: states(true), setHideMail });
     render(<OfficialPluginsSection language="cn" />);
     for (const name of ["文献库", "LaTeX", "Figures", "邮箱"]) expect(screen.getByRole("article", { name })).toBeTruthy();
     const switches = screen.getAllByRole("switch");
-    expect(switches.filter((item) => !(item as HTMLButtonElement).disabled)).toHaveLength(1);
+    expect(switches.filter((item) => !(item as HTMLButtonElement).disabled)).toHaveLength(2);
     fireEvent.click(screen.getByRole("switch", { name: "关闭 邮箱" }));
     await waitFor(() => expect(setHideMail).toHaveBeenCalledWith(true));
+    // Computer use is offered by default and switched on this device only.
+    resetComputerUseAllowedCache();
+    localStorage.removeItem("somniq-computer-use-allowed-v1");
+    fireEvent.click(screen.getByRole("switch", { name: "关闭 电脑操作" }));
+    expect(localStorage.getItem("somniq-computer-use-allowed-v1")).toBe("false");
+    expect(screen.getByRole("switch", { name: "启用 电脑操作" }).getAttribute("aria-checked")).toBe("false");
+    setComputerUseAllowed(true);
   });
 });
 

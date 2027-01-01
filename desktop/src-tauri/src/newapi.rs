@@ -1154,7 +1154,7 @@ fn collect_model_ids(value: &Value, out: &mut Vec<String>) {
 }
 
 fn is_tool_service_model(model: &str) -> bool {
-    matches!(model, "deepseek-search" | "deepseek-fetch" | "scopus-search")
+    matches!(model, "deepseek-search" | "deepseek-fetch" | "scopus-search" | "journal-advisor")
 }
 
 async fn user_models(
@@ -2276,6 +2276,35 @@ fn subscription_projection(
     (title, subtitle, total.saturating_sub(used), used)
 }
 
+/// Only trusted desktop UI calls this. The plugin never receives credentials,
+/// chooses an origin, or runs code in the account context. Never retry a POST
+/// after a timeout: the first attempt may already have been billed.
+#[tauri::command]
+pub async fn journal_search(input: Value) -> Result<Value, String> {
+    let client = account_http_client_builder(Duration::from_secs(35))
+        .build()
+        .map_err(|_| "unavailable".to_string())?;
+    let (base, session) = authenticated_stored_session(&client)
+        .await
+        .map_err(|_| "login".to_string())?;
+    // The official website and account issuer are a build-time pair.
+    let origin = payments::payment_origin(&base).map_err(|_| "unavailable".to_string())?;
+    let response = with_session(client.post(format!("{origin}/v1/journals/search")), &session)
+        .json(&input)
+        .send()
+        .await
+        .map_err(|_| "unavailable".to_string())?;
+    match response.status().as_u16() {
+        200 => response.json().await.map_err(|_| "unavailable".to_string()),
+        400 | 422 => Err("invalid".into()),
+        401 => Err("login".into()),
+        402 => Err("quota".into()),
+        403 => Err("membership".into()),
+        429 => Err("limited".into()),
+        _ => Err("unavailable".into()),
+    }
+}
+
 /// Project the signed-in user's account state (entitlements) from new-api — the
 /// server-truth backing the Settings "account" view. Reads the session stashed
 /// at login and refreshes via the management API; the frontend caches the result
@@ -2510,7 +2539,7 @@ mod tests {
     fn tool_billing_models_are_not_offered_as_chat_models() {
         let mut models = Vec::new();
         super::collect_model_ids(&json!([
-            { "id": "deepseek-search" }, { "id": "scopus-search" },
+            { "id": "deepseek-search" }, { "id": "scopus-search" }, { "id": "journal-advisor" },
             "deepseek-fetch", "deepseek-v4.1-flash", { "id": "MiniMax-M3" }
         ]), &mut models);
         assert_eq!(models, vec!["deepseek-v4.1-flash", "MiniMax-M3"]);

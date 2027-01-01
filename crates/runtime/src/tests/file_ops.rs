@@ -9,14 +9,14 @@ use flate2::{write::ZlibEncoder, Compression};
 
 use super::{
     abort_large_write, append_file, append_write_chunk, begin_large_write,
-    cleanup_stale_large_writes_at, commit_large_write, content_revision, display_path, edit_file,
-    edit_file_with_context_expected, glob_search, grep_search, multi_edit_file,
-    multi_edit_file_with_context_expected, read_file, read_file_with_images,
-    recover_pending_batch_writes_at, write_file, write_files_with_context_expected,
-    BatchWriteJournal, BatchWriteJournalEntry, BatchWriteRequest, FileChange,
-    FileRevisionConflictError, GrepSearchInput, MultiEditOperation, MultiEditValidationError,
-    ReadFileResult, BATCH_WRITE_JOURNAL_DIR_NAME, MAX_READ_FILE_CONTENT_CHARS,
-    MAX_READ_IMAGE_BYTES, READONLY_ROOTS_ENV,
+    cleanup_stale_large_writes_at, collect_search_files_walk, commit_large_write, content_revision,
+    display_path, edit_file, edit_file_with_context_expected, glob_search, grep_search,
+    multi_edit_file, multi_edit_file_with_context_expected, read_file, read_file_with_images,
+    read_grep_candidate, recover_pending_batch_writes_at, write_file,
+    write_files_with_context_expected, BatchWriteJournal, BatchWriteJournalEntry,
+    BatchWriteRequest, FileChange, FileRevisionConflictError, GrepSearchInput, MultiEditOperation,
+    MultiEditValidationError, ReadFileResult, SearchBudget, BATCH_WRITE_JOURNAL_DIR_NAME,
+    GREP_MAX_FILE_BYTES, MAX_READ_FILE_CONTENT_CHARS, MAX_READ_IMAGE_BYTES, READONLY_ROOTS_ENV,
 };
 use crate::FileMutationContext;
 
@@ -1360,6 +1360,113 @@ fn glob_and_grep_fast_paths_respect_gitignore() {
     std::fs::remove_dir_all(dir).expect("cleanup temp dir");
 }
 
+fn no_stop() -> SearchBudget<'static> {
+    SearchBudget {
+        started: std::time::Instant::now(),
+        should_cancel: &|| false,
+    }
+}
+
+#[test]
+fn grep_walk_skips_dependency_folders_below_the_root_only() {
+    let dir = temp_path("grep-walk-skip");
+    std::fs::create_dir_all(dir.join("src")).expect("src dir");
+    std::fs::create_dir_all(dir.join("node_modules").join("pkg")).expect("node_modules dir");
+    std::fs::create_dir_all(dir.join("__pycache__")).expect("pycache dir");
+    std::fs::write(dir.join("src").join("a.txt"), "needle\n").expect("source file");
+    std::fs::write(
+        dir.join("node_modules").join("pkg").join("b.txt"),
+        "needle\n",
+    )
+    .expect("dep");
+    std::fs::write(dir.join("__pycache__").join("c.txt"), "needle\n").expect("cache");
+
+    let files = collect_search_files_walk(&dir, &no_stop(), None).0;
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with("src/a.txt") || files[0].ends_with("src\\a.txt"));
+
+    // Searching inside a skipped folder on purpose still works.
+    let inside = collect_search_files_walk(&dir.join("node_modules"), &no_stop(), None).0;
+    assert_eq!(inside.len(), 1, "{inside:?}");
+
+    std::fs::remove_dir_all(dir).expect("cleanup temp dir");
+}
+
+#[test]
+fn grep_candidates_skip_binary_and_oversized_files_without_reading_them_whole() {
+    let dir = temp_path("grep-candidates");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let text = dir.join("notes.md");
+    std::fs::write(&text, "plain text\n").expect("text");
+    let binary = dir.join("blob.bin");
+    std::fs::write(&binary, b"PK\x03\x04\x00\x00needle").expect("binary");
+    let large = dir.join("train.parquet");
+    std::fs::File::create(&large)
+        .and_then(|file| file.set_len(GREP_MAX_FILE_BYTES + 1))
+        .expect("large file");
+
+    let mut skipped_large = 0;
+    assert_eq!(
+        read_grep_candidate(&text, &mut skipped_large).as_deref(),
+        Some("plain text\n")
+    );
+    assert_eq!(read_grep_candidate(&binary, &mut skipped_large), None);
+    assert_eq!(
+        skipped_large, 0,
+        "binary files are not counted as oversized"
+    );
+    assert_eq!(read_grep_candidate(&large, &mut skipped_large), None);
+    assert_eq!(skipped_large, 1);
+
+    std::fs::remove_dir_all(dir).expect("cleanup temp dir");
+}
+
+#[test]
+fn grep_reports_oversized_files_it_skipped_and_stops_at_head_limit() {
+    let _lock = crate::test_env_lock();
+    let _env = EnvGuard::unset("ARIS_WORKSPACE_ROOT");
+    let dir = temp_path("grep-note");
+    std::fs::create_dir_all(&dir).expect("dir");
+    for index in 0..5 {
+        std::fs::write(dir.join(format!("f{index}.txt")), "needle\n").expect("match file");
+    }
+    std::fs::File::create(dir.join("huge.log"))
+        .and_then(|file| file.set_len(GREP_MAX_FILE_BYTES + 1))
+        .expect("large file");
+
+    let input = |head_limit| GrepSearchInput {
+        pattern: String::from("needle"),
+        path: Some(dir.to_string_lossy().into_owned()),
+        glob: None,
+        output_mode: Some(String::from("files_with_matches")),
+        before: None,
+        after: None,
+        context_short: None,
+        context: None,
+        line_numbers: None,
+        case_insensitive: None,
+        file_type: None,
+        head_limit,
+        offset: None,
+        multiline: None,
+    };
+
+    let all = grep_search(&input(None)).expect("grep");
+    assert_eq!(all.num_files, 5);
+    assert_eq!(all.applied_limit, None);
+    let note = all.note.expect("oversized file is reported");
+    assert!(
+        note.contains("Skipped 1 file(s) larger than 16 MiB"),
+        "{note}"
+    );
+
+    let limited = grep_search(&input(Some(2))).expect("grep");
+    assert_eq!(limited.num_files, 2);
+    assert_eq!(limited.applied_limit, Some(2), "truncation stays visible");
+
+    std::fs::remove_dir_all(dir).expect("cleanup temp dir");
+}
+
 #[test]
 fn workspace_root_allows_relative_paths_inside_root() {
     let _lock = crate::test_env_lock();
@@ -1852,19 +1959,138 @@ fn file_tools_refuse_the_project_plugin_store() {
         ".somniq/plugins/registry.json",
         ".somniq/plugins/new/deep.txt",
     ] {
-        let error = write_file(&root.path().join(target).to_string_lossy(), "{\"disable\":[\"literature\"]}")
-            .expect_err(target);
-        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied, "{target}");
-        assert!(error.to_string().contains("plugin store"), "{target}: {error}");
+        let error = write_file(
+            &root.path().join(target).to_string_lossy(),
+            "{\"disable\":[\"literature\"]}",
+        )
+        .expect_err(target);
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "{target}"
+        );
+        assert!(
+            error.to_string().contains("plugin store"),
+            "{target}: {error}"
+        );
     }
-    let edit = edit_file(&store.join("registry.json").to_string_lossy(), "{}", "{\"x\":1}", false)
-        .expect_err("edit inside the store");
+    let edit = edit_file(
+        &store.join("registry.json").to_string_lossy(),
+        "{}",
+        "{\"x\":1}",
+        false,
+    )
+    .expect_err("edit inside the store");
     assert_eq!(edit.kind(), std::io::ErrorKind::PermissionDenied);
     assert!(!store.join("official.json").exists());
-    assert_eq!(fs::read_to_string(store.join("registry.json")).unwrap(), "{}");
+    assert_eq!(
+        fs::read_to_string(store.join("registry.json")).unwrap(),
+        "{}"
+    );
 
-    write_file(&root.path().join(".somniq/plugin-drafts/demo/package.json").to_string_lossy(), "{}")
-        .expect("drafts stay writable");
-    write_file(&root.path().join(".somniq/notes.md").to_string_lossy(), "ok")
-        .expect("the rest of .somniq stays writable");
+    write_file(
+        &root
+            .path()
+            .join(".somniq/plugin-drafts/demo/package.json")
+            .to_string_lossy(),
+        "{}",
+    )
+    .expect("drafts stay writable");
+    write_file(
+        &root.path().join(".somniq/notes.md").to_string_lossy(),
+        "ok",
+    )
+    .expect("the rest of .somniq stays writable");
+}
+
+#[test]
+fn multi_edit_skips_only_valid_identity_operations() {
+    let _lock = crate::test_env_lock();
+    let _env = EnvGuard::unset("ARIS_WORKSPACE_ROOT");
+    let path = temp_path("ordered-identity.txt");
+    let file = path.to_str().unwrap();
+    fs::write(&path, "a b b").unwrap();
+    let op = |old: &str, new: &str| MultiEditOperation {
+        old_string: old.into(),
+        new_string: new.into(),
+        replace_all: false,
+    };
+    for bad in [op("missing", "missing"), op("b", "b"), op("x", "a")] {
+        assert!(multi_edit_file(file, &[op("a", "x"), bad]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a b b");
+    }
+    let stale = content_revision(b"outdated");
+    let conflict = multi_edit_file_with_context_expected(
+        file,
+        &[op("a", "a")],
+        Some(&stale),
+        &FileMutationContext::default(),
+    )
+    .unwrap_err();
+    assert!(conflict.to_string().contains("revision_conflict"));
+    let unchanged = multi_edit_file(file, &[op("a", "a")]).unwrap();
+    assert_eq!(unchanged.edits_applied, 0);
+    assert_eq!(unchanged.skipped_unchanged, [1]);
+    assert!(unchanged.changes.is_empty() && unchanged.change_id.is_none());
+    let changed = multi_edit_file(file, &[op("a", "x"), op("x", "x"), op("x", "y")]).unwrap();
+    assert_eq!(changed.skipped_unchanged, [2]);
+    assert_eq!((changed.edits_applied, changed.replacements), (2, 2));
+    assert_eq!(fs::read_to_string(path).unwrap(), "y b b");
+}
+
+#[test]
+fn grep_recursive_exclusion_keeps_other_files_and_type_filter() {
+    let _lock = crate::test_env_lock();
+    let _env = EnvGuard::unset("ARIS_WORKSPACE_ROOT");
+    let dir = temp_path("grep-exclusion");
+    fs::create_dir_all(dir.join("nested/excluded")).unwrap();
+    for name in ["ok.rs", "ok.txt", "nested/excluded/skip.rs"] {
+        fs::write(dir.join(name), "needle").unwrap();
+    }
+    let mut input: GrepSearchInput = serde_json::from_value(serde_json::json!({
+        "path": dir, "pattern": "needle", "glob": "!**/excluded/**"
+    }))
+    .unwrap();
+    input.file_type = Some("rs".into());
+    let found = grep_search(&input).unwrap();
+    assert_eq!(found.num_files, 1);
+    assert!(found.filenames[0].ends_with("ok.rs"));
+    input.glob = Some("!**/excluded/skip.rs".into());
+    assert_eq!(grep_search(&input).unwrap().num_files, 1);
+    input.glob = Some("!**/[".into());
+    assert!(grep_search(&input).is_err());
+}
+
+#[test]
+fn edit_hints_locate_unique_whitespace_or_typographic_quote_drift_without_writing() {
+    let _lock = crate::test_env_lock();
+    let _env = EnvGuard::unset("ARIS_WORKSPACE_ROOT");
+    let path = temp_path("anchor-candidates.txt");
+    let text = "params\n  rate  = 0.001\nname = “样本”\n";
+    fs::write(&path, text).unwrap();
+    for (needle, location) in [("rate = 0.001", "line 2"), ("name = \"样本\"", "line 3")] {
+        let err = edit_file(path.to_str().unwrap(), needle, "replacement", false).unwrap_err();
+        assert!(err.to_string().contains(location), "{err}");
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+    assert!(!super::edit_not_found_message("x  = y\nx\t= y", "x = y").contains("possible spacing"));
+}
+
+#[test]
+fn search_prunes_only_unambiguous_directory_exclusions() {
+    assert_eq!(super::excluded_directory("!**/skip/**"), Some("skip"));
+    for pattern in [
+        "!**/sample.rs",
+        "!**/src/nested/**",
+        "!**/data*/**",
+        "**/src/**",
+    ] {
+        assert!(super::excluded_directory(pattern).is_none());
+    }
+    let dir = temp_path("grep-early-exclusion");
+    fs::create_dir_all(dir.join("src/skip/nested")).unwrap();
+    fs::write(dir.join("src/skip/nested/a.rs"), "hidden").unwrap();
+    fs::write(dir.join("skip"), "not a directory").unwrap();
+    let files = collect_search_files_walk(&dir, &no_stop(), Some("skip")).0;
+    assert_eq!(files, [dir.join("skip")]);
 }

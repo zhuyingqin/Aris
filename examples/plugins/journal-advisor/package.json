@@ -1,0 +1,6 @@
+{
+  "name": "@local/journal-advisor",
+  "version": "0.9.0",
+  "description": "Journal Advisor: find journals by title, ISSN or topic. Online only for active Go, Plus and Pro members. Each successful search costs 1 credit (0.01), including zero matches. No catalog downloads or export.",
+  "somniq": { "manifestVersion": 1, "minAppVersion": "0.5.2", "ui": "./ui.json" }
+}

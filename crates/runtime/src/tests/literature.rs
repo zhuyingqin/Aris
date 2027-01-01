@@ -2099,3 +2099,69 @@ fn library_preferences_default_and_round_trip() {
         crate::literature::DEFAULT_ATTACHMENT_NAME_TEMPLATE,
     );
 }
+
+fn full_text_ids(store: &super::LiteratureStore, query: &str) -> Vec<String> {
+    store
+        .full_text_search(query, 10)
+        .expect("search")
+        .into_iter()
+        .map(|hit| hit.record_id)
+        .collect()
+}
+
+/// Updates find a record's full-text row through `literature_full_text_rows`
+/// instead of scanning the index. The map must never make search wrong: a
+/// stale entry falls back to the scan, and a map that does not cover the index
+/// is rebuilt on open.
+#[test]
+fn full_text_rows_are_replaced_by_rowid_and_survive_a_stale_map() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let mut store = open_literature_store_at(workspace.path()).expect("open store");
+    let a = test_record("doi:10.1/a", "Quantum lattice gauge fields", Some("10.1/a"), None, None);
+    let b = test_record("doi:10.1/b", "Glacier melt dynamics", Some("10.1/b"), None, None);
+    store.upsert_canonical_record(&a).expect("insert a");
+    store.upsert_canonical_record(&b).expect("insert b");
+    assert_eq!(full_text_ids(&store, "lattice"), vec!["doi:10.1/a"]);
+
+    // An update replaces the row instead of adding a second one.
+    store.upsert_canonical_record(&a).expect("replay a");
+    store
+        .set_record_pdf_text("doi:10.1/a", "teleportation protocol")
+        .expect("index a's text");
+    assert_eq!(full_text_ids(&store, "teleportation"), vec!["doi:10.1/a"]);
+    assert_eq!(full_text_ids(&store, "lattice"), vec!["doi:10.1/a"]);
+
+    // Point a's map entry at b's row, as an older client could leave it.
+    let database = literature_root_for(workspace.path()).join("literature.sqlite3");
+    {
+        let raw = Connection::open(&database).expect("open raw");
+        raw.execute(
+            "UPDATE literature_full_text_rows
+             SET fts_rowid = (SELECT fts_rowid FROM literature_full_text_rows WHERE record_id = ?2)
+             WHERE record_id = ?1",
+            params!["doi:10.1/a", "doi:10.1/b"],
+        )
+        .expect("corrupt map");
+    }
+    store
+        .set_record_pdf_text("doi:10.1/a", "entanglement witness")
+        .expect("update a with a stale map");
+    assert_eq!(full_text_ids(&store, "glacier"), vec!["doi:10.1/b"], "b's row must survive");
+    assert_eq!(full_text_ids(&store, "entanglement"), vec!["doi:10.1/a"]);
+    assert!(full_text_ids(&store, "teleportation").is_empty());
+    drop(store);
+
+    // A map that lost rows is rebuilt when the store opens.
+    {
+        let raw = Connection::open(&database).expect("open raw");
+        raw.execute("DELETE FROM literature_full_text_rows", []).expect("clear map");
+    }
+    let store = open_literature_store_at(workspace.path()).expect("reopen store");
+    let raw = Connection::open(&database).expect("open raw");
+    let mapped: i64 = raw
+        .query_row("SELECT count(*) FROM literature_full_text_rows", [], |row| row.get(0))
+        .expect("count map");
+    assert_eq!(mapped, 2);
+    assert_eq!(full_text_ids(&store, "glacier"), vec!["doi:10.1/b"]);
+    assert_eq!(full_text_ids(&store, "entanglement"), vec!["doi:10.1/a"]);
+}

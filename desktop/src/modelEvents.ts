@@ -13,3 +13,18 @@ export function onChatModelsUpdated(handler: (options: ChatModelsUpdatedOptions)
   window.addEventListener(CHAT_MODELS_UPDATED_EVENT, listener);
   return () => window.removeEventListener(CHAT_MODELS_UPDATED_EVENT, listener);
 }
+
+const REVIEW_PREFERENCE_UPDATED = "somniq:review-preference-updated";
+
+export function notifyReviewPreferenceUpdated(enabled: boolean) {
+  window.dispatchEvent(new CustomEvent(REVIEW_PREFERENCE_UPDATED, { detail: enabled }));
+}
+
+export function onReviewPreferenceUpdated(handler: (enabled: boolean) => void): () => void {
+  const listener = (event: Event) => {
+    const enabled = (event as CustomEvent<unknown>).detail;
+    if (typeof enabled === "boolean") handler(enabled);
+  };
+  window.addEventListener(REVIEW_PREFERENCE_UPDATED, listener);
+  return () => window.removeEventListener(REVIEW_PREFERENCE_UPDATED, listener);
+}

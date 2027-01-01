@@ -1,0 +1,14 @@
+[
+  "examples/plugins/journal-advisor",
+  "examples/plugins/research-suite/reading-cards",
+  "examples/plugins/research-suite/literature-watch",
+  "examples/plugins/research-suite/comparison-matrix",
+  "examples/plugins/research-suite/claim-checker",
+  "examples/plugins/research-suite/manuscript-hygiene",
+  "examples/plugins/research-suite/manuscript-gauge",
+  "examples/plugins/research-suite/submission-profiles",
+  "examples/plugins/research-suite/review-rubric",
+  "examples/plugins/research-suite/reviewer-response",
+  "examples/plugins/research-suite/superaris-team",
+  "examples/plugins/elsevier-journals"
+]

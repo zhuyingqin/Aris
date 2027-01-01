@@ -9,6 +9,7 @@ import type {
   ProjectIntentObservation,
 } from "../../api/tauri";
 import type { AgentTaskCard } from "../../api/agentTasks";
+import PluginPanelShortcuts from "../../extensions/PluginPanelShortcuts";
 import type { ActiveUiPanel } from "../../api/plugins";
 import type {
   ChatReasoningEffortView,
@@ -25,6 +26,12 @@ const apiMocks = vi.hoisted(() => ({
   chatPermissionGet: vi.fn(() => Promise.resolve({ mode: "workspace-write", label: "Accept edits", description: "Read and edit workspace files" })),
   chatPermissionSet: vi.fn((_sessionId: string, mode: string) => Promise.resolve({ mode, label: mode, description: "" })),
   chatPermissionRespond: vi.fn(() => Promise.resolve()),
+  chatComputerUseGet: vi.fn(() => Promise.resolve(false)),
+  chatComputerUseSet: vi.fn((_sessionId: string, enabled: boolean) => Promise.resolve(enabled)),
+  computerControlStatus: vi.fn(() => Promise.resolve({ active: false, sessionIds: [], sinceMs: null, language: "en" })),
+  computerControlStop: vi.fn(() => Promise.resolve(0)),
+  computerAccessPending: vi.fn(() => Promise.resolve([])),
+  computerAccessRespond: vi.fn(() => Promise.resolve()),
   chatQuestionRespond: vi.fn(() => Promise.resolve()),
   chatCommandSpecs: vi.fn(() => Promise.resolve([])),
   skillsList: vi.fn(() => Promise.resolve([])),
@@ -107,8 +114,10 @@ const apiMocks = vi.hoisted(() => ({
   onChatThinkingDelta: vi.fn(() => Promise.resolve(() => undefined)),
   onChatTool: vi.fn(() => Promise.resolve(() => undefined)),
   onChatToolProgress: vi.fn(() => Promise.resolve(() => undefined)),
+  onChatToolStart: vi.fn(() => Promise.resolve(() => undefined)),
   onChatToolResult: vi.fn(() => Promise.resolve(() => undefined)),
   onChatModelRetry: vi.fn(() => Promise.resolve(() => undefined)),
+  onChatCompaction: vi.fn(() => Promise.resolve(() => undefined)),
   onChatPermissionRequest: vi.fn(() => Promise.resolve(() => undefined)),
   onChatPermissionResolved: vi.fn(() => Promise.resolve(() => undefined)),
   onChatReview: vi.fn(() => Promise.resolve(() => undefined)),
@@ -340,7 +349,7 @@ vi.mock("../ChatSidebar", () => ({
   ),
 }));
 
-import Chat, { clampSidePanelWidth } from "../Chat";
+import Chat, { chatStarters, clampSidePanelWidth } from "../Chat";
 import { CURRENT_KEY, SESSIONS_KEY, makeSession } from "../model";
 import { useStore } from "../../store";
 
@@ -481,9 +490,20 @@ describe("Chat export action", () => {
   });
 
   it("clamps a remembered side-panel width so the main task remains visible", () => {
-    expect(clampSidePanelWidth(1_400, 1_150)).toBe(730);
+    expect(clampSidePanelWidth(1_400, 1_150)).toBe(670);
+    expect(clampSidePanelWidth(500, 1_150)).toBe(500);
     expect(clampSidePanelWidth(200, 1_150)).toBe(320);
     expect(clampSidePanelWidth(900, 600)).toBe(320);
+  });
+
+  it("offers the patent starter only while the Patents & copyright plugin is on", () => {
+    for (const language of ["cn", "en", "es"] as const) {
+      const on = chatStarters(language, false).map((starter) => starter.id);
+      const off = chatStarters(language, true).map((starter) => starter.id);
+      expect(on).toEqual(["literature", "patent", "review", "writing"]);
+      expect(off).toEqual(["literature", "research", "review", "writing"]);
+      expect(chatStarters(language, true).some((starter) => starter.prompt.includes("/patent"))).toBe(false);
+    }
   });
 
   it("opens a user plugin in the existing sidebar and unloads it after disable", async () => {
@@ -496,11 +516,13 @@ describe("Chat export action", () => {
     };
     pluginMocks.usePanels.mockReturnValue({ panels: [contribution], loaded: true, error: "", refresh: async () => {} });
     const view = render(<Chat />);
-    fireEvent.click(await screen.findByRole("button", { name: "Open plugin panel" }));
+    expect(screen.queryByRole("button", { name: "Open plugin panel" })).toBeNull();
+    render(<PluginPanelShortcuts panels={[contribution]} projectPath={defaultProject.path} language="en" />);
+    fireEvent.click(screen.getByRole("button", { name: "My research desk" }));
     await screen.findByRole("tab", { name: "My research desk" });
     await screen.findByRole("region", { name: "Custom checklist" });
     expect(pluginMocks.stateGet).toHaveBeenCalledWith(defaultProject.path, "@lab/custom-desk", "desk", session.id);
-    fireEvent.click(screen.getByRole("button", { name: "Open plugin panel" }));
+    fireEvent.click(screen.getByRole("button", { name: "My research desk" }));
     expect(screen.getAllByRole("tab", { name: "My research desk" })).toHaveLength(1);
     pluginMocks.usePanels.mockReturnValue({ panels: [], loaded: true, error: "", refresh: async () => {} });
     view.rerender(<Chat />);
@@ -1003,7 +1025,8 @@ describe("Chat export action", () => {
 
     await waitFor(() => expect(apiMocks.configSet).toHaveBeenCalledWith({ reviewEnabled: false }));
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
-    expect(screen.getByText("Future chat turns will skip the automatic Reviewer")).toBeTruthy();
+    // The switch sits in the summary header; what the state means is its tooltip.
+    expect(toggle.getAttribute("title")).toContain("Future chat turns will skip the automatic Reviewer");
   });
 
   it("keeps the main task visible beside a hideable, extensible side panel", async () => {
@@ -1228,6 +1251,8 @@ describe("Chat export action", () => {
     render(<Chat />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Export test" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^(Export|导出)$/ }));
+    expect(screen.getByRole("button", { name: /Export debug bundle|故障调试包/ })).toBeTruthy();
     const exportButton = await screen.findByRole("button", { name: /Export current chat|导出当前对话/ });
     expect((exportButton as HTMLButtonElement).disabled).toBe(false);
 
@@ -1949,7 +1974,7 @@ describe("Chat export action", () => {
         { role: "user", text: "Retry this request", images: [] },
         { role: "assistant", text: "Partial answer" },
       ],
-      "append",
+      "recover",
       session.projectId,
     ));
     await waitFor(() => expect(apiMocks.chatSend).toHaveBeenCalled());
@@ -1999,7 +2024,7 @@ describe("Chat export action", () => {
         { role: "user", text: "Keep this user request", images: [] },
         { role: "assistant", text: "Partial answer" },
       ],
-      "append",
+      "recover",
       session.projectId,
     ));
   });

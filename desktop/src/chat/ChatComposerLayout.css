@@ -47,7 +47,8 @@
 }
 
 .chat-input-wrap .chat-upload-btn,
-.chat-input-wrap .chat-send-btn {
+.chat-input-wrap .chat-send-btn,
+.chat-input-wrap .chat-pill.chat-computer-use-pill.is-compact {
   width: var(--chat-composer-control-size);
   height: var(--chat-composer-control-size);
   flex-basis: var(--chat-composer-control-size);
@@ -109,7 +110,9 @@
     max-width: 100%;
   }
 
-  .chat-input-wrap .chat-model-price {
+  /* Only the pill drops its price: the menu has its own fixed width, so its
+     price column still fits. */
+  .chat-input-wrap .chat-model-pill .chat-model-price {
     display: none;
   }
 

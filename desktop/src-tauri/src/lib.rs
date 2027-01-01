@@ -7,7 +7,11 @@ mod clipboard;
 mod codebridge;
 mod codeserver;
 mod commands;
+mod cluster;
 mod compute;
+mod computer_control;
+mod computer_tools;
+mod owner_presence;
 mod config;
 /// Loopback HTTP host for the `AppCtx`-ported commands, used to drive the UI
 /// from a plain browser. Compiled only for the `aris-devserver` binary.
@@ -25,6 +29,7 @@ mod image_api;
 mod figures;
 mod knowledge;
 mod literature;
+mod ocr_models;
 mod paper_reading;
 mod mail;
 mod managed_key;
@@ -36,6 +41,9 @@ mod official_plugins;
 mod oracle_web;
 mod platform;
 mod plugins;
+mod plugin_download;
+mod plugin_render;
+mod plugin_render_capture;
 mod playwright_pdf;
 mod ppt_master;
 mod process;
@@ -49,6 +57,7 @@ mod sessions;
 mod slash_commands;
 mod state;
 mod system_prompt;
+mod team;
 mod tencentdb_memory;
 mod textdiff;
 mod tool_output;
@@ -57,6 +66,7 @@ mod typeset_state;
 mod updater;
 mod usage_log;
 mod watcher;
+mod window_fit;
 mod work_task;
 mod workflow;
 
@@ -127,7 +137,7 @@ fn open_chat_companion_window(
         *pending = Some(handoff);
     }
 
-    let window = commands::route_new_windows_to_browser(WebviewWindowBuilder::new(
+    let window = commands::harden_app_webview(WebviewWindowBuilder::new(
         &app,
         "chat-companion",
         // `WebviewUrl::App` accepts an asset path, not a URL-with-query. A
@@ -399,7 +409,9 @@ fn resource_dir(app: &tauri::App) -> Option<PathBuf> {
 /// runtime (Playwright, Node, internal config) resolves a path.
 fn normalized_bundled_resource_dir(resource_dir: &std::path::Path) -> PathBuf {
     let nested = resource_dir.join("resources");
-    if !resource_dir.join("bin").is_dir() && nested.join("bin").is_dir() {
+    if !resource_dir.join("bin").is_dir()
+        && (nested.join("bin").is_dir() || nested.join("ocr").is_dir())
+    {
         nested
     } else {
         resource_dir.to_path_buf()
@@ -672,6 +684,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -708,17 +721,32 @@ pub fn run() {
         .manage(ChatCompanionHandoffState::default())
         .manage(compute::ComputeState::default())
         .manage(projects::ProjectState::default())
+        .manage(plugin_download::DownloadPreview::default())
         .manage(remote::RemoteAgentState::default())
         .manage(codeserver::CodeServerState::default())
         .manage(codebridge::CodeBridgeState::default())
         .manage(screenshot::ScreenshotState::default())
+        .manage(computer_control::ComputerControlState::default())
         .setup(|app| {
             // The main window is declared in tauri.conf.json but built here, so
-            // it can route new-window requests to the system browser.
+            // it can route new-window requests to the system browser and guard
+            // frames without an origin of their own (see `harden_app_webview`).
             let main = app.config().app.windows.iter().find(|window| window.label == "main" && !window.create).cloned();
             if let (Some(main), None) = (main, app.get_webview_window("main")) {
-                commands::route_new_windows_to_browser(WebviewWindowBuilder::from_config(app.handle(), &main)?)
+                // Built hidden and shown once it fits the screen, so a small
+                // screen never sees the configured size spill past its edges.
+                let window = commands::harden_app_webview(WebviewWindowBuilder::from_config(app.handle(), &main)?)
+                    .visible(false)
                     .build()?;
+                window_fit::fit_to_screen(
+                    &window,
+                    (main.width, main.height),
+                    (main.min_width.unwrap_or(0.0), main.min_height.unwrap_or(0.0)),
+                );
+                if main.visible {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
             }
             register_screenshot_shortcut(app.handle());
             // Retire the old HTTP account before bundled settings can be
@@ -735,6 +763,10 @@ pub fn run() {
             if let Some(resource_dir) = resource_dir(app) {
                 let resource_dir = normalized_bundled_resource_dir(&resource_dir);
                 augment_resource_path_for_mcp(&resource_dir);
+                runtime::pdf_render::configure_bundled_ocr(
+                    resource_dir.join("ocr"),
+                    ocr_models::store(),
+                );
                 if let Err(error) = config::apply_bundled_internal_config(&resource_dir) {
                     eprintln!("SomniQ internal config import skipped: {error}");
                 }
@@ -778,6 +810,8 @@ pub fn run() {
             }
             projects::init(&app.state::<projects::ProjectState>())
                 .map_err(std::io::Error::other)?;
+            // Which projects keep which plugin snapshots: what none keeps is collected.
+            projects::sync_plugin_snapshot_index(app.state::<projects::ProjectState>().inner());
             let browser_project =
                 projects::current_project_path(app.state::<projects::ProjectState>().inner())
                     .map_err(std::io::Error::other)?;
@@ -790,6 +824,8 @@ pub fn run() {
                 app.state::<projects::ProjectState>().inner(),
             )
             .map_err(std::io::Error::other)?;
+            // Batches a previous session left running continue in the background.
+            cluster::resume(app.handle(), &browser_project);
             remote::init(
                 app.handle().clone(),
                 app.state::<remote::RemoteAgentState>().inner(),
@@ -827,7 +863,8 @@ pub fn run() {
             spawn_autorun_prompt(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let dispatch: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(tauri::generate_handler![
             updater::app_update_check,
             updater::app_update_download_and_install,
             open_chat_companion,
@@ -838,6 +875,7 @@ pub fn run() {
             screenshot::screenshot_cancel,
             screenshot::screenshot_attach,
             screenshot::screenshot_copy,
+            screenshot::screenshot_scroll_capture,
             screenshot::screenshot_pin,
             screenshot::screenshot_pin_image,
             screenshot::screenshot_pin_ready,
@@ -900,6 +938,7 @@ pub fn run() {
             image_assist::image_assist_consent,
             compute::compute_peers_list,
             compute::compute_peer_connect,
+            compute::compute_resources,
             compute::compute_pairing_claim,
             compute::compute_pairing_complete,
             compute::compute_peer_revoke,
@@ -941,6 +980,10 @@ pub fn run() {
             memory::memory_status,
             memory::memory_v2_status,
             memory::memory_v2_confirm_r3,
+            memory::memory_lessons_status,
+            memory::memory_lessons_set_enabled,
+            memory::memory_lesson_delete,
+            memory::memory_lesson_set_active,
             memory::memory_v2_pending_r3,
             memory::memory_v2_wake,
             memory::memory_v2_history_preview,
@@ -952,8 +995,6 @@ pub fn run() {
             memory::memory_recall_preview,
             memory::memory_governance_search,
             memory::memory_governance_read_scenario,
-            memory::memory_governance_update,
-            memory::memory_governance_delete,
             memory::memory_export,
             newapi::newapi_auth_status,
             newapi::newapi_logout,
@@ -973,7 +1014,6 @@ pub fn run() {
             figures::raster::figures_raster_document,
             figures::raster::figures_select_raster,
             figures::raster::figures_edit_image,
-            figures::raster::figures_export_raster,
             figures::raster_result::figures_edit_result_document,
             figures::raster_result::figures_resolve_edit_result,
             figures::figures_cancel,
@@ -988,6 +1028,7 @@ pub fn run() {
             image_api::somni_image_settings_set,
             newapi::newapi_bootstrap,
             newapi::newapi_usage_logs,
+            newapi::journal_search,
             profile::profile_stats,
             work_task::commands::work_task_list,
             work_task::commands::work_task_snapshot,
@@ -1013,16 +1054,29 @@ pub fn run() {
             scheduled::scheduled_task_preview,
             scheduled::scheduled_task_history,
             scheduled::scheduled_task_run_now,
+            scheduled::agent_tools::chat_schedule_approval_respond,
+            engine::bulk_jobs::bulk_job_approval_respond,
+            engine::bulk_jobs::bulk_jobs_list,
+            engine::bulk_jobs::bulk_job_items,
+            engine::bulk_jobs::bulk_job_control,
             mcp::mcp_config_get,
             official_plugins::official_plugins_list,
             official_plugins::official_plugins_set,
+            team::team_snapshot,
+            team::team_role_set,
+            cluster::cluster_snapshot,
+            cluster::cluster_batch_cancel,
+            cluster::cluster_approval_respond,
             plugins::plugins_list,
             plugins::plugins_preview,
+            plugin_download::plugins_download_journal,
             plugins::plugins_install,
             plugins::plugins_set_enabled,
             plugins::plugins_set_global,
             plugins::plugins_upgrade,
             plugins::plugins_rollback,
+            plugins::plugins_rollback_preview,
+            plugins::plugins_workspace_file_changes,
             plugins::plugins_draft_changes,
             plugins::plugins_draft_page,
             plugins::plugins_check_mcp,
@@ -1030,7 +1084,13 @@ pub fn run() {
             plugins::plugins_ui_list,
             plugins::plugins_ui_state_get,
             plugins::plugins_ui_state_update,
+            plugins::plugins_events_pending,
+            plugins::plugins_events_post,
+            plugins::plugins_events_take,
             plugins::plugins_ui_page,
+            plugins::plugins_ui_run_tool,
+            plugins::plugins_ui_cancel_tool,
+            plugins::plugins_web_probe,
             mcp::mcp_config_set,
             mcp::mcp_config_test,
             oracle_web::oracle_web_status,
@@ -1040,6 +1100,7 @@ pub fn run() {
             oracle_web::oracle_web_account_model_set,
             oracle_web::oracle_web_account_remove,
             oracle_web::oracle_web_role_set,
+            mail::vault::vault_manage,
             mail::mail_accounts_get,
             mail::mail_connect,
             mail::mail_autoconfig,
@@ -1070,6 +1131,7 @@ pub fn run() {
             literature::literature_update_relations,
             literature::literature_update_item,
             literature::literature_create_item,
+            literature::literature_trash_items,
             literature::literature_restore_items,
             literature::literature_permanently_delete_items,
             literature::literature_storage_status,
@@ -1082,6 +1144,9 @@ pub fn run() {
             literature::literature_merge_duplicates,
             literature::literature_apply_delta,
             literature::literature_import_bibliography,
+            literature::literature_zotero_probe,
+            literature::literature_zotero_import,
+            literature::literature_zotero_cancel,
             literature::literature_export_bibliography,
             literature::literature_write_bibliography_export,
             literature::literature_import_pdf_as_record,
@@ -1106,12 +1171,13 @@ pub fn run() {
             paper_reading::paper_reading_ask,
             literature::literature_rag_index_pdf,
             literature::literature_rag_index_library,
-            literature::literature_rag_search,
             literature::literature_rag_status,
             literature::literature_rag_cards,
             literature::literature_pdf_bytes,
             literature::literature_import_pdf,
             literature::literature_image_ocr,
+            ocr_models::ocr_models_status,
+            ocr_models::ocr_model_set,
             literature::literature_pdf_open,
             literature::literature_attachment_open,
             literature::literature_attachment_open_external,
@@ -1119,8 +1185,6 @@ pub fn run() {
             literature::literature_attachment_read_text,
             literature::literature_attachment_read_external_text,
             literature::literature_index_attachment_text,
-            literature::literature_read_annotation_export,
-            literature::literature_write_annotation_export,
             knowledge::knowledge_load,
             knowledge::knowledge_search,
             knowledge::knowledge_retrieval_cards_build,
@@ -1151,6 +1215,12 @@ pub fn run() {
             engine::collaboration::chat_agent_interrupt,
             engine::collaboration::chat_agent_trace,
             engine::chat_permission_set,
+            engine::chat_computer_use_get,
+            engine::chat_computer_use_set,
+            computer_control::computer_control_status,
+            computer_control::computer_control_stop,
+            computer_tools::computer_access_respond,
+            computer_tools::computer_access_pending,
             engine::chat_permission_respond,
             engine::chat_question_respond,
             plugins::chat_plugin_approval_respond,
@@ -1207,11 +1277,10 @@ pub fn run() {
             typeset_state::typeset_change_proposal_load,
             typeset_state::typeset_change_proposal_clear,
             typeset_state::typeset_comments_list,
+            typeset_state::typeset_tracked_changes_load,
+            typeset_state::typeset_tracked_changes_save,
             typeset_state::typeset_comment_upsert,
             typeset_state::typeset_comment_delete,
-            typeset_state::typeset_history_create,
-            typeset_state::typeset_history_list,
-            typeset_state::typeset_history_read,
             typeset_state::typeset_revision_capture,
             typeset_state::typeset_revision_list,
             typeset_state::typeset_revision_compare,
@@ -1225,7 +1294,19 @@ pub fn run() {
             typeset_state::typeset_changeset_resolve,
             typeset_state::typeset_project_search,
             typeset_state::typeset_project_replace,
-        ])
+            typeset_state::typeset_project_settings_read,
+            typeset_state::typeset_project_settings_write,
+            typeset_state::typeset_revision_blob_text,
+            ]);
+            // External account windows never get the app's native command surface.
+            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                if invoke.message.webview_ref().label().starts_with("account-site-") {
+                    invoke.resolver.reject("Website windows cannot call desktop commands");
+                    return true;
+                }
+                dispatch(invoke)
+            }
+        })
         .build(app_context())
         .expect("error while building SomniQ Studio")
         .run(|app_handle, event| {

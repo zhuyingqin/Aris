@@ -24,6 +24,7 @@ import {
   listenReviewWorkflowTurnProgress,
 } from "../api/tauri";
 import { isNearBottom } from "../chat/ChatThread";
+import { confirmDialog, promptDialog } from "../ui/appDialog";
 import {
   getRunningBatchJob,
   notifyBatchJobListeners,
@@ -4118,11 +4119,11 @@ export default function Workflows() {
   // own copy of the run may be stale or out of scope.
   const runIdRef = useRef<string>("");
   runIdRef.current = run?.id ?? runIdRef.current;
-  const confirmLeaveDrafts = useCallback(() => {
+  const confirmLeaveDrafts = useCallback(async () => {
     if (!planDirty && !outlineDirty) return true;
     const text = homeCopy();
     const drafts = [planDirty ? text.draftQuery : "", outlineDirty ? text.draftOutline : ""].filter(Boolean).join(text.draftJoin);
-    return window.confirm(text.confirmLeaveDrafts(drafts));
+    return confirmDialog({ message: text.confirmLeaveDrafts(drafts), tone: "danger" });
   }, [outlineDirty, planDirty]);
 
   useEffect(() => {
@@ -4926,7 +4927,7 @@ export default function Workflows() {
   };
 
   const openRun = async (id: string) => {
-    if (!confirmLeaveDrafts()) return;
+    if (!(await confirmLeaveDrafts())) return;
     setBusy("load");
     setError("");
     try {
@@ -4950,8 +4951,8 @@ export default function Workflows() {
     }
   };
 
-  const startNewWorkflow = () => {
-    if (!confirmLeaveDrafts()) return;
+  const startNewWorkflow = async () => {
+    if (!(await confirmLeaveDrafts())) return;
     setShowHome(false);
     setNewRun(true);
     setRun(null);
@@ -4962,7 +4963,7 @@ export default function Workflows() {
   };
 
   const renameRun = async (summary: ReviewWorkflowSummary) => {
-    const title = window.prompt(homeCopy().renamePrompt, summary.title);
+    const title = await promptDialog(homeCopy().renamePrompt, summary.title);
     if (title == null || title.trim() === summary.title) return;
     setBusy("save");
     setError("");
@@ -4988,8 +4989,8 @@ export default function Workflows() {
   };
 
   const deleteRun = async (summary: ReviewWorkflowSummary) => {
-    if (!window.confirm(homeCopy().deleteConfirm(summary.title))) return;
-    const confirmation = window.prompt(homeCopy().deleteTypeName(summary.title));
+    if (!(await confirmDialog({ message: homeCopy().deleteConfirm(summary.title), tone: "danger" }))) return;
+    const confirmation = await promptDialog({ message: homeCopy().deleteTypeName(summary.title), tone: "danger" });
     if (confirmation !== summary.title) return;
     setBusy("save");
     setError("");
@@ -6113,7 +6114,7 @@ export default function Workflows() {
 
   const reopenDirectionSelection = async () => {
     if (!run || run.activeStageId === "direction-selection") return;
-    if (!window.confirm(homeCopy().reopenDirectionConfirm)) return;
+    if (!(await confirmDialog({ message: homeCopy().reopenDirectionConfirm, tone: "danger" }))) return;
     setBusy("direction");
     setError("");
     try {
@@ -6141,7 +6142,7 @@ export default function Workflows() {
       setInspectedStageId("outline");
       return true;
     }
-    if (!window.confirm(homeCopy().openOutlineRevisionConfirm)) return;
+    if (!(await confirmDialog({ message: homeCopy().openOutlineRevisionConfirm, tone: "danger" }))) return;
     setBusy("outline-revise");
     setError("");
     try {
@@ -6176,9 +6177,10 @@ export default function Workflows() {
     if (run.selectedDirectionId && run.selectedDirectionId !== directionId) {
       const previous = run.landscapeAnalysis.directions.find((item) => item.id === run.selectedDirectionId);
       const next = run.landscapeAnalysis.directions.find((item) => item.id === directionId);
-      const confirmed = window.confirm(
-        copy.run.direction.confirmChange(previous?.title ?? run.selectedDirectionId, next?.title ?? directionId),
-      );
+      const confirmed = await confirmDialog({
+        message: copy.run.direction.confirmChange(previous?.title ?? run.selectedDirectionId, next?.title ?? directionId),
+        tone: "danger",
+      });
       if (!confirmed) return;
     }
     setBusy("direction");
@@ -7158,9 +7160,10 @@ ${workflowOutputLanguage()}`,
       setError(copy.run.primary.restartWhileBatch);
       return;
     }
-    if (!window.confirm(
-      copy.run.primary.confirmRestart,
-    )) return;
+    if (!(await confirmDialog({
+      message: copy.run.primary.confirmRestart,
+      tone: "danger",
+    }))) return;
 
     setBusy("primary-reset");
     setError("");
@@ -7340,7 +7343,7 @@ ${workflowOutputLanguage()}`,
       setNotice(copy.run.clusters.alreadyCurrent);
       return;
     }
-    if (force && run.outline.length && !window.confirm(copy.run.clusters.confirmRebuild)) return;
+    if (force && run.outline.length && !(await confirmDialog({ message: copy.run.clusters.confirmRebuild, tone: "danger" }))) return;
     setBusy("outline-clusters");
     setError("");
     try {
@@ -8003,12 +8006,12 @@ ${workflowOutputLanguage()}`,
       setError(copy.run.reopen.whileBatch);
       return;
     }
-    if (!confirmLeaveDrafts()) return;
+    if (!(await confirmLeaveDrafts())) return;
     const discarded = downstreamStagesWithWork(run, stageId);
     const cost = discarded.length
       ? copy.run.reopen.cost(discarded.map((item) => stageTitle(item, copy)))
       : copy.run.reopen.nothingCleared;
-    if (!window.confirm(copy.run.reopen.confirm(stageTitle(stage, copy), cost))) return;
+    if (!(await confirmDialog({ message: copy.run.reopen.confirm(stageTitle(stage, copy), cost), tone: "danger" }))) return;
     setBusy("save");
     setError("");
     try {
@@ -8083,8 +8086,8 @@ ${workflowOutputLanguage()}`,
           "SomniQ Workflows". This bar carries navigation only. */}
       <div className="wf-topbar">
         <div className="wf-run-picker">
-          <button type="button" className="wf-secondary" onClick={() => {
-            if (!confirmLeaveDrafts()) return;
+          <button type="button" className="wf-secondary" onClick={async () => {
+            if (!(await confirmLeaveDrafts())) return;
             setShowHome(true);
             setNewRun(false);
           }}>
@@ -8113,7 +8116,7 @@ ${workflowOutputLanguage()}`,
             />
           </div>
         )}
-        <button type="button" className="wf-secondary" onClick={startNewWorkflow}>
+        <button type="button" className="wf-secondary" onClick={() => void startNewWorkflow()}>
           {copy.run.page.newWorkflow}
         </button>
       </div>
@@ -8125,7 +8128,7 @@ ${workflowOutputLanguage()}`,
           busy={busy != null}
           error={error}
           onOpen={(id) => void openRun(id)}
-          onCreate={startNewWorkflow}
+          onCreate={() => void startNewWorkflow()}
           onRename={(summary) => void renameRun(summary)}
           onDelete={(summary) => void deleteRun(summary)}
           onDismissError={() => setError("")}
@@ -8138,7 +8141,9 @@ ${workflowOutputLanguage()}`,
             run={run}
             inspectedStageId={selectedStageId}
             onSelect={(stageId) => {
-              if (confirmLeaveDrafts()) setInspectedStageId(stageId);
+              void confirmLeaveDrafts().then((ok) => {
+                if (ok) setInspectedStageId(stageId);
+              });
             }}
           />
           <main className="wf-main">
@@ -8150,7 +8155,9 @@ ${workflowOutputLanguage()}`,
                   inspectedStageId={selectedStageId}
                   onResume={resumeScoutAutomation}
                   onSelect={(stageId) => {
-                    if (confirmLeaveDrafts()) setInspectedStageId(stageId);
+                    void confirmLeaveDrafts().then((ok) => {
+                      if (ok) setInspectedStageId(stageId);
+                    });
                   }}
                 />
               )}

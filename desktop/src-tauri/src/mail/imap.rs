@@ -1757,6 +1757,22 @@ pub fn list(
     }
 }
 
+pub(super) fn scoped_list(account_id: &str, folder: &str, query: &str) -> Result<MailMessageList, String> {
+    list_uncached(&helper_config(account_id)?, folder, query, 0, PAGE_LIMIT)
+}
+
+pub(super) fn scoped_read(account_id: &str, folder: &str, id: &str) -> Result<MailMessageFull, String> {
+    let (actual, uid) = parse_message_id(id)?;
+    if actual != folder || uid.parse::<u32>().is_err() || !uid.bytes().all(|c| c.is_ascii_digit()) {
+        return Err("Message denied".into());
+    }
+    let config = helper_config(account_id)?;
+    let mut client = connect_imap(&config, Some(folder), true)?;
+    let (flags, raw) = fetch_message(&mut client, &uid, true)?;
+    client.logout();
+    Ok(full_from(folder, &uid, &flags, &raw))
+}
+
 pub fn read(account_id: &str, message_id: &str) -> Result<MailMessageFull, String> {
     let config = helper_config(account_id)?;
     let (folder, uid) = parse_message_id(message_id)?;

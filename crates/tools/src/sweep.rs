@@ -7,6 +7,8 @@
 //! [`export_manifest`].
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use notebook::{run_all, ExecStatus, KernelManager, RunOptions};
@@ -94,12 +96,16 @@ pub fn run_sweep_local(
     base: &Path,
     notebook_abs: &Path,
     spec: &SweepSpec,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
     let points = expand_grid(spec)?;
     let sweep_id = format!("sweep-{:x}", now_millis());
     let mut summaries = Vec::with_capacity(points.len());
 
     for point in &points {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("interrupted by user".to_string());
+        }
         let mut rec = RunRecord::new_local(&spec.notebook);
         rec.sweep_id = Some(sweep_id.clone());
         rec.seed = point.seed;
@@ -120,6 +126,7 @@ pub fn run_sweep_local(
             kernel: spec.kernel.clone(),
             parameters: Some(point.params.clone()),
             write_to: Some(executed.clone()),
+            cancel: Some(Arc::clone(cancel)),
         };
         // Each run is isolated in its own kernel session (keyed by the executed
         // path) and torn down afterwards so a long sweep doesn't pile up kernels.
@@ -145,10 +152,19 @@ pub fn run_sweep_local(
 }
 
 /// LLM-tool entry: resolve paths against the workspace root, then run locally.
-pub fn run_notebook_sweep(spec: SweepSpec) -> Result<String, String> {
+pub fn run_notebook_sweep(
+    spec: SweepSpec,
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<String, String> {
     let base = workspace_root();
     let notebook_abs = resolve_against(&base, &spec.notebook);
-    let result = run_sweep_local(&base, &notebook_abs, &spec)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    let result = crate::notebook::run_until_cancelled(
+        should_cancel,
+        move || flag.store(true, Ordering::SeqCst),
+        move || run_sweep_local(&base, &notebook_abs, &spec, &cancel),
+    )??;
     serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
 }
 

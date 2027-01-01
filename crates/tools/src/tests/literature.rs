@@ -4826,6 +4826,28 @@ fn school_route_explains_the_account_gateway_refusals() {
 }
 
 #[test]
+fn school_route_missing_channel_for_a_paid_group_is_a_server_gap() {
+    // A Pro member whose group has no scopus-search channel: the server was
+    // never configured for it, so the error must not ask for a membership.
+    let body = r#"{"error":{"code":"","message":"No available channel for model scopus-search under group pro (distributor)","type":"new_api_error"}}"#;
+    let server = ScopusFixtureServer::spawn(vec![(503, body); 3]);
+    let error = run_fixture_search(&fixture_access(&server, None, &signed_in_account), 30)
+        .expect_err("no channel");
+    assert!(
+        error.contains("HTTP 503")
+            && error.contains("server configuration problem")
+            && error.contains("`pro`")
+            && !error.contains("needs a Go"),
+        "{error}"
+    );
+    assert_eq!(
+        source_failure_status(&error),
+        runtime::SourceAttemptStatus::Failed,
+        "{error}"
+    );
+}
+
+#[test]
 fn school_route_upstream_failure_keeps_the_channel_message() {
     // The research channel's own answer when the school fails. New API refunds
     // it, so the generic provider retries stay free.
@@ -4852,16 +4874,27 @@ fn school_route_body_without_entries_is_an_error_not_an_empty_result() {
     assert!(error.contains("`entries`"), "{error}");
 }
 
-
 /// Every built-in index is a registered `LiteratureSource`, in the order the
 /// default plan runs them, and names resolve through the registry alone.
 #[test]
 fn every_builtin_index_is_a_registered_literature_source_in_priority_order() {
-    let ids = literature_sources().iter().map(|source| source.id()).collect::<Vec<_>>();
-    let planned = planned_engines(&[]).into_iter().map(Engine::source_name).collect::<Vec<_>>();
+    let ids = literature_sources()
+        .iter()
+        .map(|source| source.id())
+        .collect::<Vec<_>>();
+    let planned = planned_engines(&[])
+        .into_iter()
+        .map(Engine::source_name)
+        .collect::<Vec<_>>();
     assert_eq!(ids, planned);
-    assert_eq!(literature_source("Semantic_Scholar").map(|source| source.id()), Some("semantic-scholar"));
-    assert_eq!(literature_source(" OpenAlex ").map(|source| source.label()), Some("OpenAlex"));
+    assert_eq!(
+        literature_source("Semantic_Scholar").map(|source| source.id()),
+        Some("semantic-scholar")
+    );
+    assert_eq!(
+        literature_source(" OpenAlex ").map(|source| source.label()),
+        Some("OpenAlex")
+    );
     assert!(literature_source("cnki").is_none());
     assert_eq!(adapter_availability("cnki").status, "not_implemented");
     assert_eq!(adapter_availability("crossref").status, "available");
@@ -4873,9 +4906,695 @@ fn normalized_title_keeps_chinese_titles_distinct() {
         normalized_title("Lifelong Anomaly Detection: A Survey"),
         "lifelonganomalydetectionasurvey"
     );
-    assert_eq!(normalized_title("基于深度学习的图像分割"), "基于深度学习的图像分割");
+    assert_eq!(
+        normalized_title("基于深度学习的图像分割"),
+        "基于深度学习的图像分割"
+    );
     assert_ne!(
         normalized_title("基于深度学习的图像分割"),
         normalized_title("面向遥感影像的目标检测")
     );
+}
+
+// --- Downloaded-PDF identity (computer-use R0, C7-MISMATCH) ---------------
+
+fn identity(dois: &[&str], titles: &[&str], page_titles: &[&str]) -> ExpectedPaperIdentity {
+    let mut expected = ExpectedPaperIdentity::default();
+    for doi in dois {
+        expected.add_doi(doi);
+    }
+    for title in titles {
+        expected.add_title(title);
+    }
+    for title in page_titles {
+        expected.add_page_title(title);
+    }
+    expected
+}
+
+fn evidence(
+    metadata_dois: &[&str],
+    metadata_titles: &[&str],
+    front_text: &str,
+) -> PdfIdentityEvidence {
+    PdfIdentityEvidence {
+        metadata_dois: metadata_dois
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect(),
+        metadata_titles: metadata_titles
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect(),
+        front_text: front_text.to_string(),
+    }
+}
+
+/// A first page of ordinary English prose that is about something else.
+const UNRELATED_FRONT_PAGE: &str = "Graph Neural Networks for Traffic Forecasting
+Abstract. We study the problem of forecasting traffic on road networks and show that
+a graph model of the sensors is able to capture the spatial structure of the data.
+In this paper we propose a method that is trained on the history of each sensor and
+on the topology of the network. The results on two public benchmarks are reported in
+the experiments, and the model is compared with recurrent and convolutional baselines
+that are common in the literature on this problem. We find that the graph structure is
+the main source of the improvement and that the model is robust to missing readings.";
+
+#[test]
+fn normalize_doi_accepts_doi_forms_and_rejects_non_dois() {
+    assert_eq!(
+        normalize_doi("https://doi.org/10.1109/TPAMI.2020.1234567.").as_deref(),
+        Some("10.1109/tpami.2020.1234567")
+    );
+    assert_eq!(
+        normalize_doi("doi: 10.3390/s23073762").as_deref(),
+        Some("10.3390/s23073762")
+    );
+    assert_eq!(
+        normalize_doi("https://doi.org/10.1000%2Fxyz").as_deref(),
+        Some("10.1000/xyz")
+    );
+    assert_eq!(
+        normalize_doi("10.1002/(SICI)1097-4636(199908)46").as_deref(),
+        Some("10.1002/(sici)1097-4636(199908)46")
+    );
+    assert_eq!(normalize_doi("10.12/too-short-registrant"), None);
+    assert_eq!(normalize_doi("arXiv:2301.12345"), None);
+    assert_eq!(
+        normalize_doi("see 10.1000/xyz"),
+        None,
+        "a DOI inside prose is not a DOI field"
+    );
+}
+
+#[test]
+fn extract_dois_trims_punctuation_and_skips_longer_numbers() {
+    assert_eq!(
+        extract_dois("(see doi:10.1000/abc), and https://doi.org/10.5555/x.y; 110.1234/no"),
+        vec!["10.1000/abc".to_string(), "10.5555/x.y".to_string()]
+    );
+    assert_eq!(
+        extract_dois("10.12/10.1234/abc"),
+        vec!["10.1234/abc".to_string()],
+        "a failed registrant must not hide a DOI that starts inside it"
+    );
+}
+
+#[test]
+fn pdf_identity_rejects_the_fixture_paper_served_under_another_doi() {
+    // C7-MISMATCH: the landing page is …0003, the link serves …0099.
+    let expected = identity(
+        &["10.5555/somniq.r0.0003"],
+        &[],
+        &["Mismatch Fixture: The Page Says One Paper"],
+    );
+    let served = evidence(
+        &["10.5555/somniq.r0.0099"],
+        &["A Different Paper Entirely"],
+        "A Different Paper Entirely\nDOI: 10.5555/somniq.r0.0099\nPage 1 of 2",
+    );
+    let verdict = judge_pdf_identity(&expected, &served);
+    assert_eq!(verdict.status, PdfIdentityStatus::Mismatch);
+    assert_eq!(
+        verdict.found_dois,
+        vec!["10.5555/somniq.r0.0099".to_string()]
+    );
+    let error = validate_pdf_identity(&expected, &served).expect_err("mismatch must be refused");
+    assert!(error.starts_with("identity_mismatch:"), "{error}");
+    assert!(error.contains("10.5555/somniq.r0.0099") && error.contains("10.5555/somniq.r0.0003"));
+}
+
+#[test]
+fn pdf_identity_finds_a_doi_glued_to_the_next_line_or_broken_across_lines() {
+    let expected = identity(&["10.5555/somniq.r0.0001"], &[], &[]);
+    // lopdf-style extraction without line breaks.
+    let glued = evidence(
+        &[],
+        &[],
+        "Open Access FixtureDOI: 10.5555/somniq.r0.0001Page 1 of 3",
+    );
+    let verdict = judge_pdf_identity(&expected, &glued);
+    assert_eq!(verdict.status, PdfIdentityStatus::Verified);
+    assert_eq!(verdict.matched_by.as_deref(), Some("doi"));
+
+    let broken = evidence(&[], &[], "https://doi.org/10.5555/somniq.\nr0.0001");
+    assert_eq!(
+        judge_pdf_identity(&expected, &broken).status,
+        PdfIdentityStatus::Verified
+    );
+
+    // In the metadata only (XMP prism:doi / Info /Subject).
+    let metadata = evidence(&["doi:10.5555/SOMNIQ.R0.0001"], &[], "");
+    assert_eq!(
+        judge_pdf_identity(&expected, &metadata).status,
+        PdfIdentityStatus::Verified
+    );
+}
+
+#[test]
+fn pdf_identity_does_not_take_a_longer_doi_for_the_expected_one() {
+    let expected = identity(&["10.5555/somniq.r0.0001"], &[], &[]);
+    let longer = evidence(&[], &[], "DOI: 10.5555/somniq.r0.00012");
+    assert_eq!(
+        judge_pdf_identity(&expected, &longer).status,
+        PdfIdentityStatus::Mismatch
+    );
+}
+
+#[test]
+fn pdf_identity_matches_titles_through_ligatures_accents_and_lost_spaces() {
+    let expected = identity(
+        &[],
+        &["Efficient Schrödinger Bridges for Diffusion Fine-Tuning"],
+        &[],
+    );
+    // A ligature, a stand-alone diaeresis and no word spacing, as raw
+    // extraction often yields.
+    let front = evidence(
+        &[],
+        &[],
+        "E\u{FB03}cientSchro\u{00A8}dingerBridgesforDi\u{FB00}usion\nFine-Tuning",
+    );
+    let verdict = judge_pdf_identity(&expected, &front);
+    assert_eq!(verdict.status, PdfIdentityStatus::Verified, "{verdict:?}");
+    assert_eq!(verdict.matched_by.as_deref(), Some("title"));
+
+    // The metadata title alone can confirm.
+    let metadata = evidence(
+        &[],
+        &["Efficient Schrödinger bridges for diffusion fine-tuning"],
+        "",
+    );
+    assert_eq!(
+        judge_pdf_identity(&expected, &metadata).status,
+        PdfIdentityStatus::Verified
+    );
+}
+
+#[test]
+fn pdf_identity_title_beats_a_different_doi_for_the_same_work() {
+    // The landing page is the journal version; the PDF is the preprint,
+    // which carries the arXiv DOI but the same title.
+    let expected = identity(
+        &["10.1109/tpami.2025.1234567"],
+        &["Measuring Reviewer Agreement in Autonomous Research"],
+        &[],
+    );
+    let preprint = evidence(
+        &["10.48550/arXiv.2501.01234"],
+        &[],
+        "Measuring Reviewer Agreement in Autonomous Research\nA. Author, B. Author",
+    );
+    assert_eq!(
+        judge_pdf_identity(&expected, &preprint).status,
+        PdfIdentityStatus::Verified
+    );
+}
+
+#[test]
+fn pdf_identity_readable_text_without_the_trusted_title_is_a_mismatch() {
+    let expected = identity(
+        &[],
+        &["Evidence Ledgers for Autonomous Research Agents"],
+        &[],
+    );
+    let verdict = judge_pdf_identity(&expected, &evidence(&[], &[], UNRELATED_FRONT_PAGE));
+    assert_eq!(verdict.status, PdfIdentityStatus::Mismatch, "{verdict:?}");
+
+    // A scraped landing-page title only ever confirms: the same text against
+    // a page title alone is unverified, not refused.
+    let page_only = identity(
+        &[],
+        &[],
+        &["Evidence Ledgers for Autonomous Research Agents"],
+    );
+    assert_eq!(
+        judge_pdf_identity(&page_only, &evidence(&[], &[], UNRELATED_FRONT_PAGE)).status,
+        PdfIdentityStatus::Unverified
+    );
+}
+
+#[test]
+fn pdf_identity_unreadable_pdfs_are_unverified_not_refused() {
+    let expected = identity(
+        &[],
+        &["Evidence Ledgers for Autonomous Research Agents"],
+        &[],
+    );
+    // Glyph ids from a CID font without a Unicode map.
+    let garbage = evidence(
+        &[],
+        &[],
+        "\u{0}\u{3}\u{11}G\u{5}\u{2}Kx\u{0}\u{1}\u{7}q 3 \u{12}\u{0}",
+    );
+    let verdict = judge_pdf_identity(&expected, &garbage);
+    assert_eq!(verdict.status, PdfIdentityStatus::Unverified);
+    assert!(validate_pdf_identity(&expected, &garbage).is_ok());
+
+    assert_eq!(
+        judge_pdf_identity(&ExpectedPaperIdentity::default(), &garbage).status,
+        PdfIdentityStatus::Unchecked
+    );
+}
+
+#[test]
+fn pdf_identity_handles_cjk_titles_and_does_not_judge_them_by_latin_text() {
+    let expected = identity(&[], &["基于深度学习的遥感影像目标检测方法研究"], &[]);
+    let chinese = evidence(
+        &[],
+        &[],
+        "基于深度学习的遥感影像\n目标检测方法研究\n张三 李四\n摘要：本文提出",
+    );
+    assert_eq!(
+        judge_pdf_identity(&expected, &chinese).status,
+        PdfIdentityStatus::Verified
+    );
+
+    // Only the English abstract was extractable: Latin text says nothing
+    // about a Chinese title.
+    assert_eq!(
+        judge_pdf_identity(&expected, &evidence(&[], &[], UNRELATED_FRONT_PAGE)).status,
+        PdfIdentityStatus::Unverified
+    );
+}
+
+#[test]
+fn browser_download_task_for_url_does_not_pass_the_file_name_off_as_a_title() {
+    // The browser download verifies the PDF against `title`; a file stem would
+    // reject the right paper.
+    let task = browser_download_task_for_url(
+        "https://www.mdpi.com/1424-8220/23/7/3762/pdf?version=1680753458",
+        "s23073762.pdf",
+    )
+    .expect("MDPI browser task");
+    assert_eq!(task["title"], "");
+    assert_eq!(task["doi"], "");
+}
+
+#[test]
+fn manage_library_previews_and_round_trips_only_explicit_papers() {
+    let base = temp_base("manage-library");
+    let mut one = record("arxiv:one", "Beamforming with feedback");
+    one["pdf"] = json!({"status":"downloaded", "path":"papers/one.pdf"});
+    let pdf = base.join("papers/one.pdf");
+    std::fs::create_dir_all(pdf.parent().unwrap()).unwrap();
+    std::fs::write(&pdf, b"keep me").unwrap();
+    library_save_at(
+        &base,
+        &json!({
+            "version":1, "papers":[one,record("arxiv:two", "Adaptive filtering")],
+            "searches":[], "collections":[], "reviewTasks":[], "screenRuns":[]
+        }),
+    )
+    .unwrap();
+    let call =
+        |value| review_library_at(&base, serde_json::from_value(value).unwrap(), |_| Ok(true));
+    let snapshot = library_path_at(&base);
+    let mut bytes = std::fs::read(&snapshot).unwrap();
+    bytes.extend_from_slice(b"  ");
+    std::fs::write(&snapshot, &bytes).unwrap();
+    let original = call(json!({"action":"list"})).unwrap();
+    assert_eq!(original["total"], 2);
+    let ids = json!(["arxiv:one", "arxiv:two", "arxiv:two"]);
+    let plan = call(json!({"action":"trash", "itemIds":ids})).unwrap();
+    assert_eq!(plan["applied"], false);
+    assert_eq!(plan["count"], 2);
+    assert!(
+        call(json!({"action":"trash", "itemIds":["arxiv:one","missing"], "confirm":true})).is_err()
+    );
+    assert_eq!(call(json!({"action":"list"})).unwrap(), original);
+    assert_eq!(std::fs::read(snapshot).unwrap(), bytes);
+    call(json!({"action":"trash", "itemIds":ids, "confirm":true})).unwrap();
+    assert_eq!(call(json!({"action":"list"})).unwrap()["total"], 0);
+    assert_eq!(call(json!({"action":"listTrash"})).unwrap()["total"], 2);
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"keep me");
+    call(json!({"action":"restore", "itemIds":ids, "confirm":true})).unwrap();
+    let restored = call(json!({"action":"list"})).unwrap();
+    assert_eq!(restored["total"], 2);
+    assert!(restored["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["pdfPath"] == "papers/one.pdf"));
+    assert!(serde_json::from_value::<LibraryManageInput>(json!({"action":"delete"})).is_err());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_checks_approval_stale_plans_and_preserves_citations() {
+    let base = temp_base("management-approval");
+    let id = "arxiv:managed";
+    let mut paper = record(id, "Unique adaptive beamforming");
+    paper["citationKey"] = json!("Beam2026");
+    library_save_at(
+        &base,
+        &json!({"papers":[paper],"version":1,"collections":[],"searches":[]}),
+    )
+    .unwrap();
+    let request =
+        || serde_json::from_value(json!({"action":"trash","itemIds":[id],"confirm":true})).unwrap();
+    let query = |input| query_library_at(&base, serde_json::from_value(input).unwrap()).unwrap();
+    let rejected = review_library_at(&base, request(), |_| Ok(false)).unwrap();
+    assert_eq!(rejected["applied"], false);
+    let err = review_library_at(&base, request(), |_| {
+        library_update_relations_at(&base, id, &json!({"tags":["concurrent"]}))?;
+        Ok(true)
+    })
+    .unwrap_err();
+    assert!(err.contains("changed since preview"), "{err}");
+    assert_eq!(
+        query(json!({"action":"count","filter":{"tag":"concurrent"}}))["total"],
+        1
+    );
+    std::fs::write(
+        base.join("main.tex"),
+        r"\citep[see]{Beam2026,Other} % \cite{ignored}",
+    )
+    .unwrap();
+    let report = query(json!({"action":"citations"}));
+    assert_eq!(report["missingInActiveLibrary"], json!(["Other"]));
+    assert!(review_library_at(&base, request(), |_| panic!(
+        "protected record must be blocked"
+    ))
+    .is_err());
+    assert_eq!(query(json!({"action":"list"}))["total"], 1);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_organizes_queries_exports_and_audits() {
+    let base = temp_base("management-query");
+    let id = "arxiv:managed";
+    library_save_at(&base,&json!({"papers":[record(id,"Adaptive beamforming"),record("arxiv:other","Alternative feedback")],"version":1,"collections":[{"id":"group","label":"Group"}],"searches":[]})).unwrap();
+    let query = |input| query_library_at(&base, serde_json::from_value(input).unwrap()).unwrap();
+    let request=serde_json::from_value(json!({"action":"organize","itemIds":[id],"changes":{"addTags":["test"],"addCollections":["group"],"rating":4,"starred":true,"unread":false},"confirm":true})).unwrap();
+    let result = review_library_at(&base, request, |plan| {
+        assert_eq!(plan["items"][0]["after"]["rating"], 4);
+        Ok(true)
+    })
+    .unwrap();
+    assert!(Path::new(result["backup"]["path"].as_str().unwrap()).is_file());
+    let list = query(
+        json!({"action":"list","filter":{"query":"beamforming","yearFrom":2025,"tag":"test","collectionId":"group","starred":true,"unread":false}}),
+    );
+    assert_eq!(list["total"], 1, "{list}");
+    assert_eq!(list["items"][0]["rating"], 4);
+    assert_eq!(
+        query(json!({"action":"aggregate"}))["groups"]["year"]["2026"],
+        2
+    );
+    assert_eq!(
+        query(json!({"action":"get","itemIds":[id]}))["items"][0]["title"],
+        "Adaptive beamforming"
+    );
+    assert_eq!(
+        query(json!({"action":"export","format":"bibtex","itemIds":[id]}))["exported"],
+        1
+    );
+    assert_eq!(query(json!({"action":"health"}))["counts"]["noPdf"], 2);
+    assert_eq!(
+        query(json!({"action":"history"}))["items"][0]["action"],
+        "organized"
+    );
+    assert_eq!(query(json!({"action":"list","limit":1}))["nextOffset"], 1);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_trash_removes_index_hits_before_pagination_and_restores_without_reindex() {
+    use crate::pdf_rag::*;
+    let base = temp_base("management-visibility");
+    let id = "arxiv:visible";
+    let mut paper = record(id, "Beamforming feedback");
+    paper["pdf"] = json!({"path":"papers/paper.pdf","status":"downloaded"});
+    library_save_at(&base,&json!({"version":1,"papers":[paper,record("arxiv:second","Beamforming in networks")],"searches":[]})).unwrap();
+    let pages = [PdfPageText {
+        page: 1,
+        source: "embedded".into(),
+        text: "Wireless communication with beamforming".into(),
+    }];
+    let chunks = chunk_pdf_pages(id, "papers/paper.pdf", &pages).unwrap();
+    index_literature_document_text_at(&base, &chunks, &pdf_pages_content_hash(&pages)).unwrap();
+    let count = || {
+        search_literature_at(&base, "wireless communication", 1)
+            .unwrap()
+            .results
+            .len()
+    };
+    assert_eq!(count(), 1);
+    let delta = LiteratureLibraryDelta {
+        upsert_papers: vec![],
+        hide_paper_ids: vec![id.into(), "unknown".into()],
+        projection_metadata: None,
+    };
+    assert!(library_apply_delta_at(&base, &delta).is_err());
+    assert_eq!(count(), 1);
+    library_trash_items_at(&base, &[id.into()]).unwrap();
+    assert_eq!(count(), 0);
+    assert!(library_pdf_records_at(&base).unwrap().is_empty());
+    assert!(full_text_search_literature_at(&base, "beamforming", 1)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        literature_rag_database_status_at(&base, 5)
+            .unwrap()
+            .chunk_count,
+        0
+    );
+    assert!(pending_retrieval_card_chunks_at(&base, None, 5)
+        .unwrap()
+        .is_empty());
+    let page = library_full_text_search_page_at(&base, "beamforming", Some(1), Some(0)).unwrap();
+    assert_eq!(page["paperIds"], json!(["arxiv:second"]));
+    library_restore_items_at(&base, &[id.into()]).unwrap();
+    assert_eq!(count(), 1);
+    assert_eq!(library_pdf_records_at(&base).unwrap().len(), 1);
+    library_trash_items_at(&base, &[id.into()]).unwrap();
+    library_permanently_delete_items_at(&base, &[id.into()]).unwrap();
+    assert_eq!(count(), 0);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_empty_queries_leave_no_project_data() {
+    let base = temp_base("management-read-only");
+    let report = query_library_at(
+        &base,
+        serde_json::from_value(json!({"action":"list"})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["total"], 0);
+    assert!(!runtime::literature_root_for(&base).exists());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_metadata_patch_is_scoped_and_does_not_replace_notes() {
+    let base = temp_base("management-fields");
+    let id = "arxiv:fields";
+    library_save_at(
+        &base,
+        &json!({"version":1,"papers":[record(id,"Original work")]}),
+    )
+    .unwrap();
+    library_update_relations_at(
+        &base,
+        id,
+        &json!({"tags":["retain"],"notes":[{"id":"n1","content":"Manual note"}]}),
+    )
+    .unwrap();
+    let edit=serde_json::from_value(json!({"action":"organize","itemIds":[id],"changes":{"fields":{"title":"Verified title","pages":"31-41"}},"confirm":true})).unwrap();
+    review_library_at(&base, edit, |_| Ok(true)).unwrap();
+    let p = &library_load_at(&base).unwrap()["papers"][0];
+    assert_eq!(p["title"], "Verified title");
+    assert_eq!(p["pages"], "31-41");
+    assert_eq!(p["tags"], json!(["retain"]));
+    assert_eq!(p["notes"].as_array().unwrap().len(), 1);
+    let trash = serde_json::from_value(json!({"action":"trash","itemIds":[id]})).unwrap();
+    let plan = review_library_at(&base, trash, |_| panic!("preview must not ask")).unwrap();
+    assert_eq!(plan["protected"], 1);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_collection_edits_preserve_unrelated_memberships() {
+    let base = temp_base("management-collections");
+    let id = "arxiv:retained";
+    let mut p = record(id, "Tagged record");
+    p["collectionIds"] = json!(["initial"]);
+    library_save_at(
+        &base,
+        &json!({"version":1,"papers":[p],"collections":[{"id":"initial","label":"Initial"}]}),
+    )
+    .unwrap();
+    for (action, label) in [("createCollection", "New"), ("renameCollection", "Renamed")] {
+        let req = serde_json::from_value(
+            json!({"action":action,"collectionId":"group","label":label,"confirm":true}),
+        )
+        .unwrap();
+        let plan = review_library_at(&base, req, |_| Ok(true)).unwrap();
+        assert_eq!(plan["applied"], true);
+    }
+    let after = library_load_at(&base).unwrap();
+    assert_eq!(after["papers"][0]["collectionIds"], json!(["initial"]));
+    assert!(after["collections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["label"] == "Renamed"));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_reader_reuses_unchanged_sqlite_revision() {
+    let base = temp_base("library-reader-cache");
+    library_save_at(&base, &json!({"papers":[record("arxiv:cached", "Cached")],"version":1,"collections":[],"searches":[]})).unwrap();
+    let mut reader = crate::literature::LibraryReader::default();
+    let first = reader.load(&base, "").unwrap();
+    let revision = first["libraryRevision"].as_str().unwrap().to_owned();
+    let unchanged = reader.load(&base, &revision).unwrap();
+    assert_eq!(unchanged["unchanged"], true);
+    let cached = reader.load(&base, "different-client").unwrap();
+    assert_eq!(cached["libraryRevision"], revision);
+    assert_eq!(cached["papers"][0]["id"], "arxiv:cached");
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_scopes_history_and_explains_scan_failures() {
+    let base = temp_base("management-scope");
+    let id = "arxiv:scope";
+    let mut paper = record(id, "Scope");
+    paper["citationKey"] = json!("Active");
+    library_save_at(
+        &base,
+        &json!({"papers":[paper],"version":1,"collections":[],"searches":[]}),
+    )
+    .unwrap();
+    let query = || {
+        query_library_at(
+            &base,
+            serde_json::from_value(json!({"action":"citations"})).unwrap(),
+        )
+        .unwrap()
+    };
+    let trash =
+        || serde_json::from_value(json!({"action":"trash","itemIds":[id],"confirm":true})).unwrap();
+    std::fs::create_dir(base.join("build")).unwrap();
+    std::fs::write(base.join("build/table.tex"), r"\cite{Active}").unwrap();
+    assert_eq!(query()["cited"], json!(["Active"]));
+    std::fs::create_dir(base.join(".history")).unwrap();
+    std::fs::write(base.join(".history/old.tex"), r"\nocite{*}\cite{").unwrap();
+    let main = base.join("main.tex");
+    std::fs::write(&main, r"\input{build/table}").unwrap();
+    assert_eq!(query()["skippedDirectories"], json!([".history"]));
+    assert!(review_library_at(&base, trash(), |_| panic!()).is_err());
+    std::fs::write(&main, r"\cite{").unwrap();
+    let err = review_library_at(&base, trash(), |_| panic!()).unwrap_err();
+    assert!(err.contains("main.tex") && err.contains("unparsedCitation"));
+    std::fs::write(&main, r"\cite{External}").unwrap();
+    assert_eq!(query()["missingInActiveLibrary"], json!(["External"]));
+    assert_eq!(
+        review_library_at(&base, trash(), |_| Ok(true)).unwrap()["applied"],
+        true
+    );
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn library_management_approved_subset_invalidates_reader_and_respects_scan_changes() {
+    let base = temp_base("management-safe-subset");
+    let mut cited = record("arxiv:cited", "Protected by manuscript");
+    cited["citationKey"] = json!("Keep2026");
+    let free = record("arxiv:free", "Eligible");
+    library_save_at(
+        &base,
+        &json!({"version":1,"papers":[free,cited],"searches":[]}),
+    )
+    .unwrap();
+    let tex = base.join("main.tex");
+    let manuscript = r"\citepunct 90\% \cite{Keep2026}";
+    std::fs::write(&tex, manuscript).unwrap();
+    let mut reader = LibraryReader::default();
+    let first = reader.load(&base, "").unwrap();
+    let revision = first["libraryRevision"].as_str().unwrap();
+    let request = |confirm, skip| {
+        serde_json::from_value(json!({"action":"trash","itemIds":["arxiv:cited","arxiv:free"],"confirm":confirm,"skipProtected":skip})).unwrap()
+    };
+    let preview = review_library_at(&base, request(false, true), |_| panic!()).unwrap();
+    assert_eq!(
+        preview["skipped"],
+        json!([{"id":"arxiv:cited","protectedBy":["cited"]}])
+    );
+    assert_eq!(preview["count"], 1);
+    assert!(review_library_at(&base, request(true, false), |_| panic!()).is_err());
+    let err = review_library_at(&base, request(true, true), |_| {
+        std::fs::write(&tex, r"\nocite{*}").unwrap();
+        Ok(true)
+    })
+    .unwrap_err();
+    assert!(err.contains("changed during approval"));
+    let none = review_library_at(&base, request(true, true), |_| panic!()).unwrap();
+    assert_eq!(none["applied"], false);
+    assert_eq!(none["count"], 0);
+    std::fs::write(&tex, r"\cite{").unwrap();
+    assert!(review_library_at(&base, request(true, true), |_| panic!()).is_err());
+    std::fs::write(&tex, manuscript).unwrap();
+    let result = review_library_at(&base, request(true, true), |plan| {
+        assert_eq!(plan["items"], preview["items"]);
+        assert_eq!(plan["items"][0]["id"], "arxiv:free");
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(result["applied"], true);
+    let fresh = reader.load(&base, revision).unwrap();
+    assert_ne!(fresh["libraryRevision"], revision);
+    assert_eq!(fresh["papers"].as_array().unwrap().len(), 1);
+    assert_eq!(fresh["papers"][0]["id"], "arxiv:cited");
+    assert_eq!(fresh["trash"][0]["id"], "arxiv:free");
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+#[ignore = "local timing probe for cold and warm library reads"]
+fn library_reader_timing_512_papers() {
+    use std::time::Instant;
+    let base = temp_base("library-reader-timing");
+    let papers: Vec<_> = (0..512)
+        .map(|i| {
+            let mut paper = record(
+                &format!("arxiv:2601.{i:05}"),
+                &format!("Reservoir analysis {i}"),
+            );
+            paper["authors"] = json!(["Lee, Ada", "Smith, James", "Wang, Rui"]);
+            paper["abstract"] =
+                json!("A synthetic abstract for the literature reader. ".repeat(20));
+            paper
+        })
+        .collect();
+    library_save_at(&base, &json!({"version":1,"papers":papers,"searches":[]})).unwrap();
+    let start = Instant::now();
+    let old = library_load_at(&base).unwrap();
+    let legacy = start.elapsed();
+    let mut reader = LibraryReader::default();
+    let start = Instant::now();
+    let first = reader.load(&base, "").unwrap();
+    let cold = start.elapsed();
+    assert_eq!(first["papers"], old["papers"]);
+    assert_eq!(first["papers"].as_array().unwrap().len(), 512);
+    let token = first["libraryRevision"].as_str().unwrap();
+    let start = Instant::now();
+    for _ in 0..100 {
+        let response = reader.load(&base, token).unwrap();
+        assert_eq!(response["unchanged"], true);
+        assert!(response.get("papers").is_none());
+    }
+    eprintln!(
+        "512 papers: legacy={legacy:?}, cold={cold:?}, warm average={:?}",
+        start.elapsed() / 100
+    );
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
 }

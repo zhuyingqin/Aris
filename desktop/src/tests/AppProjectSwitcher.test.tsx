@@ -46,7 +46,7 @@ describe("AppProjectSwitcher", () => {
     expect(within(list).getAllByRole("option")).toHaveLength(2);
     expect(within(list).queryByRole("button")).toBeNull();
     expect(document.activeElement?.getAttribute("data-project-id")).toBe("two");
-    expect(within(dialog).getByRole("button", { name: copy.addProject })).toBeTruthy();
+    expect(within(dialog).getAllByRole("button").slice(-2).map(button => button.textContent)).toEqual([copy.openProjectFolder, copy.addProject]);
     expect(within(dialog).getByRole("button", { name: copy.openProjectFolder }).title).toContain(projects[1].path);
   });
 

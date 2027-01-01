@@ -9,10 +9,9 @@
   max-height: calc(100vh - 12rem);
   overflow-y: auto;
   padding: 10px 12px;
-  border: 1px solid var(--border);
   border-radius: 14px;
-  background: var(--bg-2);
-  box-shadow: var(--chat-pill-shadow);
+  background: var(--chat-menu-bg);
+  box-shadow: var(--chat-menu-shadow);
 }
 
 .chat-reasoning-panel.chat-reasoning-panel-embedded {
@@ -21,7 +20,7 @@
   max-width: none;
   max-height: none;
   overflow: visible;
-  padding: 0 8px 6px;
+  padding: 0 10px 6px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -199,12 +198,22 @@ button.chat-reasoning-model:hover:not(:disabled) {
 .chat-reasoning-limits {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
-  margin-top: 1px;
+  margin: 1px calc(var(--reasoning-thumb-size) / 2) 0;
   color: var(--text-dim);
-  font-size: 0.625rem;
-  line-height: 1.5;
+  font-size: clamp(10px, 0.6875rem, 12px);
+  line-height: 1.4;
 }
+
+/* Center each label on the same evenly spaced points as the slider ticks. */
+.chat-reasoning-limits span {
+  display: flex;
+  justify-content: center;
+  width: 0;
+  text-align: center;
+  word-break: keep-all;
+}
+
+.chat-reasoning-limits .active { color: var(--accent); }
 
 @keyframes sq-reasoning-level-in {
   from { opacity: 0.55; transform: translateY(2px); }

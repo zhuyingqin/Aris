@@ -23,6 +23,8 @@ export interface ToolbarCopy {
   copy: string;
   pin: string;
   attach: string;
+  scroll: string;
+  save: string;
 }
 
 interface Props {
@@ -41,6 +43,8 @@ interface Props {
   onCopy: () => void;
   onPin: () => void;
   onAttach: () => void;
+  onScroll: () => void;
+  onSave: () => void;
   busy: boolean;
 }
 
@@ -116,6 +120,8 @@ export default function ScreenshotToolbar({
   onCopy,
   onPin,
   onAttach,
+  onScroll,
+  onSave,
   busy,
 }: Props) {
   return (
@@ -226,6 +232,23 @@ export default function ScreenshotToolbar({
         </button>
         <button type="button" className="screenshot-action" onClick={onPin} disabled={busy}>
           {copy.pin}
+        </button>
+        <button
+          type="button"
+          className="screenshot-action"
+          onClick={onSave}
+          disabled={busy}
+        >
+          {copy.save}
+        </button>
+        <button
+          type="button"
+          className="screenshot-action"
+          onClick={onScroll}
+          disabled={busy}
+          title={copy.scroll}
+        >
+          {copy.scroll}
         </button>
         <button
           type="button"

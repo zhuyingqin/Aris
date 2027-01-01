@@ -274,12 +274,22 @@ fn parse_request_target(request_line: &str) -> std::collections::HashMap<String,
     map
 }
 
-/// Run the full interactive consent flow and persist the resulting account.
-/// Returns the connected [`StoredAccount`] (caller turns it into a view).
-pub fn connect(provider: Provider) -> Result<StoredAccount, String> {
-    let cfg = store::oauth_config();
+fn scoped_endpoints(provider: Provider, read_only: bool) -> Endpoints {
+    let mut ep = endpoints(provider);
+    if read_only {
+        ep.scopes = match provider {
+            Provider::Gmail => "https://www.googleapis.com/auth/gmail.readonly",
+            Provider::Outlook => "offline_access Mail.Read User.Read",
+            Provider::Imap => unreachable!(),
+        };
+    }
+    ep
+}
+
+pub fn connect(provider: Provider, read_only: bool) -> Result<StoredAccount, String> {
+    let cfg = store::snapshot()?.oauth;
     let (client_id, client_secret) = client_credentials(provider, &cfg)?;
-    let ep = endpoints(provider);
+    let ep = scoped_endpoints(provider, read_only);
 
     // Google requires a stable localhost callback; Microsoft localhost
     // redirect URIs ignore the port, so use an ephemeral callback for Outlook.
@@ -304,12 +314,6 @@ pub fn connect(provider: Provider) -> Result<StoredAccount, String> {
     for (key, value) in ep.extra_auth_params {
         auth_url.push_str(&format!("&{key}={}", urlencoding::encode(value)));
     }
-
-    eprintln!(
-        "mail oauth[{}]: redirect_uri = {redirect_uri}",
-        provider.as_str()
-    );
-    eprintln!("mail oauth[{}]: auth_url = {auth_url}", provider.as_str());
 
     open_browser(&auth_url);
     let params = await_redirect(&listener).map_err(|e| {
@@ -344,7 +348,11 @@ pub fn connect(provider: Provider) -> Result<StoredAccount, String> {
         form.push(("client_secret", client_secret.clone()));
     }
 
-    let client = reqwest::blocking::Client::new();
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| "Mail client unavailable")?;
     let token: Value = client
         .post(ep.token_url)
         .form(&form)
@@ -381,7 +389,11 @@ pub fn connect(provider: Provider) -> Result<StoredAccount, String> {
 
     let (email, display_name) = super::provider::fetch_identity(provider, &access_token)?;
 
+    if refresh_token.is_empty() {
+        return Err("No refresh token was issued. Reconnect with offline access enabled.".into());
+    }
     let account = StoredAccount {
+        read_only,
         provider,
         email,
         display_name,
@@ -398,6 +410,8 @@ pub fn connect(provider: Provider) -> Result<StoredAccount, String> {
 /// Return a currently-valid access token for `account_id`, refreshing it via
 /// the stored refresh token when it is within 60s of expiry.
 pub fn ensure_access_token(account_id: &str) -> Result<String, String> {
+    static REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = REFRESH.lock().map_err(|_| "Mail refresh unavailable")?;
     let account = store::get_account(account_id)
         .ok_or_else(|| format!("mail account not found: {account_id}"))?;
     if !account.access_token.is_empty() && account.expires_at - 60 > now_secs() {
@@ -407,9 +421,9 @@ pub fn ensure_access_token(account_id: &str) -> Result<String, String> {
         return Err("This account is not connected. Reconnect it in Settings → Mail.".to_string());
     }
 
-    let cfg = store::oauth_config();
+    let cfg = store::snapshot()?.oauth;
     let (client_id, client_secret) = client_credentials(account.provider, &cfg)?;
-    let ep = endpoints(account.provider);
+    let ep = scoped_endpoints(account.provider, account.read_only);
 
     let mut form = vec![
         ("grant_type", "refresh_token".to_string()),
@@ -424,7 +438,11 @@ pub fn ensure_access_token(account_id: &str) -> Result<String, String> {
         form.push(("scope", ep.scopes.to_string()));
     }
 
-    let client = reqwest::blocking::Client::new();
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| "Mail client unavailable")?;
     let token: Value = client
         .post(ep.token_url)
         .form(&form)
@@ -454,6 +472,7 @@ pub fn ensure_access_token(account_id: &str) -> Result<String, String> {
 
     store::update_tokens(
         account_id,
+        &account.refresh_token,
         &access_token,
         now_secs() + expires_in - 60,
         new_refresh,

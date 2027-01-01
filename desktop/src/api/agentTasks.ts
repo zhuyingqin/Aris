@@ -12,7 +12,7 @@ export interface AgentTaskCard {
   rootSessionId: string;
   path: string;
   projectId: string | null;
-  status: { state: "pending_init" | "running" | "waiting" | "completed" | "errored" | "interrupted" | "shutdown"; message?: string | null };
+  status: { state: "pending_init" | "running" | "waiting" | "paused" | "completed" | "errored" | "interrupted" | "shutdown"; message?: string | null };
   pendingMail: number;
   task: { reason: string; task: string; inputs: string; deliverable: string; stopCondition: string; model: string; connection: string; permission: string; workspace: string; maxIterations: number; maxSeconds: number };
   lastActivity: string | null;

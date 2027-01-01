@@ -1,3 +1,4 @@
+import { contrastRatio, luminance } from "./colorContrast";
 import { create } from "zustand";
 
 export const APPEARANCE_KEY = "somniq-appearance-v1";
@@ -57,14 +58,12 @@ function readAppearance() {
 /** Derive readable accent shades instead of allowing an unreadable selected color. */
 export function accentShade(hex: string, dark: boolean): string {
   const base = [1, 3, 5].map((offset) => parseInt(hex.slice(offset, offset + 2), 16));
-  const luminance = (rgb: number[]) => rgb.map((v) => v / 255).map((v) => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
-    .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
   const background = dark ? luminance([35, 35, 35]) : luminance([240, 240, 240]);
   let rgb = base;
   for (let step = 0; step <= 100; step++) {
     rgb = base.map((value) => Math.round(value + ((dark ? 255 : 0) - value) * step / 100));
     const light = luminance(rgb);
-    if ((Math.max(light, background) + .05) / (Math.min(light, background) + .05) >= 4.5) break;
+    if (contrastRatio(light, background) >= 4.5) break;
   }
   return `#${rgb.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 }

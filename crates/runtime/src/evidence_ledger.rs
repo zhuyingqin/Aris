@@ -120,7 +120,19 @@ impl EvidenceLedger {
             .or_default() += 1;
         self.total_observations += 1;
 
-        let fingerprint = evidence_fingerprint(tool_name, output, is_error);
+        // Successful writes/checks on different concrete targets may all
+        // return the same receipt. Query wording and errors are not targets.
+        let fingerprint = evidence_fingerprint(tool_name, output, is_error).map(|hash| {
+            if !is_error && matches!(tool_name, "edit_file" | "write_file" | "append_file" | "multi_edit" | "NotebookExecute" | "LaTeXCompile" | "RetrievalEvidence") {
+                if let Ok(args) = serde_json::from_str::<Value>(input) {
+                    if let Some(key) = ["path", "file_path", "candidateId", "notebook"].iter()
+                        .find_map(|key| args.get(key)?.as_str()) {
+                        return digest(&format!("{key}\n{hash}"));
+                    }
+                }
+            }
+            hash
+        });
         let novelty = match fingerprint.as_ref() {
             None => {
                 self.empty_observations += 1;
@@ -288,7 +300,13 @@ fn evidence_fingerprint(tool_name: &str, output: &str, is_error: bool) -> Option
     if output.is_empty() {
         return None;
     }
-    let parsed = serde_json::from_str::<Value>(output).ok();
+    let mut parsed = serde_json::from_str::<Value>(output).ok();
+    // Cold/warm cache counters are diagnostics, not fresh file evidence.
+    if matches!(tool_name, "WorkspaceBatch" | "WorkspacePatch" | "read_files") {
+        if let Some(Value::Object(value)) = &mut parsed {
+            value.remove("readMetrics");
+        }
+    }
     let normalized = if let Some(sha256) = parsed.as_ref().and_then(referenced_artifact_sha256) {
         // Artifact paths include the tool-use id and therefore differ across
         // identical calls. The content hash is the evidence identity; using

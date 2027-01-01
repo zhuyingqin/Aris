@@ -111,14 +111,6 @@ fn read_runs_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&raw).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))
 }
 
-/// Replace the whole library. Serialized with every other writer of the same
-/// `runs.json` in this process, and atomic: the file is either the old library
-/// or the new one, never missing or half-written.
-pub fn runs_save_at(base: &Path, runs: &Value) -> Result<(), String> {
-    let path = runs_path_at(base);
-    runtime::with_path_lock(&path, || save_locked(&path, runs))
-}
-
 // Call only while holding `with_path_lock(path)`.
 fn save_locked(path: &Path, runs: &Value) -> Result<(), String> {
     if !runs.is_object() {

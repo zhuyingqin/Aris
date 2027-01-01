@@ -37,6 +37,17 @@ fn legacy_usage_entries_default_to_executor_role() {
 }
 
 #[test]
+fn legacy_usage_entries_without_cache_fields_default_to_zero() {
+    let entry: UsageLogEntry = serde_json::from_str(
+        r#"{"createdAt":1,"sessionId":"legacy","model":"m","provider":"p","inputTokens":1,"outputTokens":1}"#,
+    )
+    .expect("legacy usage entry without cache fields");
+
+    assert_eq!(entry.cache_creation_input_tokens, 0);
+    assert_eq!(entry.cache_read_input_tokens, 0);
+}
+
+#[test]
 fn debug_export_usage_filter_keeps_only_the_requested_session() {
     let content = concat!(
         "{\"createdAt\":1,\"sessionId\":\"chat-a\",\"server\":\"\",\"model\":\"m\",\"provider\":\"p\",\"inputTokens\":1,\"outputTokens\":1,\"cacheCreationInputTokens\":0,\"cacheReadInputTokens\":0}\n",
@@ -149,4 +160,22 @@ fn unbillable_requests_do_not_shift_the_timing_alignment() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].duration_ms, 10);
     assert_eq!(rows[1].duration_ms, 30, "the third request, not the second");
+}
+
+#[test]
+fn requests_are_durable_without_a_successful_turn_or_a_summary_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("usage.jsonl");
+    let mut record = request_recorder(path.clone(), "chat", "cancelled-turn", "executor", "m", "p", "s", "high", Instant::now());
+    record(usage(3), Duration::from_millis(17));
+    assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+    record(TokenUsage::default(), Duration::ZERO);
+    record(usage(9), Duration::from_millis(42));
+    drop(record);
+    let rows: Vec<UsageLogEntry> = std::fs::read_to_string(path).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].turn_id, "cancelled-turn");
+    assert_eq!(rows[1].duration_ms, 42);
+    assert_ne!(rows[0].request_id, rows[1].request_id);
 }

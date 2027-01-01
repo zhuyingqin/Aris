@@ -12,6 +12,7 @@ import { basename } from "./editor/workspaceFiles";
 import { useStore } from "./store";
 import { SvgIcon } from "./SvgIcon";
 import { copyImageToClipboard } from "./imageClipboard";
+import ContextMenu, { type ContextMenuEntry } from "./ui/ContextMenu";
 import "./ImageLightbox.css";
 
 const ZOOM_MIN = 0.1;
@@ -126,6 +127,7 @@ export default function ImageLightbox({
   const [copied, setCopied] = useState<"image" | "path" | null>(null);
   const [copying, setCopying] = useState<"image" | "path" | null>(null);
   const [copyError, setCopyError] = useState<"image" | "path" | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [failed, setFailed] = useState(false);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -299,6 +301,52 @@ export default function ImageLightbox({
   const revealAction = onReveal ?? (ownPathActions ? () => void fileReveal(path!).catch(() => undefined) : null);
   const externalAction = onOpenExternal ?? (ownPathActions ? () => void fileOpen(path!).catch(() => undefined) : null);
 
+  const imageMenuItems: ContextMenuEntry[] = [];
+  if (contextMenu) {
+    imageMenuItems.push({
+      id: "copy-image",
+      label: copy.copyImage,
+      disabled: !src || loadError || failed || copying !== null,
+      onSelect: () => { void copyImage(); },
+    });
+    if (path) {
+      imageMenuItems.push({
+        id: "copy-path",
+        label: copy.copyPath,
+        disabled: copying !== null,
+        onSelect: () => { void copyPath(); },
+      });
+    }
+    if (revealAction || externalAction) {
+      imageMenuItems.push({ kind: "divider", id: "div-system" });
+      if (revealAction) {
+        imageMenuItems.push({
+          id: "reveal",
+          label: copy.reveal,
+          onSelect: revealAction,
+        });
+      }
+      if (externalAction) {
+        imageMenuItems.push({
+          id: "open-external",
+          label: copy.openExternal,
+          onSelect: externalAction,
+        });
+      }
+    }
+    imageMenuItems.push({ kind: "divider", id: "div-zoom" });
+    imageMenuItems.push({
+      id: "actual-size",
+      label: copy.actualSize,
+      onSelect: () => setZoom(1),
+    });
+    imageMenuItems.push({
+      id: "fit",
+      label: copy.fit,
+      onSelect: () => setZoom(null),
+    });
+  }
+
   return createPortal(
     <div
       className="image-lightbox"
@@ -417,6 +465,11 @@ export default function ImageLightbox({
               alt={alt ?? label}
               draggable={false}
               onDoubleClick={() => setZoom((value) => value === 1 ? null : 1)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                setContextMenu({ x: event.clientX, y: event.clientY });
+              }}
               style={scaled
                 ? { width: `${scaled.width}px`, height: `${scaled.height}px`, maxWidth: "none", maxHeight: "none" }
                 : undefined}
@@ -438,6 +491,15 @@ export default function ImageLightbox({
           <footer className="image-lightbox-path">
             <code title={path}>{path}</code>
           </footer>
+        )}
+        {contextMenu && (
+          <ContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            label={label}
+            items={imageMenuItems}
+            onClose={() => setContextMenu(null)}
+          />
         )}
       </div>
     </div>,

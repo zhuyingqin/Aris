@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 3,
+  "panels": [{
+    "id": "journals",
+    "slot": "nav.page",
+    "title": { "cn": "选刊助手", "en": "Journal Advisor", "es": "Buscador de revistas" },
+    "icon": "library",
+    "scope": "project",
+    "order": 40,
+    "web": "https://ensuanx.com/journals.html"
+  }]
+}

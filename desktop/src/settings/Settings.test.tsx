@@ -68,6 +68,29 @@ describe("Settings account and usage", () => {
     expect((proxyInput as HTMLInputElement).value).toBe("http://127.0.0.1:10808");
   });
 
+  it("shows one field per auxiliary model and only expands custom IDs on demand", () => {
+    sessionStorage.setItem("somniq-settings-tab-request", "models");
+    render(<Settings />);
+    const section = within(screen.getByRole("region", { name: "辅助模型" }));
+    const summary = section.getByRole("combobox", { name: "摘要模型" });
+    const pdf = section.getByRole("combobox", { name: "PDF 检索卡模型" });
+    expect(within(summary).getByRole("option", { name: "自动", selected: true })).toBeTruthy();
+    expect(within(pdf).getByRole("option", { name: "跟随执行模型", selected: true })).toBeTruthy();
+    fireEvent.change(summary, { target: { value: "MiniMax-M3.1-Flash" } });
+    expect(section.queryByRole("textbox")).toBeNull();
+    fireEvent.change(summary, { target: { value: "__custom" } });
+    const custom = section.getByRole("textbox", { name: /摘要模型/ });
+    expect(custom).toHaveProperty("value", "MiniMax-M3.1-Flash");
+    for (const value of ["", "MiniMax-M3", "MiniMax-M3-private"]) {
+      fireEvent.change(custom, { target: { value } });
+      expect(section.getByRole("textbox")).toHaveProperty("value", value);
+    }
+    fireEvent.change(summary, { target: { value: "off" } });
+    expect(section.queryByRole("textbox")).toBeNull();
+    expect(summary).toHaveProperty("value", "off");
+    expect(pdf).toHaveProperty("value", "");
+  });
+
   it("starts the review mode on the resident Reviewer and switches it locally in the browser preview", () => {
     sessionStorage.setItem("somniq-settings-tab-request", "models");
     const configSet = vi.spyOn(tauri, "configSet");

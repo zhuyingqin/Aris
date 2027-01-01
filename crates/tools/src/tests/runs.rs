@@ -60,7 +60,8 @@ fn concurrent_upserts_never_lose_an_update() {
                 for step in 0..5 {
                     // New ids and field updates to one shared record, interleaved.
                     runs_upsert_at(&base, &json!({ "id": format!("run-{n}-{step}") })).unwrap();
-                    runs_upsert_at(&base, &json!({ "id": "shared", format!("field{n}"): step })).unwrap();
+                    runs_upsert_at(&base, &json!({ "id": "shared", format!("field{n}"): step }))
+                        .unwrap();
                 }
             })
         })
@@ -73,7 +74,11 @@ fn concurrent_upserts_never_lose_an_update() {
     assert_eq!(runs.len(), 16 * 5 + 1, "every inserted run survives");
     let shared = runs.iter().find(|r| r["id"] == "shared").unwrap();
     for n in 0..16 {
-        assert_eq!(shared[format!("field{n}")], 4, "field{n} keeps its last update");
+        assert_eq!(
+            shared[format!("field{n}")],
+            4,
+            "field{n} keeps its last update"
+        );
     }
     // No fixed-name temporary is left behind, and the backup is a valid library.
     let dir = runs_path_at(&base).parent().unwrap().to_path_buf();
@@ -98,11 +103,22 @@ fn a_damaged_library_never_overwrites_the_good_backup() {
     std::fs::write(&path, b"{ half a libr").unwrap();
     // Loading recovers from the backup; saving on top keeps that backup intact.
     let recovered = runs_load_at(&base).unwrap();
-    assert_eq!(recovered["runs"].as_array().unwrap().len(), 1, "the backup is the library before run-2");
+    assert_eq!(
+        recovered["runs"].as_array().unwrap().len(),
+        1,
+        "the backup is the library before run-2"
+    );
     runs_upsert_at(&base, &json!({ "id": "run-3" })).unwrap();
-    let backup: Value = serde_json::from_slice(&std::fs::read(path.with_extension("json.bak")).unwrap()).unwrap();
+    let backup: Value =
+        serde_json::from_slice(&std::fs::read(path.with_extension("json.bak")).unwrap()).unwrap();
     assert_eq!(backup["runs"].as_array().unwrap().len(), 1);
-    assert_eq!(runs_load_at(&base).unwrap()["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        runs_load_at(&base).unwrap()["runs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 

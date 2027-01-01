@@ -431,8 +431,6 @@ export function threeWayExternalProposal(
       conflicts: 0,
     };
   }
-  const baseLines = base === "" ? [] : base.split("\n");
-  const localLines = local === "" ? [] : local.split("\n");
   const localDiff = externalTextDiff(base, local, 0);
   const incomingDiff = externalTextDiff(base, incoming, 0);
   // An unchunked side has no `changes`, which would otherwise read as "this
@@ -452,75 +450,11 @@ export function threeWayExternalProposal(
       tooLargeToChunk: true,
     };
   }
-  const localChanges = localDiff.changes;
-  const incomingChanges = incomingDiff.changes;
-  const remainingIncoming = new Set(incomingChanges.map((_, index) => index));
-  const replacements: Array<{ from: number; to: number; lines: string[]; conflict: boolean }> = [];
-
-  while (remainingIncoming.size > 0) {
-    const firstIncoming = remainingIncoming.values().next().value as number;
-    const incomingIndexes = new Set<number>([firstIncoming]);
-    const localIndexes = new Set<number>();
-    let expanded = true;
-    while (expanded) {
-      expanded = false;
-      for (let localIndex = 0; localIndex < localChanges.length; localIndex += 1) {
-        if (localIndexes.has(localIndex)) continue;
-        if ([...incomingIndexes].some((incomingIndex) => (
-          changeRangesOverlap(incomingChanges[incomingIndex], localChanges[localIndex])
-        ))) {
-          localIndexes.add(localIndex);
-          expanded = true;
-        }
-      }
-      for (const incomingIndex of [...remainingIncoming]) {
-        if (incomingIndexes.has(incomingIndex)) continue;
-        if ([...localIndexes].some((localIndex) => (
-          changeRangesOverlap(incomingChanges[incomingIndex], localChanges[localIndex])
-        ))) {
-          incomingIndexes.add(incomingIndex);
-          expanded = true;
-        }
-      }
-    }
-
-    for (const index of incomingIndexes) remainingIncoming.delete(index);
-    const branchIncoming = [...incomingIndexes].map((index) => incomingChanges[index]);
-    const branchLocal = [...localIndexes].map((index) => localChanges[index]);
-    const allChanges = [...branchIncoming, ...branchLocal];
-    const baseFrom = Math.min(...allChanges.map((change) => change.oldStart));
-    const baseTo = Math.max(...allChanges.map((change) => change.oldEnd));
-    let localFrom: number;
-    let localTo: number;
-    if (baseFrom === baseTo && branchLocal.length > 0) {
-      // The only zero-width conflict is two insertions at the same boundary.
-      localFrom = Math.min(...branchLocal.map((change) => change.newStart));
-      localTo = Math.max(...branchLocal.map((change) => change.newEnd));
-    } else {
-      localFrom = branchStartAt(baseFrom, localChanges);
-      localTo = branchEndAt(baseTo, localChanges);
-    }
-    const incomingLines = renderBranchSegment(baseLines, branchIncoming, baseFrom, baseTo);
-    const localSegment = localLines.slice(localFrom, localTo);
-    replacements.push({
-      from: localFrom,
-      to: localTo,
-      lines: incomingLines,
-      conflict: branchLocal.length > 0
-        && (localSegment.length !== incomingLines.length
-          || localSegment.some((line, index) => line !== incomingLines[index])),
-    });
-  }
-
-  const proposedLines = [...localLines];
-  for (const replacement of replacements.sort((left, right) => right.from - left.from)) {
-    proposedLines.splice(replacement.from, replacement.to - replacement.from, ...replacement.lines);
-  }
-  const content = proposedLines.join("\n");
+  const { content, conflicts } = composeThreeWayCandidate(base, local, localDiff, incomingDiff);
   return {
     content,
     diff: externalTextDiff(local, content, contextLines),
-    conflicts: replacements.filter((replacement) => replacement.conflict).length,
+    conflicts,
   };
 }
 
@@ -627,12 +561,16 @@ function composeThreeWayCandidate(
     const allChanges = [...branchIncoming, ...branchLocal];
     const baseFrom = Math.min(...allChanges.map((change) => change.oldStart));
     const baseTo = Math.max(...allChanges.map((change) => change.oldEnd));
-    const localFrom = baseFrom === baseTo && branchLocal.length > 0
-      ? Math.min(...branchLocal.map((change) => change.newStart))
-      : branchStartAt(baseFrom, localChanges);
-    const localTo = baseFrom === baseTo && branchLocal.length > 0
-      ? Math.max(...branchLocal.map((change) => change.newEnd))
-      : branchEndAt(baseTo, localChanges);
+    let localFrom: number;
+    let localTo: number;
+    if (baseFrom === baseTo && branchLocal.length > 0) {
+      // The only zero-width conflict is two insertions at the same boundary.
+      localFrom = Math.min(...branchLocal.map((change) => change.newStart));
+      localTo = Math.max(...branchLocal.map((change) => change.newEnd));
+    } else {
+      localFrom = branchStartAt(baseFrom, localChanges);
+      localTo = branchEndAt(baseTo, localChanges);
+    }
     const incomingLines = renderBranchSegment(baseLines, branchIncoming, baseFrom, baseTo);
     const localSegment = localLines.slice(localFrom, localTo);
     replacements.push({

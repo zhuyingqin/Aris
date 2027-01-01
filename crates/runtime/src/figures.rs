@@ -137,6 +137,14 @@ pub struct FigureRun {
     pub reviewer: ModelIdentity,
     #[serde(default)]
     pub image_identity: Option<ModelIdentity>,
+    /// Requested `images/generations` size, frozen at preparation. `None` for
+    /// imports and for tasks created when generation was fixed at 1024×1024.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_size: Option<String>,
+    /// Requested image quality, frozen at preparation and reused by PNG edits.
+    /// `None` (imports, older tasks) sends no `quality`, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_quality: Option<String>,
     #[serde(default)]
     pub raster_versions: Vec<FigureRasterVersion>,
     /// A successfully returned edit awaiting a local application choice.
@@ -691,6 +699,8 @@ mod tests {
             executor: ModelIdentity::default(),
             reviewer: ModelIdentity::default(),
             image_identity: None,
+            image_size: None,
+            image_quality: None,
             raster_versions: vec![],
             pending_raster_edit: None,
             source_raster: None,

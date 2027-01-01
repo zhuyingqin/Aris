@@ -11,11 +11,12 @@ request-prefix cost without changing what the permission system authorizes.
 - Autonomous workflow stages keep their existing explicit allowlists and do
   not use dynamic routing.
 - `ToolSearch` is always part of the core projection and is never evicted.
-  Matches from the full chat catalog are activated before the next provider
-  request in the same turn.
+  An explicit selection, exact name or single match can expand the native
+  projection before the next provider request in the **same** user turn.
+  Only one expansion that changes the projection is allowed per turn.
 - Unknown names returned by a tool are ignored; routing can activate only names
   that were present in the turn's original catalog.
-- No tool is statically excluded from the search corpus. Visibility is decided
+- Except for `ToolSearch` itself, the whole current catalog is searchable. Visibility is decided
   per turn, so a permanent exclusion list would make exactly the routed-away
   core tools (`write_file`, `edit_file`, …) unrecoverable.
 - Every initial decision is written to the wire trace as `tool.routing`.
@@ -29,8 +30,7 @@ request-prefix cost without changing what the permission system authorizes.
 - `shadow`: compute and trace the proposed subset, but send the full catalog.
 - `off`: retain the legacy full-catalog behavior.
 
-The initial active set is capped at 20 tools when the catalog is larger than
-that. It always includes core file/search/continuity tools and adds profiles for
+The cold plan targets 20 tools. It includes core file/search/continuity tools and adds profiles for
 code changes, browser/UI work, research, web retrieval, compute, media, mail,
 and explicit agent/skill or Oracle requests.
 
@@ -38,7 +38,8 @@ and explicit agent/skill or Oracle requests.
 
 Two separate bounds:
 
-- **20** schema slots in the first request of a turn.
+- **20** slots for initial guesses. Carry-forward, cache reuse and collaboration
+  companions may occupy additional slots up to the live limit.
 - **24** live tools at any point in the turn, including everything `ToolSearch`
   activates afterwards. The headroom lets one search land a whole capability
   family before anything has to be evicted.
@@ -56,37 +57,42 @@ Each intent declares what it cannot execute without:
 | create a file | `write_file` |
 | modify a file | `read_file`, `edit_file`, `multi_edit` |
 | multi-file investigation | `read_files`, `glob_search`, `grep_search` |
+| locate text across documents | `WorkspaceBatch` |
+| independent edits across documents | `WorkspaceBatch`, `WorkspacePatch` (reuse current anchors when known) |
 | browser acceptance | `*browser_navigate`, `*browser_snapshot`, `*browser_click`, `*browser_evaluate` |
 
-## Eviction
+## Search and eviction
 
-Past 24 live tools, the conversation runtime evicts by least-recent use. Pinned
-tools (core plus anything the prompt named or the matched intents require) and
-tools activated by the call currently running are never victims, so the cap can
-be briefly exceeded rather than discarding what the model just asked for.
+`ToolSearch` ranks the current kernel + MCP catalog together. Exact names
+(including an MCP trailing segment) outrank local bilingual capabilities,
+name substrings and descriptions. `+term` requires that term. An empty
+re-ranking is authoritative: do not restore blocked kernel hits. A keyword
+search defaults to eight candidates; `select:name_a,name_b` returns up to
+16 names in request order regardless of the keyword limit.
 
-Eviction removes a schema, never an authorization: an evicted tool is still
-executable, and calling it re-activates it.
+A broad ranking lists candidates without spending the expansion. An exact
+selection, a matching literal name, or a single returned match can request
+native schemas. On a real change both provider adapters project the **current**
+registered definitions and the runtime updates its overhead estimate. No schema
+is trusted from a result or duplicated into history. This trades at most one
+mid-turn tool-prefix invalidation for the ability to call newly discovered
+tools, including with providers requiring native declarations. No-op requests,
+implicit hints and calls to hidden tools do not change the prefix.
 
-## Search
-
-`ToolSearch` ranks by tier — exact name, then name substring, then description —
-so a tool named outright always outranks one that merely mentions it in its
-description. Underscore normalization is a fuzzy aid for spelling variants and
-cannot displace an exact match. MCP tools match on their trailing segment, so
-`browser_click` finds `mcp__playwright__browser_click`.
-
-The kernel catalog and the discovered MCP tools are ranked as one list rather
-than concatenated and truncated. A `select:name_a,name_b,…` list is honored in
-order and is not truncated below what it asked for, and a capability keyword
-returns the whole family, so one call covers a step instead of one call per
-tool.
+The live count cap is hard for expansions. Pins and admitted names are protected
+from the soft token budget. Evict optional tools by LRU, breaking unused ties
+from the tail of the initial schema list. A second expansion or overflow is
+reported as deferred for the next turn; carry-forward is subject to the new
+catalog and budget. Executing a hidden tool does not republish it automatically.
+PDF page-view suggestions are implicit hints, not searches. None of these
+operations grants execution permission, skips hooks or changes the review role.
 
 ## Observability
 
-The `tool.routing` event records the mode, selected profile, catalog size,
-active/deferred/pinned sets, the hard cap, and routing reasons — including when
-a browser intent matched but MCP discovery produced no browser tool. A
-successful `ToolSearch` result contains `activated`, `active_tool_count`, any
-`deactivated` names, and `pending_mcp_servers` for configured servers that
-produced no tools this turn.
+`tool.routing` records the initial plan. Successful routed searches distinguish
+`matches` (candidates), `available` (matching visible definitions), `activated`
+(newly published), `deactivated`, `deferred_until_next_turn`, `active_tool_count`
+and `next_step`. `pending_mcp_servers` lists configured servers that failed to
+provide tools. Only real changes emit `ToolRoutingChanged`; newly deferred
+names emit `ToolRoutingDeferred`. Check provider snapshots, not just search
+results, for what was actually sent. See the [offline replay](workspace-edit-efficiency.md).

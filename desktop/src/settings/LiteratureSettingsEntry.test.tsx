@@ -11,9 +11,7 @@ const literature = (enabled: boolean): OfficialPluginState => ({
   global: null, globalEnabled: true, project: enabled ? null : false, workspaceOff: false,
 });
 
-// The Literature page's own "Settings" button asks for this page, so it must
-// exist while the plugin is on and disappear with it.
-describe("Literature settings page", () => {
+describe("Library settings live inside the literature workspace", () => {
   beforeEach(() => {
     sessionStorage.setItem("somniq-settings-tab-request", "literature");
     useStore.setState({ language: "en" });
@@ -25,18 +23,11 @@ describe("Literature settings page", () => {
     useStore.setState({ officialPlugins: null });
   });
 
-  it("opens attachment naming when the library asks for it", () => {
-    useStore.setState({ officialPlugins: [literature(true)] });
-    const { container } = render(<Settings />);
-    expect(screen.getByRole("tab", { name: "Literature" }).getAttribute("aria-selected")).toBe("true");
-    expect(container.querySelector('[data-settings-page="literature"]')).toBeTruthy();
-    expect(screen.getByText("Attachment naming")).toBeTruthy();
-  });
-
-  it("goes away with the Literature plugin", () => {
-    useStore.setState({ officialPlugins: [literature(false)] });
+  it.each([true, false])("does not expose a global page (plugin enabled: %s)", (enabled) => {
+    useStore.setState({ officialPlugins: [literature(enabled)] });
     const { container } = render(<Settings />);
     expect(screen.queryByRole("tab", { name: "Literature" })).toBeNull();
     expect(container.querySelector('[data-settings-page="literature"]')).toBeNull();
+    expect(screen.getByRole("tab", { name: "General" }).getAttribute("aria-selected")).toBe("true");
   });
 });

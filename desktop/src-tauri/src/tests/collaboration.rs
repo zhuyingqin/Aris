@@ -310,6 +310,7 @@ fn scripted_parent(
             requests: requests.clone(),
         },
         KernelToolExecutor {
+            account_access: None,
             session_id: f.host.parent.clone(),
             turn_id: f.host.parent_turn.clone(),
             turn_agent: None,
@@ -334,6 +335,16 @@ fn scripted_parent(
             .turn_input_source(&f.host.parent, Some(&f.host.parent_turn)),
     ));
     (runtime, requests)
+}
+
+/// The schedule tools declare ReadOnly (they gate changes themselves), so the
+/// permission filter alone would hand them to a child. The allow-list must not:
+/// a delegated child has nobody to confirm a card and must not schedule work.
+#[test]
+fn children_never_get_the_schedule_tools() {
+    for spec in crate::scheduled::schedule_tool_specs() {
+        assert!(!CHILD_TOOLS.contains(&spec.name), "{} reached a child", spec.name);
+    }
 }
 
 #[test]
@@ -517,13 +528,20 @@ fn prerequisites_roles_capacity_and_child_tool_permissions_are_runtime_constrain
     contract["prerequisites_ready"] = json!(true);
     contract["role"] = json!("writer");
     assert!(f.call("spawn_agent", contract).is_err());
+    // Children that are still working hold the slots; the limit is enforced
+    // by the runtime, not left to the prompt.
     f.call("spawn_agent", Fixture::contract("backend")).unwrap();
-    f.call("spawn_agent", Fixture::contract("frontend"))
-        .unwrap();
+    for n in 2..=runtime::agent_control::DEFAULT_MAX_THREADS {
+        f.call("spawn_agent", Fixture::contract(&format!("worker_{n}")))
+            .unwrap();
+    }
     assert!(f
-        .call("spawn_agent", Fixture::contract("third"))
+        .call("spawn_agent", Fixture::contract("one_too_many"))
         .unwrap_err()
-        .contains("at most 2"));
+        .contains(&format!(
+            "at most {} agents can work at once",
+            runtime::agent_control::DEFAULT_MAX_THREADS
+        )));
     let handle = f.host.control.resolve(&f.host.parent, "backend").unwrap();
     assert!(f
         .host
@@ -543,6 +561,7 @@ fn prerequisites_roles_capacity_and_child_tool_permissions_are_runtime_constrain
         control: f.host.control.clone(),
         parent: f.host.parent.clone(),
         inner: KernelToolExecutor {
+            account_access: None,
             session_id: "child".into(),
             turn_id: "turn".into(),
             turn_agent: None,
@@ -864,6 +883,7 @@ fn child_coordination_reaches_only_its_parent_without_starting_a_new_turn() {
         control: f.host.control.clone(),
         parent: f.host.parent.clone(),
         inner: KernelToolExecutor {
+            account_access: None,
             session_id: child.session_id.clone(),
             turn_id: "coordinate-turn".into(),
             turn_agent: None,
@@ -976,6 +996,7 @@ impl LiveFixture {
             deadline: Instant::now() + Duration::from_secs(240),
         });
         let executor = KernelToolExecutor {
+            account_access: None,
             session_id: self.host.parent.clone(),
             turn_id: self.host.parent_turn.clone(),
             turn_agent: None,

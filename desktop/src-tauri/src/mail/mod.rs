@@ -4,7 +4,7 @@
 //!
 //! Layering mirrors the rest of the desktop crate:
 //!   - `model`    — provider-neutral, `camelCase` view/patch types.
-//!   - `store`    — `~/.config/SomniQ/mail/accounts.json` persistence (tokens + config).
+//!   - `store`    — `~/.config/SomniQ/mail/accounts.json` persistence (sealed credentials and grants).
 //!   - `oauth`    — PKCE loopback consent + token refresh.
 //!   - `provider` — token resolution + dispatch to a provider client.
 //!   - `gmail` / `graph` — the two concrete API clients.
@@ -13,6 +13,8 @@
 //! (the clients use `reqwest::blocking`), matching `literature.rs`.
 
 mod agent_tools;
+// The automatic sender is not an authorized read-only action.
+#[allow(dead_code)]
 mod auto_literature;
 mod autoconfig;
 mod cache;
@@ -24,7 +26,11 @@ mod imap;
 mod model;
 mod oauth;
 mod provider;
+mod sealed;
+mod sites;
+mod research_site;
 mod store;
+pub(crate) mod vault;
 
 use model::{
     GenericMailAccountInput, GenericMailTestResult, MailAccount, MailAutoconfigResult, MailDraft,
@@ -37,10 +43,6 @@ pub fn is_mail_tool(name: &str) -> bool {
 
 pub fn mail_tool_specs() -> Vec<tools::ToolSpec> {
     agent_tools::tool_specs()
-}
-
-pub fn execute_mail_tool(name: &str, input: &serde_json::Value) -> Result<String, String> {
-    agent_tools::execute_tool(name, input)
 }
 
 pub fn spawn_event_watchers(app: tauri::AppHandle) {
@@ -68,12 +70,22 @@ where
 }
 
 #[tauri::command]
-pub fn mail_accounts_get() -> Vec<MailAccount> {
-    store::list_accounts()
+pub async fn mail_accounts_get() -> Result<Vec<MailAccount>, String> {
+    offload(|| {
+        Ok(store::snapshot()?
+            .accounts
+            .iter()
+            .map(store::StoredAccount::view)
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn mail_connect(provider: String) -> Result<MailAccount, String> {
+pub async fn mail_connect(
+    provider: String,
+    read_only: Option<bool>,
+) -> Result<MailAccount, String> {
     let provider =
         Provider::parse(&provider).ok_or_else(|| format!("Unknown mail provider: {provider}"))?;
     if provider == Provider::Imap {
@@ -81,7 +93,10 @@ pub async fn mail_connect(provider: String) -> Result<MailAccount, String> {
             "Generic IMAP accounts use mail_generic_connect, not mail_connect.".to_string(),
         );
     }
-    offload(move || oauth::connect(provider).map(|account| account.view())).await
+    offload(move || {
+        oauth::connect(provider, read_only.unwrap_or(false)).map(|account| account.view())
+    })
+    .await
 }
 
 #[tauri::command]

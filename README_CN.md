@@ -303,6 +303,43 @@ MCP 服务器在 **设置 → 插件** 中管理，配置保存在全局的 `~/.
 
 ---
 
+### 让 Agent 查询和整理本地文献库
+
+启用文献插件后，Chat 通过以下两个工具操作当前项目。`PluginPanel` 管理的是插件面板，不是文献记录。请勿直接改写 SQLite 或 `library.json`。
+
+| 工具 | 操作 |
+| --- | --- |
+| `LiteratureLibraryQuery`（只读） | `list`、`count`、`aggregate`、`get`；`collections`、`searches`、`history`；`duplicates`、`health`、`citations`；`export` 返回选定文献的 BibTeX、BibLaTeX、RIS 或 CSL JSON 文本 |
+| `LiteratureLibraryManage`（默认预览） | `trash`、`restore`、`organize`、`createCollection`、`renameCollection`、`merge`、`backup`；兼容旧的 `list`、`listTrash` |
+
+例如，先查找自 2020 年起标题、作者、摘要等含有 `beamforming` 且没有关联 PDF 路径的文献：
+
+```json
+{"action":"list","filter":{"query":"beamforming","yearFrom":2020,"hasPdf":false},"limit":20}
+```
+
+用 `nextOffset` 继续分页。`trash: true` 查询回收站。`hasPdf` 不代表文件存在：用 `health` 检查路径、PDF 文件头、索引记录和元数据。`citations` 只做本地 `.tex` 和 `.bib` 的常见引用键匹配，不执行 TeX，也不验证原文能否支持论点。扫描会跳过内部目录及构建输出；过大或无法读取的源文件会标记 `incomplete`。
+
+`trash` 和 `restore` 每批接受 1–100 个 `itemIds`。从分类中移出应用 `organize` 的 `changes.removeCollections`，不能用 `trash` 替代。示例：
+
+```json
+{"action":"organize","itemIds":["ID1","ID2"],"changes":{"addTags":["待精读"],"starred":true}}
+```
+
+`confirm: true` 仅请求执行，桌面端会另行展示本次操作的项目和目标。取消、审批期间数据库变化、批次中存在无效 ID 都不会部分执行。工作流和后台任务不能代替用户批准。引用、笔记、批注等受保护记录需人工复核。合并只接受当前查重建议的主记录与副本组合；带关联数据的副本需要人工处理。合并和整理前自动备份数据库（不含 PDF 实体）。普通移除可从回收站恢复；不向 Agent 提供永久删除或清空回收站操作。
+
+从源码使用命令行时，在仓库根目录运行以下示例（替换项目路径与记录 ID）。`--confirm` 需要在交互式终端核对并输入 `APPLY`。`query` 和 `manage` 也接受上述 JSON 作为一个参数。如提示旧库需要迁移，请先在桌面端打开一次该项目的文献库。
+
+```powershell
+cargo build -p tools --bin somniq-library
+$project = 'D:\Research\MyProject'
+.\target\debug\somniq-library.exe $project list
+.\target\debug\somniq-library.exe $project trash ID1 ID2           # 预览
+.\target\debug\somniq-library.exe $project trash --confirm ID1 ID2
+.\target\debug\somniq-library.exe $project listTrash
+.\target\debug\somniq-library.exe $project restore --confirm ID1 ID2
+```
+
 ## 📁 配置与项目数据
 
 ```text

@@ -35,7 +35,8 @@ function Fixture(){
   const language=useStore(state=>state.language);
   window.changeLanguage=value=>useStore.setState({language:value});
   window.changeTheme=value=>useStore.getState().setTheme(value);
-  const connection={advForm:{},setAdvForm:()=>{},modelAutoSave:{error:''},loadManagedModels:()=>{},
+  const [advForm,setAdvForm]=useState({summarizerModel:'MiniMax-M3.1-Flash',retrievalCardModel:'local-pdf-model'});
+  const connection={advForm,setAdvForm,modelAutoSave:{error:''},loadManagedModels:()=>{},
     applyManagedModel:setModel,applyManagedReviewerModel:setReviewer,applyReviewMode:()=>{}};
   return <div className={'price-fixture price-fixture-'+view}>
     {view==='chat'?<main className="chat">
@@ -45,10 +46,10 @@ function Fixture(){
         modelPricing={pricing} canSwitchModel onModelChange={setModel}
         reasoningSupported reasoningEffort="high" reasoningOptions={['low','medium','high']}
         onReasoningEffortChange={()=>{}} onSubmit={()=>{}} onStop={()=>{}} onCancelEdit={()=>{}} onHeightChange={()=>{}} />
-    </main>:<aside className="sp-settings-shell"><div className="settings-page settings-page-models">
-      <ModelsSettings language={language} account={null} managedModels={models} connection={connection}
+    </main>:<aside className="st-page sp-settings-page sp-settings-shell"><div className="sp-settings-content"><div className="settings-page settings-page-models">
+      <ModelsSettings language={language} account={null} managedModels={[...models,'gpt-image-2']} connection={connection}
         configView={{...PREVIEW_SETTINGS_DATA.cn.configView,executorModel:model,reviewerModel:reviewer}} />
-    </div></aside>}
+    </div></div></aside>}
   </div>;
 }
 useStore.setState({language:'cn'});useStore.getState().setTheme('light');
@@ -89,7 +90,7 @@ async function screenshotPicker(page, filename) {
     if (request.url === '/preview.js') { response.setHeader('content-type', 'text/javascript'); response.end(js); return; }
     if (request.url === '/preview.css') { response.setHeader('content-type', 'text/css'); response.end(css); return; }
     response.setHeader('content-type', 'text/html; charset=utf-8');
-    response.end('<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/preview.css"><style>html,body,#root{height:100%;margin:0}.price-fixture{height:100%;min-width:0}.price-fixture>.chat{width:100%;height:100%}.price-fixture>.sp-settings-shell{height:100%;min-width:0;overflow:auto}.settings-page-models{padding:20px}</style></head><body><div id="root"></div><script type="module" src="/preview.js"></script></body></html>');
+    response.end('<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/preview.css"><style>html,body,#root{height:100%;margin:0}.price-fixture{height:100%;min-width:0}.price-fixture>.chat{width:100%;height:100%}</style></head><body><div id="root"></div><script type="module" src="/preview.js"></script></body></html>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   let browser;
@@ -167,7 +168,9 @@ async function screenshotPicker(page, filename) {
       assert(bounds.x >= 0 && bounds.x + bounds.width <= width + 1, `menu fits ${width}px`);
       const badge = await trigger.locator('.chat-model-price').boundingBox();
       const button = await trigger.boundingBox();
-      assert(badge.width > 0 && badge.x >= button.x && badge.x + badge.width <= button.x + button.width + 1, `badge stays visible at ${width}px`);
+      // In the compact composer the pill omits its price, not the menu prices.
+      if (width <= 420) assert.equal(badge, null);
+      else assert(badge.width > 0 && badge.x >= button.x && badge.x + badge.width <= button.x + button.width + 1, `badge stays visible at ${width}px`);
       assert.equal(await page.locator('body').evaluate(body => body.scrollWidth <= window.innerWidth), true, `no horizontal overflow at ${width}px`);
       await page.screenshot({ path: path.join(output, `chat-model-prices-${theme}-${width}.png`), fullPage: true });
       if (width === 1500) await screenshotPicker(page, `chat-model-picker-${theme}.png`);
@@ -232,9 +235,39 @@ async function screenshotPicker(page, filename) {
     await page.locator('.chat-model-settings-panel').evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => {}))));
     await page.screenshot({ path: path.join(output, 'chat-model-prices-off-peak.png'), fullPage: true });
     await screenshotPicker(page, 'chat-model-picker.png');
-    await settingsPage.screenshot({ path: path.join(output, 'settings-model-prices-off-peak.png'), fullPage: true });
-    await settingsPage.evaluate(() => window.changeTheme('dark'));
-    await settingsPage.screenshot({ path: path.join(output, 'settings-model-prices-dark.png'), fullPage: true });
+    const settingsPanel = settingsPage.locator('.settings-page-models');
+    await settingsPanel.locator('details > summary').click();
+    // Use a tall viewport so the nested settings scroller is captured in full.
+    for (const theme of ['light', 'dark']) {
+      await settingsPage.evaluate(theme => window.changeTheme(theme), theme);
+      for (const width of [1500, 740, 640, 360]) {
+        await settingsPage.setViewportSize({ width, height: 3200 });
+        const layout = await settingsPanel.evaluate(panel => {
+          const fields = panel.querySelectorAll('.settings-row-control > :is(select, input, .sp-gpt-budget)');
+          return {
+            overflow: panel.scrollWidth - panel.clientWidth,
+            edges: [...fields].map(field => {
+              const { left, right } = field.getBoundingClientRect();
+              const row = field.closest('.settings-row').getBoundingClientRect();
+              return [left, right, row.left, row.right];
+            }),
+            stacked: panel.clientWidth <= 620,
+          };
+        });
+        assert.equal(layout.overflow, 0, `settings fit ${width}px`);
+        assert.equal(layout.edges.length, 13, 'service, budget, drawing, auxiliary, custom, proxy and config fields');
+        const [start, end] = layout.edges[0];
+        for (const [left, right, rowLeft, rowRight] of layout.edges) {
+          assert.deepEqual([left, right], [start, end], `settings controls align at ${width}px`);
+          assert.equal(right, rowRight);
+          if (layout.stacked) assert.equal(left, rowLeft);
+        }
+        if (width === 1500 || width === 360) {
+          const name = theme === 'light' ? 'off-peak' : 'dark';
+          await settingsPanel.screenshot({ path: path.join(output, `settings-model-prices-${name}${width === 360 ? '-narrow' : ''}.png`) });
+        }
+      }
+    }
     assert.deepEqual(errors, []);
     fs.writeFileSync(path.join(output, 'layout.json'), JSON.stringify({ outcome: 'passed', scenarios, ascendingPricesWithinGroups: true, approximationSign: false, badgeStyle: 'pill', themes: ['light', 'dark'], selectedModelHighlightOnly: true, allModelsCategorized: true, perRequestLabel: '0.1', chatOnly: true, separateSettingsPreview: true, visiblePricingSummary: false, fixedPeakBaseline: true, offPeakMultiplier: 0.5, independentRoles: true, errors }, null, 2));
     console.log('Model prices: multiplier pills without approximation signs, light/dark themes at 4 widths, selected model highlighted without a checkmark, categories, per-request label 0.1, fixed peak baseline, off-peak discount and independent roles passed.');

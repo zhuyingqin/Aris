@@ -1,5 +1,19 @@
+/* The model control and its menu are drawn with tone and spacing only: no
+   outlines, no dividers, no bordered badges. This stylesheet is loaded before
+   styles.css, so every rule that competes with a base `.chat-pill*` rule there
+   carries an extra ancestor class to win on specificity rather than order. */
+
 .chat-model-pill {
   max-width: min(380px, 100%);
+}
+
+.chat-input-footer .chat-pill.chat-model-pill {
+  gap: 6px;
+  min-height: var(--chat-composer-control-size, 30px);
+  padding: 0 8px 0 12px;
+  border-radius: 999px;
+  color: color-mix(in srgb, var(--text) 82%, var(--text-dim));
+  font-size: 0.75rem;
 }
 
 .chat-model-pill-name {
@@ -12,6 +26,27 @@
 .chat-model-pill-effort { flex-shrink: 0; }
 .chat-model-pill-effort.applied { color: var(--accent); }
 
+/* The price is a figure beside the name, not a second pill inside the pill. */
+.chat-model-pill .chat-model-price,
+.chat-model-menu .chat-model-price {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.chat-model-menu .chat-model-price { font-size: 0.75rem; }
+
+.chat-input-footer .chat-model-pill .chat-pill-chevron {
+  display: inline-flex;
+  opacity: 0.6;
+  transition: transform 160ms ease;
+}
+
+.chat-input-footer .chat-model-pill[aria-expanded="true"] .chat-pill-chevron {
+  transform: rotate(180deg);
+}
+
 .chat-model-settings-panel {
   position: absolute;
   right: 0;
@@ -19,56 +54,145 @@
   z-index: 200;
   display: flex;
   flex-direction: column;
-  width: 340px;
+  gap: 6px;
+  width: 312px;
   max-width: calc(100vw - 5rem);
   max-height: min(500px, calc(100vh - 9rem));
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg-2);
-  box-shadow: var(--chat-pill-shadow);
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--chat-menu-bg);
+  box-shadow: var(--chat-menu-shadow);
   transform-origin: bottom right;
   animation: sq-menu-in 160ms ease both;
 }
 
 .chat-model-settings-label {
   flex-shrink: 0;
-  padding: 4px 8px;
+  padding: 6px 10px 0;
   color: var(--text-dim);
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   font-weight: 500;
   line-height: 1.5;
 }
 
 .chat-model-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   min-height: 0;
-  padding: 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.chat-model-settings-reasoning { flex-shrink: 0; }
-.chat-model-settings-reasoning.has-models {
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
+/* An open series becomes one tinted block holding its header and models, so
+   the hierarchy reads without a rule between series. */
+.chat-model-group {
+  flex-shrink: 0;
+  border-radius: 10px;
 }
 
-.chat-model-settings-note {
-  padding: 0 8px 6px;
-  color: var(--text-dim);
-  font-size: 0.625rem;
-  line-height: 1.5;
+.chat-model-group:has(> .chat-model-group-trigger[aria-expanded="true"]) {
+  padding-bottom: 4px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
-.chat-model-menu .chat-model-option {
+.chat-model-group-trigger {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
 }
 
-.chat-model-option-name { min-width: 0; }
+.chat-model-group-trigger:hover,
+.chat-model-group-trigger:focus-visible {
+  background: var(--chat-control-hover);
+}
+
+.chat-model-group-trigger > svg {
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+
+/* The series holding the current model keeps a dot, so it can be found while
+   every series is collapsed. */
+.chat-model-group-trigger.active { font-weight: 600; }
+.chat-model-group-trigger.active > span:first-child::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+
+.chat-model-group-count {
+  margin-left: auto;
+  color: var(--text-dim);
+  font-size: 0.6875rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-model-menu .chat-pill-menu-item.chat-model-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 8px);
+  min-height: 32px;
+  margin: 0 4px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 8px;
+  color: color-mix(in srgb, var(--text) 86%, var(--text-dim));
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.chat-model-menu .chat-pill-menu-item.chat-model-option:hover {
+  background: var(--chat-control-hover);
+  color: var(--text);
+}
+
+.chat-model-menu .chat-pill-menu-item.chat-model-option.active {
+  background: var(--chat-control-active);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* A check column marks the current model and indents every model under its
+   series. The fill stays neutral so it reads the same with any accent colour. */
+.chat-model-menu .chat-model-option::before {
+  content: "";
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  background: var(--accent);
+  opacity: 0;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.chat-model-menu .chat-model-option.active::before { opacity: 1; }
+
+.chat-model-option-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+
 .chat-model-option-meta {
   display: inline-flex;
   align-items: center;
@@ -76,58 +200,22 @@
   flex-shrink: 0;
   gap: 6px;
 }
-.chat-model-option.active .model-price-badge {
-  border-color: color-mix(in srgb, var(--model-price-color) 36%, transparent);
-  background: color-mix(in srgb, var(--model-price-color) 14%, var(--bg-2));
+
+.chat-model-settings-reasoning { flex-shrink: 0; }
+.chat-model-settings-reasoning.has-models {
+  padding: 2px 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
-.chat-model-group + .chat-model-group {
-  margin-top: 3px;
-  padding-top: 3px;
-  border-top: 1px solid var(--border);
-}
-
-.chat-model-group-trigger {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 0.25rem;
-  background: transparent;
+.chat-model-settings-note {
+  padding: 0 10px 6px;
   color: var(--text-dim);
   font-size: 0.6875rem;
-  font-weight: 550;
-  line-height: 1.4;
-  text-align: left;
-}
-
-.chat-model-group-trigger:hover,
-.chat-model-group-trigger:focus-visible {
-  background: var(--bg-3);
-  color: var(--text);
-}
-
-.chat-model-group-trigger.active {
-  color: var(--accent);
-}
-
-.chat-model-group-count {
-  margin-left: auto;
-  color: var(--text-dim);
-  font-size: 0.625rem;
-  font-weight: 400;
-}
-
-.chat-model-menu .chat-pill-menu-item {
-  padding: 4px 8px;
-  font-size: 0.6875rem;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.4;
+  line-height: 1.5;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .chat-model-settings-panel { animation: none; }
+  .chat-input-footer .chat-model-pill .chat-pill-chevron { transition: none; }
 }

@@ -6,6 +6,7 @@ import {
 } from "./figureModel";
 import { pickCopy, type Copy } from "./figureStyles";
 import type { FigureDocument, FigureRun, FigureVersion } from "./types";
+import { DEFAULT_IMAGE_QUALITY, DEFAULT_IMAGE_SIZE, formatImageSize, imageQualityLabel, resolutionShortfall } from "../imageModels";
 import FigureResizeHandle, { useFigurePanelSize } from "./FigureResizeHandle";
 
 type T = (cn: string, en: string, es: string) => string;
@@ -188,6 +189,8 @@ function TaskSpec({ run, language, t, locked, onDuplicate }: { run: FigureRun; l
     <dl className="figure-task-meta">
       <dt>{t("风格", "Style", "Estilo")}</dt><dd>{styleLabel(run.style, language)}</dd>
       <dt>{t("参考图", "Reference", "Referencia")}</dt><dd>{run.sourceMode === "generate" ? `SomniImage · ${run.imageIdentity?.model ?? "—"}` : t("导入的图片", "Imported image", "Imagen importada")}</dd>
+      {run.sourceMode === "generate" && <><dt>{t("分辨率", "Resolution", "Resolución")}</dt><dd><ResolutionSummary run={run} t={t} /></dd></>}
+      {run.sourceMode === "generate" && <><dt>{t("画质", "Quality", "Calidad")}</dt><dd>{imageQualityLabel(run.imageQuality ?? DEFAULT_IMAGE_QUALITY, t)}</dd></>}
       <dt>Executor</dt><dd title={`${run.executor.provider} · ${run.executor.transport}`}>{run.executor.model}</dd>
       <dt>Reviewer</dt><dd title={`${run.reviewer.provider} · ${run.reviewer.transport}`}>{run.reviewer.model}</dd>
       <dt>{t("输出上限", "Output limit", "Límite de salida")}</dt><dd>{run.outputLimit ? formatLimit(run.outputLimit) : t("与 Chat 相同（服务默认）", "Same as Chat (provider default)", "Igual que Chat (predeterminado del proveedor)")}</dd>
@@ -197,6 +200,20 @@ function TaskSpec({ run, language, t, locked, onDuplicate }: { run: FigureRun; l
     <PipelineList run={run} language={language} t={t} />
     <button type="button" className="figure-button block" disabled={locked} onClick={onDuplicate}><SvgIcon name="copy" size={13} />{t("用相同输入新建", "New task with these inputs", "Nueva tarea con estas entradas")}</button>
   </div>;
+}
+
+/** Requested vs. returned size. The gateway can cap output (≈1.57 MP on the
+ * Plus channel), so a 4K request must not read as a 4K result. */
+function ResolutionSummary({ run, t }: { run: FigureRun; t: T }) {
+  const requested = run.imageSize ?? DEFAULT_IMAGE_SIZE;
+  const original = run.rasterVersions?.find((version) => !version.parentHash) ?? null;
+  const label = requested === "auto" ? t("自动", "Auto", "Automático") : formatImageSize(requested);
+  if (!original) return <>{label}</>;
+  const short = resolutionShortfall(requested, original.width, original.height);
+  return <span className={short ? "figure-resolution-short" : undefined}
+    title={short ? t("绘图服务返回的图片小于请求尺寸，当前通道可能限制了分辨率。", "The service returned a smaller image than requested; the current channel may cap resolution.", "El servicio devolvió una imagen menor que la pedida; el canal actual puede limitar la resolución.") : undefined}>
+    {label}{` → ${original.width}×${original.height}`}{short && ` · ${t("低于请求", "below request", "menor que lo pedido")}`}
+  </span>;
 }
 
 function ArtifactItem({ src, title, tags, empty, onPreview }: { src: string | null; title: string; tags: string[]; empty: string; onPreview: (image: { src: string; title: string }) => void }) {

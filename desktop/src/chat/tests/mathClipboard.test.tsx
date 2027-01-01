@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installMathClipboard } from "../../math/mathClipboard";
 import { htmlClipboardToLatex } from "../../typeset/latexHtmlPaste";
 import PaperReadingContent from "../../pdf/PaperReadingContent";
-import MathText from "../../literature/MathText";
 import MarkdownContent from "../MarkdownContent";
 
 vi.mock("../../api/tauri", () => ({ isTauri: () => false }));
@@ -137,10 +136,8 @@ $$\rho^-(x)=\left|V_\theta(x)-Q_\theta(x,w)\right|$$
     expect(text).not.toMatch(/\n[123]\n/);
   });
 
-  it.each(["paper reading", "literature math"])("also copies LaTeX in %s", (surface) => {
-    const { container } = render(surface === "paper reading"
-      ? <PaperReadingContent content={String.raw`值 $\hat v(x)$。`} />
-      : <MathText text={String.raw`值 $\hat v(x)$。`} />);
+  it("also copies LaTeX in paper reading", () => {
+    const { container } = render(<PaperReadingContent content={String.raw`值 $\hat v(x)$。`} />);
     select(container.querySelector(".katex")!);
     expect(copy().data.get("text/plain")).toBe(String.raw`$\hat v(x)$`);
   });
@@ -182,7 +179,7 @@ $$\rho^-(x)=\left|V_\theta(x)-Q_\theta(x,w)\right|$$
   });
 
   it("leaves formula selections inside editable content to the editor", () => {
-    const { container } = render(<div contentEditable suppressContentEditableWarning><MathText text="$x^2$" /></div>);
+    const { container } = render(<div contentEditable suppressContentEditableWarning><PaperReadingContent content="$x^2$" /></div>);
     select(container.querySelector(".katex")!);
     expect(copy().data.size).toBe(0);
   });

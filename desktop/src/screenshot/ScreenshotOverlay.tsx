@@ -16,6 +16,7 @@ import {
   screenshotOverlayImage,
   screenshotOverlayReady,
   screenshotPin,
+  screenshotScrollCapture,
   type ScreenshotOverlayContext,
 } from "../api/tauri";
 import { useStore, type Language } from "../store";
@@ -94,40 +95,40 @@ function clampPoint(point: Point, bounds: Rect): Point {
 const OVERLAY_COPY = {
   cn: {
     hintIdle: "拖动选择区域，或点击某个窗口直接框住它",
-    hintReady: "拖动边角可调整 · 双击或回车复制 · Ctrl+T 钉住 · Esc 取消",
+    hintReady: "拖动边角可调整 · 双击或回车复制 · 网页长截图会自动滚动 · Esc 取消",
     saving: "正在处理…",
     failed: "截图失败：",
     tools: {
       rect: "矩形", ellipse: "椭圆", arrow: "箭头", pen: "画笔",
       highlight: "荧光笔", mosaic: "马赛克", text: "文字",
       undo: "撤销", redo: "重做", color: "颜色", width: "粗细",
-      cancel: "取消", copy: "复制", pin: "钉住", attach: "发送到聊天",
+      cancel: "取消", copy: "复制", pin: "钉住", attach: "发送到聊天", save: "保存", scroll: "网页长截图",
     },
   },
   en: {
     hintIdle: "Drag to select a region, or click a window to capture it",
     hintReady:
-      "Drag the edges to adjust · Double-click or Enter to copy · Ctrl+T to pin · Esc to cancel",
+      "Drag the edges to adjust · Double-click or Enter to copy · Web long screenshot scrolls automatically · Esc to cancel",
     saving: "Working…",
     failed: "Screenshot failed: ",
     tools: {
       rect: "Rectangle", ellipse: "Ellipse", arrow: "Arrow", pen: "Pen",
       highlight: "Highlighter", mosaic: "Mosaic", text: "Text",
       undo: "Undo", redo: "Redo", color: "Color", width: "Stroke width",
-      cancel: "Cancel", copy: "Copy", pin: "Pin", attach: "Send to chat",
+      cancel: "Cancel", copy: "Copy", pin: "Pin", attach: "Send to chat", save: "Save", scroll: "Web long screenshot",
     },
   },
   es: {
     hintIdle: "Arrastra para seleccionar una zona o haz clic en una ventana para capturarla",
     hintReady:
-      "Arrastra los bordes para ajustar · Doble clic o Intro para copiar · Ctrl+T para fijar · Esc para cancelar",
+      "Arrastra los bordes para ajustar · Doble clic o Intro para copiar · La captura web larga se desplaza automáticamente · Esc para cancelar",
     saving: "Procesando…",
     failed: "Error en la captura: ",
     tools: {
       rect: "Rectángulo", ellipse: "Elipse", arrow: "Flecha", pen: "Lápiz",
       highlight: "Resaltador", mosaic: "Mosaico", text: "Texto",
       undo: "Deshacer", redo: "Rehacer", color: "Color", width: "Grosor del trazo",
-      cancel: "Cancelar", copy: "Copiar", pin: "Fijar", attach: "Enviar al chat",
+      cancel: "Cancelar", copy: "Copiar", pin: "Fijar", attach: "Enviar al chat", save: "Guardar", scroll: "Captura web larga",
     },
   },
 } satisfies Record<Language, unknown>;
@@ -378,6 +379,35 @@ export default function ScreenshotOverlay() {
     textDraftAnnotation,
     viewport,
   ]);
+
+
+  const save = useCallback(() => {
+    if (!selection) return;
+    const pendingText = textDraftAnnotation();
+    const canvas = renderResult(pendingText ? [pendingText] : []);
+    if (!canvas) return;
+    const anchor = document.createElement("a");
+    anchor.href = canvas.toDataURL("image/png");
+    anchor.download = screenshotFileName(new Date());
+    anchor.click();
+  }, [renderResult, selection, textDraftAnnotation]);
+
+  const scroll = useCallback(async () => {
+    if (!context || !selection) return;
+    setBusy(true);
+    try {
+      // The backend temporarily hides this overlay, restores the browser that
+      // was under the hotkey, scrolls it, and stitches the visible frames.
+      const png = await screenshotScrollCapture(toCaptureRect(selection, viewport, context));
+      await screenshotCopy(png);
+    } catch (scrollError) {
+      // The backend hides all overlays while it gives focus back to the
+      // browser. Restore this one before surfacing a failure message.
+      await getCurrentWindow().show().catch(() => undefined);
+      setBusy(false);
+      setError(scrollError instanceof Error ? scrollError.message : String(scrollError));
+    }
+  }, [context, selection, viewport]);
 
   const undo = useCallback(() => {
     setAnnotations((items) => {
@@ -720,6 +750,8 @@ export default function ScreenshotOverlay() {
             onCancel={cancel}
             onCopy={() => void finish("copy")}
             onPin={() => void finish("pin")}
+            onSave={save}
+            onScroll={() => void scroll()}
             onAttach={() => void finish("attach")}
             busy={busy}
           />

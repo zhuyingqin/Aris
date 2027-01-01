@@ -1,583 +1,232 @@
 ---
 name: slides-polish
-description: "Per-page Reviewer review + targeted python-pptx / Beamer fixes for academic talk slides. Use AFTER /paper-slides (or any externally generated PPTX/Beamer) when the deck looks 'mostly OK' but the user wants a final pass that aligns visual weight with a reference, bumps PPTX fonts to projector-readable size, kills italic style leaks, fixes text-frame overflow, and catches per-slide layout drift. Trigger phrases: \"polish slides\", \"slides 排版不对\", \"PPTX 字体太小\", \"和 Beamer 比一下\", \"per-page review\", \"和 reviewer 一页一页过\"."
+description: "Per-page Reviewer pass + targeted PPTX/Beamer layout fixes for a talk deck (fonts, overflow, italic leaks, drift vs a reference). Use for \"polish slides\", \"slides 排版不对\", \"PPTX 字体太小\", \"per-page review\"."
 argument-hint: "[slides-dir-or-pptx] — reference: <ref-pdf> [— style: generic | why-rf | neurips | icml | iclr | cvpr] [— effort: lite | balanced | max | beast] [— interactive]"
 allowed-tools: read_file, write_file, edit_file, glob_search, grep_search, bash, LlmReview, Agent
 ---
 
-# Slides Polish: Per-Page Reviewer Review + Targeted Layout Fixes
+# Slides Polish: Per-Page Review + Targeted Layout Fixes
 
-Polish a generated slide deck — Beamer (`.tex` + `.pdf`) and/or PPTX — by
-running **per-page review** against a reference visual and applying
-surgical fixes (font scaling, text-frame resize, callout-box style, em-dash
-spacing, anonymity placeholders, Chinese-font hints, italic style leaks)
-until each slide reads at the same visual weight as the reference.
+Polish an existing deck — PPTX and/or Beamer (`.tex` + `.pdf`) — by reviewing
+each page against a reference visual and applying surgical layout fixes until
+every slide reads at the reference's visual weight.
 
 Polish: **$ARGUMENTS**
 
-## What This Skill Is — and Is NOT
+## Scope and invariants
 
-**This skill polishes layout and typography only.** It is the post-generation
-visual pass for an existing deck.
+Layout and typography only. These hold at every effort level:
 
-**Hard scope rules** (load-bearing — see Hard Invariants):
+1. **No content edits** — no new or changed claims, numbers, citations, URLs,
+   names, affiliations, results, equations or figure content, and no
+   paraphrasing. If a Reviewer fix would change content, stop and report it.
+2. **No slide addition, removal or reordering** unless the user passes an
+   explicit flag (`— add-slide-K-after-J`, `— drop-slide-K`).
+3. **Original is never overwritten.** Snapshot to `<stem>_pre_polish.<ext>`;
+   edit `<stem>_polished.<ext>` (then `_polished_v2`, …).
+4. **Speaker notes stay byte-identical** to the snapshot (checked in Phase 4).
+5. **A reference is required.** No reference PDF → ask; a style preset is not a
+   substitute.
+6. **Fresh Reviewer per call** (`LlmReview`, never seeded with earlier fix lists;
+   `../shared-references/reviewer-independence.md`).
+7. **Anonymity fails closed.** Reject any fix that fills a placeholder with a
+   real title, count or URL and surface it for human review
+   (`../shared-references/experiment-integrity.md`).
 
-- It **does not** rewrite content, claims, numbers, citations, URLs, author
-  names, affiliations, or experiment results.
-- It **does not** add, remove, or reorder slides unless the user explicitly
-  asks (e.g., `— add-slide` / `— drop-slide` flags).
-- It **does not** generate outlines, speaker scripts, or new Beamer/PPTX from
-  paper source. That is `/paper-slides`'s job.
-- It **does not** change figures or equations content.
-
-If you do not yet have a deck, run `/paper-slides` first. If you want to
-change content, go back to `/paper-slides` Phases 1-2 (or rewrite the outline
-manually) — do not run `/slides-polish` for that.
+Content changes belong to `/paper-slides` Phases 1–2. A redesign (template,
+colours, aspect ratio) means rebuilding, not polishing. Under 5 slides, hand-edit.
 
 ## Constants
 
-- **REVIEWER_MODEL = `configured reviewer`** — `LlmReview` model for per-page review. Set in SomniQ Settings; a stronger reviewer model gives better visual nuance.
-- **CONTEXT_POLICY = `fresh`** — Each per-page review uses a **fresh** reviewer call (`LlmReview`, never a continued reviewer thread). See `../shared-references/reviewer-independence.md`. This prevents the reviewer from anchoring on prior fixes.
-- **REFERENCE_VISUAL** — Path to a PDF the user wants the polished deck to **align with** in visual weight (typography proportion, color discipline, callout density). Required input. If polishing PPTX only, the **Beamer compile of the same talk** is the ideal reference. If no reference exists yet, ask the user; do not silently default to "Why-RF" or any preset.
-- **STYLE_PRESET = `generic`** — Default style anchor. Other options: `why-rf` (academic-minimalist, derived from a 2025 academic talk), `neurips`, `icml`, `iclr`, `cvpr`. Presets influence color discipline + element library; the **reference PDF is the visual ground truth**, not the preset.
-- **PPTX_SCALE_HINT = `1.6×`** — Heuristic multiplier from Beamer point sizes to PPTX point sizes for matched visual weight on 13.33"×7.5" PowerPoint at 16:9. Range 1.5-1.8×. The actual scale is **always** validated by visual review, never blindly applied.
-- **INTERACTIVE = false** — When false, applies the recommended fix automatically and continues to the next slide. When true (`— interactive`), pauses for user confirmation before each fix.
-- **OUTPUT_VERSIONING = on** — Output is a versioned file named `<input-stem>_polished.<ext>` (or `_polished_v2`, `_v3`, …). Snapshot of the input is preserved as `<input-stem>_pre_polish.<ext>`. **The original is never overwritten.** All edit operations target the `_polished` working copy.
+- **REFERENCE_VISUAL** — the PDF to align with. For a PPTX, the Beamer compile of the same talk is ideal.
+- **STYLE_PRESET = `generic`** — influences colours and element library; the reference PDF is the visual ground truth.
+- **PPTX_SCALE_HINT = `1.6×`** — Beamer pt → PPTX pt starting point at 13.33"×7.5" (range 1.5–1.8×); always validated visually.
+- **INTERACTIVE = false** — `— interactive` pauses before each fix.
 
-> 💡 Override examples
->
-> - `/slides-polish talk_pptx/talk.pptx — reference: talk_beamer/main.pdf — style: why-rf`
-> - `/slides-polish talk_beamer/ — reference: ./reference_talk.pdf — style: generic — effort: max`
-> - `/slides-polish talk.pptx — reference: ./why_rf_2025.pdf — interactive`
+## Prerequisites (checked in Phase 0, not auto-installed)
 
-## Prerequisites
+- `python-pptx`; `pdftoppm -r 150 -png <pdf> <stem>` (or `mutool draw`) so you can visually inspect rendered pixels via `ReadMediaFile` / `read_pdf_pages`. Missing renderer → ask the user to install; do not polish from text alone.
+- PPTX → PDF: `/paper-slides`' `render_deck.py`, or `soffice --headless --convert-to pdf`; otherwise ask the user to export.
+- Beamer side: `xelatex`/`pdflatex` + `latexmk`; fixes may need `microtype`, `array`, `tcolorbox`, `ctex`/`xeCJK`, `tikz`.
+- `LlmReview` (text-only independent reviewer: audits `INSPECT_<stem>.json`, `slides.json`/`.tex`, and your structured visual inspection notes; binary `.png`/`.pdf`/`.pptx` files are inspected visually by the Executor first). If `LlmReview` is unavailable, stop with `REVIEW_UNAVAILABLE`; this skill is review-driven.
 
-The skill discovers and reports missing prerequisites at Phase 0; it does not
-auto-install. Required:
+## Builder decks (from `/paper-slides`)
 
-- **Python**: `python3` with `python-pptx>=0.6` (`pip install python-pptx`).
-- **PDF inspection**: `pdfinfo` and either `pdftoppm` (poppler, preferred) or `mutool draw` (mupdf) for rendering slides to PNG. Required so the per-page Reviewer call sees actual slide pixels, not text extraction alone. Render command: `pdftoppm -r 150 -png <pdf> <out-stem>` (or `mutool draw -o <out-stem>-%d.png -r 150 <pdf>`).
-- **PPTX → PDF rendering**: `soffice` (LibreOffice headless) preferred; otherwise the user must export PDF manually from PowerPoint/Keynote.
-- **LaTeX** (Beamer side only): `xelatex` (CJK) or `pdflatex`, plus `latexmk` for clean recompiles. The Beamer fix patterns in Phase 2 may require these LaTeX packages: `microtype` (letter-spacing in section labels), `array` (raggedright p-columns), `tcolorbox` (banners and callouts), `ctex` or `xeCJK` (CJK), `tikz` + `tikz-cd` (diagrams).
-- **`LlmReview`**: `LlmReview` must be available (the user must be signed in to `LlmReview`). The skill aborts at Phase 0 if `LlmReview` cannot be reached.
+If `slides.json` sits beside the PPTX, the deck came from the deterministic
+builder. Run the same review loop, but apply each fix to a working copy
+`slides/slides_polished.json` (layout, variant, `crop`, emphasis, theme — never
+text; a slide that only fits when split needs the user's `— add-slide` flag),
+rebuild with `deck_builder.py slides/slides_polished.json -o
+slides/presentation_polished.pptx`, and re-render with `render_deck.py`. Skip
+python-pptx shape edits and the font-scaling table — the builder already enforces
+font floors, fit and figure aspect.
 
-Fallback rules:
-
-- If `pdftoppm`/`mutool` missing → ask user to install, do not proceed (visual review without rendered pages produces low-confidence Reviewer feedback).
-- If `soffice` missing and PPTX is the input → ask user to export PDF from their slide tool; resume after.
-
-## Inputs
-
-Discovered automatically from `$ARGUMENTS` and the project directory:
-
-1. **Slides source**:
-   - A directory containing `*.pptx`, or `talk_beamer/main.tex` + `main.pdf`, or both.
-   - A specific file path (`talk.pptx` or `main.tex`).
-2. **Reference PDF** (`— reference: <path>`, REQUIRED). If not supplied, the skill prompts the user. Do not silently substitute.
-3. **Style preset** (`— style: <preset>`, default `generic`). Influences color hex codes and element library; see Style Presets below.
-4. **Effort** (`— effort: lite | balanced | max | beast`, default `balanced`). See Effort Levels.
-5. **Interactive flag** (`— interactive`). Pauses after each per-slide fix.
-
-## Output Layout
+## State
 
 ```
-<deck-dir>/
-├── <stem>.pptx                       # original (untouched)
-├── <stem>_pre_polish.pptx            # snapshot before any edit
-├── <stem>_polished.pptx              # versioned working output
-├── <stem>_polished.pdf               # rendered (when conversion available)
-└── ... (Beamer files mirrored)
-
+<deck-dir>/<stem>.pptx, <stem>_pre_polish.pptx, <stem>_polished.pptx, <stem>_polished.pdf
 .aris/slides-polish/<deck-stem>/
-├── POLISH_STATE.json                 # phase + per-slide status + version pointer
-├── INSPECT_<stem>.json               # pre-polish shape inventory
-├── TRIAGE.md                         # Phase-1 verdict matrix (per-slide PASS/NEEDS-WORK/BLOCKER)
-├── POLISH_CHANGELOG.md               # per-slide fix log (auditable)
-└── traces/                           # reviewer traces (per-slide review JSON, see review-tracing.md)
-    ├── slide_01.json
-    ├── slide_02.json
-    └── ...
+├── POLISH_STATE.json        # phase, per-slide status, version pointer (resume if in_progress < 24 h)
+├── INSPECT_<stem>.json      # shape inventory
+├── TRIAGE.md                # per-slide PASS / NEEDS-WORK / BLOCKER
+├── POLISH_CHANGELOG.md      # one line per fix
+└── traces/slide_KK.json     # prompt, response, applied diff, post-fix status
 ```
 
-The skill keeps a self-contained cache under
-`.aris/slides-polish/<deck-stem>/`. Per-call Reviewer traces also follow the
-shared convention `.aris/traces/slides-polish/<date>_runNN/` per
-`../shared-references/review-tracing.md`. Resumable across sessions if
-`POLISH_STATE.json` exists with `"status": "in_progress"` and is < 24h old.
-
-Note: existing skills like `/paper-slides` may use a co-located state file
-(e.g., `slides/SLIDES_STATE.json`). `/slides-polish` keeps its state
-in `.aris/` to keep the deck directory free of polish-specific cruft.
+Traces follow `../shared-references/review-tracing.md`; the triage call is traced too.
 
 ## Workflow
 
-### Phase 0: Inventory, Inspect, Triage
+### Phase 0: Inventory, inspect, triage
 
-1. **Discover inputs**: parse `$ARGUMENTS`; locate slides files; check prerequisites; emit a brief inventory report.
-2. **Confirm reference PDF**: validate the file exists and has the same slide count (or at least ≥ slide count) as the input. If a mismatch, ask user.
-3. **Inspect shapes**: run the inspector (Phase 0 sub-step below) to produce `INSPECT_<stem>.json` listing every text-frame and shape on every slide with: shape id, type, text content (escaped), font sizes per run, bbox in inches, fill/line color, image dimensions for pictures, presence of speaker notes. This file is the ground truth for "find shape by text" downstream.
-4. **Snapshot original**: `cp <stem>.pptx <stem>_pre_polish.pptx` (and `.tex` if Beamer present). All subsequent edits target `_polished` copy.
-5. **Render PPTX → PDF if needed** (`soffice --headless --convert-to pdf`). If unavailable, prompt user to export.
-6. **Render PDF → PNG**: `pdftoppm -r 150 <pdf> .aris/slides-polish/<stem>/png/page` produces one PNG per slide; passed to Reviewer during per-page review.
-7. **Triage pass**: a single fresh Reviewer call sweeps all N slides comparing PPTX-PDF (or Beamer PDF) against the reference. Output: per-slide verdict matrix.
+1. Locate inputs and check prerequisites; confirm the reference has at least as
+   many pages as the deck (mismatch → ask).
+2. Snapshot the original. Render deck → PDF → PNG per page (and the reference).
+3. Inspect: write `INSPECT_<stem>.json` with `inspect_pptx.py` (create it in the
+   state dir from the contract below if absent).
+4. Inspect the rendered page PNGs yourself (`ReadMediaFile` / `read_pdf_pages`), save objective per-slide visual observations to `<state-dir>/VISUAL_NOTES.md`, then triage with one fresh `LlmReview` call over the text artifacts (`INSPECT_<stem>.json`, `slides.json`/`.tex`, and `VISUAL_NOTES.md`):
+
+```
+LlmReview:
+  prompt: |
+    Triage. Using <state-dir>/INSPECT_<stem>.json, source <slides.json or .tex>,
+    and <state-dir>/VISUAL_NOTES.md (Executor's visual notes comparing rendered
+    deck PNGs against the reference), give one line for each of N slides:
+      Slide K | PASS | NEEDS-WORK | BLOCKER — <one-sentence reason>
+    Look for: visual-weight mismatch, text-frame overflow, page-number overlap,
+    awkward title wraps, italic leaks, CJK tofu boxes, callout colour discipline,
+    anonymity leaks. Do not rewrite content, do not propose scaling for slides
+    that read fine, ignore speaker notes.
+    End with: "K BLOCKERS, K NEEDS-WORK, K PASS."
+```
+
+Save to `TRIAGE.md` and show it before deep work.
 
 #### Inspector contract
 
-The skill ships a contract for `inspect_pptx.py` rather than a fixed
-implementation. **On first run, if the script is absent under
-`.aris/slides-polish/<deck-stem>/inspect_pptx.py`, create it from this
-contract.** Implementations may evolve; the contract is what downstream
-phases depend on.
-
-CLI:
-
 ```
 python3 inspect_pptx.py --pptx <input.pptx> --out <state-dir>/INSPECT_<stem>.json
-# exit 0 on success, 2 on missing python-pptx, 3 on parse failure
+# exit 0 ok, 2 python-pptx missing, 3 parse failure
 ```
 
-Recurse through groups; surface table cells and placeholders. Convert all
-geometry from EMU to inches via `EMU_PER_INCH = 914400`. Compute
-`notes_text_hash` as `sha256(notes_text)` for byte-level integrity check
-in Phase 4. Schema:
+Recurse into groups; include table cells and placeholders; geometry in inches
+(`EMU_PER_INCH = 914400`, 4 decimals); colours as 6-char uppercase hex;
+`notes_text_hash = sha256(notes_text)`. Per slide: `index`, `page_number_text`,
+`has_notes`, `notes_text_hash`, `shapes[]`; per shape: `id`, `name`,
+`shape_path` (group ids → leaf), `parent_group_ids`, `type`
+(`TEXT_FRAME|PICTURE|AUTO_SHAPE|GROUP|TABLE|CONNECTOR|PLACEHOLDER`),
+`placeholder_type`, `table_cell {row,col}`, `text`, `runs[] {text, font_pt, bold,
+italic, color_rgb}`, `bbox_in {left,top,width,height}`, `fill_rgb`, `line_rgb`,
+`image_size_px`. Top level: `slide_count`, `slide_size_in`, `slides[]`.
 
-```json
-{
-  "slide_count": 22,
-  "slide_size_in": [13.33, 7.5],
-  "slides": [
-    {
-      "index": 0,
-      "page_number_text": "1 / 22",
-      "has_notes": true,
-      "notes_text_hash": "sha256:…",
-      "shapes": [
-        {
-          "id": "13",
-          "name": "TextBox 3",
-          "shape_path": ["13"],
-          "parent_group_ids": [],
-          "type": "TEXT_FRAME",
-          "placeholder_type": null,
-          "table_cell": null,
-          "text": "ARIS",
-          "runs": [
-            {"text": "ARIS", "font_pt": 80.0, "bold": false,
-             "italic": false, "color_rgb": "1F1F1F"}
-          ],
-          "bbox_in": {"left": 0.5, "top": 1.6, "width": 12.33, "height": 0.95},
-          "fill_rgb": null,
-          "line_rgb": null,
-          "image_size_px": null
-        }
-      ]
-    }
-  ]
-}
-```
+### Phase 1: Per-page review + fix loop
 
-Schema notes:
-
-- `shape_path`: list of shape IDs from outermost group to leaf shape.
-- `parent_group_ids`: empty if shape is at the slide root.
-- `type`: one of `TEXT_FRAME | PICTURE | AUTO_SHAPE | GROUP | TABLE | CONNECTOR | PLACEHOLDER`.
-- `placeholder_type`: e.g., `TITLE | BODY | OBJECT | NONE`.
-- `table_cell`: `{row, col}` if shape is a table cell, else null.
-- All hex colors are 6-char uppercase, no leading `#`.
-- All geometry in inches, rounded to 4 decimals.
-
-#### Triage Reviewer prompt
+For each `NEEDS-WORK`/`BLOCKER` slide (every slide at `max`), one fresh call;
+apply the fix (subject to `INTERACTIVE`), save, move on. Per-page calls converge
+in 1–2 rounds where one batch review does not.
 
 ```
 LlmReview:
-  model: the configured reviewer
-  sandbox: read-only
   prompt: |
-    Triage pass. For each of N slides in <pptx-pdf-path>, compared against
-    <reference-pdf-path>, give one line:
-
-      Slide K | PASS | NEEDS-WORK | BLOCKER — <one-sentence reason>
-
-    Focus on: visual-weight match, text-frame overflow, page-number overlap,
-    awkward title wraps, italic style leaks, Chinese tofu/missing-glyph
-    boxes, callout-box color discipline, anonymity leaks (e.g., real titles
-    appearing where placeholders should be).
-
-    Do NOT rewrite content. Do NOT propose font scaling for slides that
-    already read fine. Do NOT comment on speaker notes.
-
-    End with a one-line summary: "K BLOCKERS, K NEEDS-WORK, K PASS."
-```
-
-Save matrix to `TRIAGE.md`. Present to user before deep work begins.
-
-### Phase 1: Per-Page Review + Fix Loop
-
-For each slide flagged `NEEDS-WORK` or `BLOCKER`, run a focused fresh-thread
-Reviewer call. Apply the returned fix immediately (subject to `INTERACTIVE`),
-recompile or save, move to next slide.
-
-**Per-page loop, not batch.** Empirically: per-page Reviewer calls converge in
-1-2 polish rounds where single-pass batch review never converges.
-
-#### Per-page Reviewer prompt template
-
-```
-LlmReview:
-  model: the configured reviewer
-  sandbox: read-only
-  prompt: |
-    SLIDE K review. Compare PPTX page K against reference page K.
-
-    Files:
-    - PPTX page rendering: <png-path>/page-K.png
-    - Reference page rendering: <ref-png-path>/page-K.png
-    - Source: <pptx-file-path> (slide index K-1) and/or <main-tex-path>
-    - Inspector inventory for slide K: <inspect-json-slide-K-snippet>
-
-    Slide K title (from inventory): "<title>".
-
-    Style anchor: <style-preset> + reference PDF.
-
-    Give:
-    1. Status: PASS / NEEDS-WORK / BROKEN
-    2. What's working (1-2 specifics)
-    3. What's drifting vs reference (1-3 specifics)
-    4. Concrete python-pptx (or .tex) fixes:
-       - Identify shapes by their text content (NOT by index — index drifts).
-       - Use unique-prefix substring matching; if duplicate matches, abort
-         and request human disambiguation rather than touching the first.
-       - Give before/after snippets.
-    5. If a fix would change CONTENT (claims, numbers, anonymity placeholder
-       text, etc.), STOP and report it instead of suggesting it.
-
+    SLIDE K review. Audit slide K against the reference style.
+    Text artifacts: inventory <INSPECT slide K>, source <slides.json or main.tex>,
+    and Executor's visual comparison notes for page K vs reference page K.
+    Title: "<title>". Style anchor: <preset>.
+    Give: 1) PASS / NEEDS-WORK / BROKEN; 2) what works (1-2); 3) what drifts
+    vs the reference (1-3); 4) concrete python-pptx (or .tex / slides.json) fixes
+    with before/after, identifying shapes by unique text substring, not index.
+    If a fix would change content (claims, numbers, placeholder text), report it
+    instead of proposing it.
     End: VERDICT: PASS | NEEDS-WORK | BROKEN. Under 500 words.
 ```
 
-#### Fix application
+Apply each fix to the `_polished` copy: locate the shape by
+`text_frame.text` substring and **require a unique match** (no match or several
+→ abort that edit and ask for a disambiguator: kind, bbox or longer needle);
+recurse into groups; edit size/position/colour/italic/spacing; save atomically
+(tmp + rename); append `Slide K | <change> | <reason>` to the changelog. Every 3
+slides save `<stem>_polished_checkpoint_KK.pptx`.
 
-After Reviewer returns, call `apply_fix(slide_index, fix_block)` which:
+### Phase 2: Beamer-side polish (if Beamer source present)
 
-1. Loads the `_polished` working copy.
-2. Locates each target shape by `text_frame.text` substring; **asserts unique match** or aborts.
-3. Applies edits (font size, position, color, italic, line spacing).
-4. Saves atomically (write to tmp + rename).
-5. Logs the change to `POLISH_CHANGELOG.md` (one line: `Slide K | <change> | reason`).
+Same loop on a `main_polished.tex` copy, recompiled with `xelatex` and
+re-rendered. Known fixes:
 
-After every 3 slides, write a checkpoint snapshot
-`<stem>_polished_checkpoint_KK.pptx`.
+- **Frame title rule**: put `\hrule height 0.55pt` inside the title
+  `beamercolorbox` after the text; a bare `\rule{}` outside renders top-right.
+- **Section label**: `\newcommand{\sectionlabel}[1]{{\sffamily\fontsize{8}{10}\selectfont\textcolor{<accent>}{\textls[200]{\MakeUppercase{#1}}}}}` (needs `microtype`). Never put `\textcolor` inside it — `\MakeUppercase` breaks the colour name.
+- **Narrow card columns**: `>{\raggedright\arraybackslash}p{Xcm}` (needs `array`) to avoid rivers and hyphenation.
+- **Banner**: a real `tcolorbox`, not coloured centred text.
+- **Em-dash**: `\textemdash{}` or `\,---\,` instead of a bare `—`.
+- **CJK + math**: `\usepackage[fontset=fandol]{ctex}` or explicit EA fonts.
+- **TikZ in a column overflows** (`Overfull \hbox`): fixed widths exceed ~7.6 cm; wrap in `\resizebox{\linewidth}{!}{...}` or `\adjustbox{max width=\linewidth}{...}` (`\linewidth`, not `\textwidth`).
+- **Full-width TikZ**: `\resizebox{0.90\textwidth}{!}{}` — 0.95 clips at frame borders.
+- **Labels for nested tikzpictures**: put the label inside the inner picture with a named anchor (`\node[below=4pt of <node>, font=\scriptsize]{...}`), not at guessed outer coordinates.
+- **`\large` in `p{}` cells** (`Overfull \vbox`): drop to `\normalsize`/`\small`.
 
-#### Robust shape selection
+### Phase 3: PPTX-side polish
 
-```python
-def find_shape(slide, contains: str, *, kind: str | None = None):
-    """Return the unique shape whose text_frame.text contains `contains`.
-    Aborts if duplicate matches (caller must disambiguate by bbox or kind).
-    """
-    matches = []
-    for sh in slide.shapes:
-        if not sh.has_text_frame:
-            continue
-        if kind is not None and sh.shape_type != kind:
-            continue
-        if contains in sh.text_frame.text:
-            matches.append(sh)
-    if len(matches) == 0:
-        raise LookupError(f"no shape contains {contains!r} on slide")
-    if len(matches) > 1:
-        raise AmbiguousMatch(f"{len(matches)} shapes contain {contains!r}; "
-                             f"need disambiguator (kind, bbox, or longer needle)")
-    return matches[0]
-```
+Scale fonts first, then fix frames — bumping fonts without resizing frames
+creates overflow.
 
-For grouped shapes, recurse into `shape.shapes` if `shape_type == GROUP`.
+**3a. Font scaling** (starting points from Beamer sizes):
 
-### Phase 2: Beamer-Side Polish (if Beamer source present)
-
-Same per-page review pattern, but on `main.tex` source + compiled PDF. Fixes
-are direct `Edit` tool operations on a `main_polished.tex` working copy
-followed by `xelatex` recompile and PNG re-render. The original `main.tex`
-is preserved.
-
-#### Common Beamer fix patterns (inline catalog — no external file required)
-
-These are encoded directly in this SKILL.md so the skill has zero external
-dependencies:
-
-- **Frame title size + thin underline rule**: use `beamercolorbox` template
-  with `\hrule height 0.55pt` AFTER the title text, NOT a bare `\rule{}`
-  outside the beamercolorbox (which renders top-right, not under title).
-- **`\sectionlabel` macro for small caps blue mini-headers**:
-  ```latex
-  \newcommand{\sectionlabel}[1]{%
-    {\sffamily\fontsize{8}{10}\selectfont
-     \textcolor{<accent>}{\textls[200]{\MakeUppercase{#1}}}}}
-  ```
-  Requires `microtype` for `\textls`.
-- **`array` package for `>{\raggedright\arraybackslash}p{Xcm}` in cards**.
-  Without it, tabular cells justify and create rivers / mid-word hyphenation
-  in narrow columns.
-- **Banner = real `tcolorbox`**, not `\begin{center}\color{...}` (which
-  renders as plain centered text, not a banner).
-- **Em-dash spacing**: prefer `\textemdash{}` (with explicit braces) or
-  `\,---\,` over a bare `—`. A bare em-dash often renders with collapsed
-  surrounding whitespace.
-- **Color-leak inside `\sectionlabel`**: `\sectionlabel{... \textcolor{red}{...}}`
-  BREAKS because `\MakeUppercase` uppercases color name → undefined-color
-  error. Put `\textcolor` outside or define a colored `\sectionlabel*` variant.
-- **CJK + math**: with `xelatex`, use `\usepackage[fontset=fandol]{ctex}` or
-  set EA fonts explicitly. Mixed Chinese-English in titles needs the EA font
-  hint or characters fall back to Latin.
-- **TikZ inside `\column` — horizontal overflow (`Overfull \hbox`)**: absolute
-  node positions (e.g., `minimum width=2.2cm`, `right=1cm of`, fixed x-coords)
-  sum up to more than the ~7.6 cm available in a `\column{0.5\textwidth}` on
-  16:9 beamer. Diagnosis: look for lines matching `Overfull \\hbox` in `.log`.
-  Fix: wrap the tikzpicture with
-  `\resizebox{\linewidth}{!}{\begin{tikzpicture}...\end{tikzpicture}}` or
-  define `\fittikz` via `adjustbox` (`\adjustbox{max width=\linewidth}{...}`).
-  Use `\linewidth`, not `\textwidth` — inside a column, `\linewidth` = column width.
-- **Nested tikzpicture label mismatch**: placing `\node at (x,y)` in an *outer*
-  tikzpicture to label a node inside an *inner* tikzpicture (pattern:
-  `\node at (-4.5,0){\begin{tikzpicture}...\end{tikzpicture}};` followed by
-  `\node at (-1.75,-3.5){label}`) requires manually computing the inner node's
-  outer-coordinate projection, which is almost always wrong. Symptom: label
-  appears in the wrong position or is clipped off-slide. Fix: move the label
-  inside the inner tikzpicture and use a named-node anchor:
-  `\node[below=4pt of <inner-node-name>, font=\scriptsize]{label};`
-- **Full-width TikZ — horizontal overflow**: use `\resizebox{0.90\textwidth}{!}{}`
-  not `0.95` — frame borders consume the extra 5% and clip the diagram on some
-  PDF viewers. Apply to timelines, pipeline diagrams, and any TikZ placed
-  outside `columns` environments.
-- **`\large` / `\Large` inside `p{}` tabular cells — vertical overflow
-  (`Overfull \vbox`)**: `p{Xcm}` fixes the column *width*; a larger font
-  increases row *height*, pushing the table below the frame boundary. Fix:
-  remove the outer `\large` / change it to `\normalsize` or `\small`.
-
-### Phase 3: PPTX-Side Polish
-
-Apply font scaling **first** (Phase 3a), then layout fix loop (Phase 3b).
-Bumping fonts without resizing frames creates overflow.
-
-#### Phase 3a: Font scaling (heuristic table)
-
-Compute target sizes from Beamer reference using `PPTX_SCALE_HINT`. Reference
-mapping:
-
-| Beamer pt | PPTX target | Role |
+| Beamer pt | PPTX pt | Role |
 |---|---|---|
-| 8 / 8.5 | 14-18 small caps | section labels |
-| 10 italic | 14 italic | gray italic cue / hints |
-| 11 body | 22-24 | bullets, paragraphs |
-| 12 page number | 16 | "N / total" gray bottom-right (cap at 16) |
-| 14 emphasis body | 22-24 | bigger sub-headers |
-| 16 callout content | 24-28 | eqbox / yellowstrip body |
-| 17-22 big number | 28-36 | hero stats (e.g., "8.1k+", funnel "8/6/2/1") |
-| 22 frame title | 40-44 | every page title |
-| 28 emphasis hero | 36-44 | hero text |
-| 42 cover wordmark | 80-100 plain BLACK | cover (Why-RF discipline: not colored) |
+| 8–8.5 | 14–18 small caps | section labels |
+| 10 italic | 14 italic | grey cues |
+| 11 | 22–24 | body |
+| 12 | 16 (cap) | page number |
+| 14 | 22–24 | sub-headers |
+| 16 | 24–28 | callout body |
+| 17–22 | 28–36 | hero numbers |
+| 22 | 40–44 | frame title |
+| 28 | 36–44 | hero text |
+| 42 | 80–100 plain black | cover wordmark |
 
-**Page-number rule**: never bump page numbers above 16pt. They stay small.
+Page numbers never exceed 16 pt. Re-triage after scaling; some slides need
+1.5×, some 1.8×.
 
-After scaling, **always** revisit Phase 1 triage — the 1.6× hint is a
-starting point; some slides need 1.5×, some 1.8×.
+**3b. Frame fixes.** Two recurring failures after a bump: a title glyph taller
+than its frame bleeds into the subtitle (raise the frame height and move the next
+element down); a bullet wraps with its last noun alone (widen the frame, narrow
+the neighbouring column).
 
-#### Phase 3b: Text-frame layout fix loop
+**3c. PPTX pitfalls.**
 
-Two recurring failure modes after font bump:
+- Resize images with `height = width × (img_h_px / img_w_px)`.
+- A banner is a separate filled rectangle behind the text frame.
+- No curved-arrow primitive: approximate with two straight connectors or an `add_freeform` Bezier, and log the approximation.
+- Italic leaking across runs: scope italic to one run.
+- CJK text needs an East-Asian font hint (`<a:ea typeface="Microsoft YaHei"/>` on Windows, `PingFang SC` on macOS) or it renders as tofu.
+- Bare `—` collapses spacing: use `" — "`.
+- Keep labels inside the slide (`left > 0.4in`, `top > 0.4in`); PPTX clips silently.
+- Placeholders for under-review work stay generic ("Withheld for anonymous review", "[anonymized]").
 
-1. **Title overlaps subtitle/body**: a title at 100pt sits in a 0.95"-tall
-   frame but the glyph is ~1.4" tall, so it bleeds down. Fix: increase the
-   text frame height AND reposition the next-element top.
-2. **Body bullets wrap mid-sentence**: a long-noun-phrase bullet wraps
-   with the final noun alone on the next line because the frame width is
-   sized for the old (smaller) font. Fix: widen the frame AND narrow the
-   adjacent column.
+### Phase 4: Verify and re-triage
 
-Each per-page Reviewer call returns specific shape resize commands; apply via
-the inspector's bbox primitives.
+1. Re-render deck → PDF → PNG and rerun the triage prompt. Goal: 0 BLOCKER,
+   ≤ 2 NEEDS-WORK; otherwise loop Phase 1 for those slides.
+2. Every slide's notes match `_pre_polish` by `notes_text_hash`.
+3. Scan the final deck for names, URLs or counts absent from the original; if
+   found, fail closed and report.
+4. Emit `<stem>_polished.pptx` (+ `.pdf`) and the changelog
+   (`Slide  2 hook | body L=0.45 W=8.30; cards 28→19pt | wrap fix`), each line
+   reversible via its checkpoint.
 
-#### Phase 3c: Common PPTX pitfalls (inline catalog)
+## Style presets
 
-- **Image aspect ratio**: bumping `width` without `height` stretches embedded
-  PNGs. Always compute `height = width × (image_height_px / image_width_px)`.
-- **Banner = real filled rectangle**: use `tcolorbox`-equivalent (in PPTX,
-  a separate `MSO_SHAPE.RECTANGLE` behind the text frame), not just colored
-  text.
-- **Curved arrows**: python-pptx has no curved-arrow primitive. Approximate
-  with two straight `MSO_CONNECTOR_TYPE.STRAIGHT` connectors (vertical +
-  horizontal) or use an `add_freeform` Bezier. Document the approximation.
-- **Italic style leak**: `\itshape` in the source without braces causes all
-  following runs in the same paragraph to inherit italic. Wrap as
-  `{\itshape ...}` or scope to a single run.
-- **Chinese rendering**: PowerPoint needs the East Asian font hint
-  (`<a:ea typeface="PingFang SC"/>` for macOS, `Microsoft YaHei` for
-  Windows). Without it, characters fall back to a Latin font and render
-  as tofu boxes.
-- **Em-dash spacing**: bare `—` in titles often renders with collapsed
-  spaces. Insert literal spaces (`" — "`) or use figure-space.
-- **Cycle-arrow / feedback-loop labels**: ensure label bbox stays inside
-  slide bounds (`L > 0.4in`, `T > 0.4in`). PPTX silently clips off-slide
-  content, and curved labels positioned near the left/top edge are the
-  most common offenders.
-- **Anonymity placeholder discipline**: ALL placeholders for under-review
-  work must use generic phrasing (e.g., "Withheld for anonymous review",
-  "[anonymized]"). NEVER infer or fill in real titles, counts, or URLs.
-  See `../shared-references/experiment-integrity.md`.
+- **`generic`**: black plus one accent (`#2563EB`); no callout fills beyond one neutral background where it carries meaning.
+- **`why-rf`** (academic-minimalist): frame title 40–44 pt sans bold with a 0.55 pt full-width accent rule; body 22–26 pt; card title 20–26 pt bold; section label 16–18 pt small caps, wide tracking, accent colour; grey italic cue 12–14 pt; page number 14–16 pt grey bottom-right; cover title plain black 80–100 pt. Palette, used sparingly: accent `#2E75B6`, dark accent `#1F4E79`, light callout `#DEEBF7`, disclosure yellow `#FFF4CC`, safety red `#C00000` (disclaimers only), grey `#808080`, text `#1F1F1F`. Elements: `chorebox` (white, thin top rule, label + title + body), `eqbox` (light full-width banner for a load-bearing assumption/conclusion), `yellowstrip` (honest disclosures), `redbox` (safety only), `banner`. Fewer boxes than a "designerly" template; cosmetic cards become bullets.
+- **`neurips` / `icml` / `iclr` / `cvpr`**: `/paper-slides` theme colours; same rules.
 
-### Phase 4: Verification + Re-Triage
+## Effort
 
-1. **Re-render PPTX → PDF** (LibreOffice or user-export).
-2. **Re-render PDF → PNG** for visual.
-3. **Re-triage**: rerun Phase 0.7 prompt. Goal: 0 BLOCKERS, ≤2 NEEDS-WORK.
-   If > 2 NEEDS-WORK remain, loop back to Phase 1 for those slides.
-4. **Speaker-notes integrity check**: assert every slide's `notes_slide` is
-   present and unchanged from `_pre_polish.pptx` (a polish round must never
-   touch notes content).
-5. **Anonymity scan**: grep the final PPTX for known sensitive strings (real
-   author names absent from the original, real URLs added by the LLM, real
-   submission counts). If found, fail closed and report.
-6. **Final emit**: `<stem>_polished.pptx` (and `.pdf` if rendered).
+See `../shared-references/effort-contract.md`.
 
-### Phase 5: Changelog
-
-Write `POLISH_CHANGELOG.md`:
-
-```
-Slide  1 cover  | bumped wordmark 80→86; subtitle 36→40; line spacing 0.9        | Reviewer per-page review
-Slide  2 hook   | left body L=0.45 W=8.30; right cards 28→19pt; yellow strip 22→19 | wrap fix
-Slide  3 …      | …                                                              | …
-```
-
-This makes every polish round auditable and reversible (each line maps to
-a `_polished_v{i}` checkpoint).
-
-## Style Presets
-
-Presets influence default colors and the element library only — the
-**reference PDF is always the visual ground truth**, not the preset.
-
-### `generic` (default)
-
-Black + one accent (default `#2563EB`). No callout-box fills beyond a single
-neutral background where load-bearing.
-
-### `why-rf` (academic-minimalist, example preset)
-
-Anchor: a 2025 academic talk on rectified flow with the following discipline.
-
-| Element | Beamer | PPTX (1.6× hint) | Notes |
-|---|---|---|---|
-| Frame title | `\fontsize{22}{26}` | 40-44pt sans bold | + thin 0.55pt accent underline rule full-width |
-| Body text | 11pt | 22-26pt | Calibri / Helvetica Neue equivalent |
-| Card title (chorebox) | 11pt bold | 20-26pt bold | Within `chorebox` callout |
-| Section label | 8pt small caps | 16-18pt small caps wide-tracked | Color = primary accent |
-| Italic gray cue | `\scriptsize\itshape` | 12-14pt italic | Color = pagegray |
-| Page number | `\footnotesize` | 14-16pt | Bottom-right gray |
-| Cover title | 44pt plain BLACK | 80-100pt plain BLACK | Title is **not** colored |
-
-**Color palette** (load-bearing only, sparingly):
-
-- Primary accent (e.g., `#2E75B6`)
-- Darker accent (chip backgrounds, big numbers, e.g., `#1F4E79`)
-- Light callout bg (e.g., `#DEEBF7`)
-- Honest-disclosure yellow (e.g., `#FFF4CC`)
-- Audit-bug red (safety disclaimers only, e.g., `#C00000`)
-- Page gray (e.g., `#808080`)
-- Text dark (e.g., `#1F1F1F`)
-
-**Element library** (used sparingly):
-
-- `chorebox`: white bg + thin top accent rule + section-label + bold title + body
-- `eqbox`: light-accent full-width banner; load-bearing assumption / conclusion only
-- `yellowstrip`: honest-yellow + 3pt left-edge orange rule; honest disclosures only
-- `redbox`: light red + red border; **safety disclaimers only**
-- `banner`: light-accent full-width strip; brief banner caption
-
-**Discipline**: fewer color boxes than typical "designerly" templates. Cosmetic
-cards become plain bullets; marketing flourishes are removed.
-
-### `neurips` / `icml` / `iclr` / `cvpr`
-
-Inherit color schemes from `/paper-slides`. Polish-loop and font-scaling rules
-unchanged.
-
-## Effort Levels
-
-See `../shared-references/effort-contract.md` for the full contract.
-
-| `effort` | Behavior |
+| `effort` | Behaviour |
 |---|---|
-| `lite` | Triage pass + fix BLOCKERS only. Skip per-page review for NEEDS-WORK slides. ~30% of full token cost. |
-| `balanced` (default) | Triage + per-page review for all NEEDS-WORK and BLOCKER slides. PASS slides untouched. |
-| `max` | Per-page review on **every** slide (including PASS). ~2.5× tokens. |
-| `beast` | `max` + a second polish round after Phase-4 re-triage; chase remaining ≤2pt overfull / minor wraps. ~5× tokens. |
-
-a high-reasoning reviewer model is non-negotiable across all levels.
-
-## Hard Invariants
-
-These are non-negotiable:
-
-1. **Reference is required.** The skill never polishes without an explicit visual anchor. If no reference PDF, ask the user. A style preset is **not** a substitute.
-2. **Original is never overwritten.** All edits target `<stem>_polished.<ext>`; the snapshot at `<stem>_pre_polish.<ext>` is the rollback target.
-3. **Speaker notes are preserved verbatim.** Every PPTX edit must preserve `slide.notes_slide` content. Phase 4.4 verifies this byte-for-byte against the snapshot.
-4. **No content edits.** No new claims, numbers, citations, URLs, author names, affiliations, or experiment results. No equation or figure-content changes. No paraphrasing of body text — only style/typography/box edits. If a Reviewer fix proposal would change content, the skill stops and reports it.
-5. **No slide reordering, addition, or deletion** unless the user passes an explicit flag (`— add-slide-K-after-J`, `— drop-slide-K`).
-6. **Cross-model independence**: per-page Reviewer calls are fresh threads, not a continued reviewer thread. Reviewer never sees prior fix lists. See `reviewer-independence.md`.
-7. **Anonymity placeholders fail closed.** If a Reviewer fix proposes filling in a real title, count, or URL where a placeholder was, the skill rejects it and surfaces the proposal for human review. See `experiment-integrity.md`.
-8. **Page numbers stay ≤ 16pt.** Why-RF discipline; never bump them.
-9. **a high-reasoning reviewer model** is invariant across all `effort` levels.
-10. **Robust shape selection**: edits use unique-prefix `text_frame.text` matching with assert-unique semantics. If duplicate matches, abort and request disambiguation.
-
-## Review Tracing
-
-After each per-page Reviewer call, save the trace following
-`../shared-references/review-tracing.md`. Per-call file under
-`.aris/slides-polish/<stem>/traces/slide_KK.json` with:
-
-- prompt (verbatim)
-- response (verbatim)
-- applied diff summary (list of shape edits with before/after sizes/bboxes)
-- validation status (post-fix re-render PASS/FAIL)
-
-Both the triage pass and the per-slide passes are traced.
-
-## Prior Skill Relationship
-
-- Runs **after** `/paper-slides` (or any externally generated deck).
-- Uses the same `LlmReview` infrastructure as
-  `/auto-paper-improvement-loop`, `/peer-review`, etc.
-- Does **not** call or compose with `/paper-slides` content phases — strict
-  separation.
-
-## When NOT to Use
-
-- Slides are still in **content drafting** phase — go back to `/paper-slides`
-  Phases 1-2.
-- Complete redesign needed (different colors / template / aspect ratio) —
-  re-run `/paper-slides`, not polish.
-- Deck has fewer than 5 slides — per-page review overhead is not worth it;
-  hand-edit.
-- The user explicitly says "no Reviewer" — this skill is Reviewer-driven by design.
-
-## Empirical Origin
-
-This skill was extracted from a polish run on a Chinese-spoken academic
-conference talk (May 2026). The convergent observation: **once content
-is locked, the remaining cost is per-page visual fidelity** — and per-page
-Reviewer review with concrete python-pptx / `.tex` fix snippets converges in
-1-2 rounds where single-pass batch review never converges. The fix-pattern
-catalogs in Phases 2-3 (Beamer template gotchas, PPTX font scaling, layout
-fix loop, Chinese-font hints) are the durable artifact.
-
-## Parameter Pass-Through
-
-When invoked via `/research-pipeline` or another orchestrator, parameters
-flow as:
-
-- `— effort` → see Effort Levels.
-- `— reference` → `REFERENCE_VISUAL`.
-- `— style` → `STYLE_PRESET`.
-- `— interactive` → `INTERACTIVE = true`.
-
-Other args (e.g., `— venue`) are ignored by this skill and not propagated.
+| `lite` | Triage + BLOCKER fixes only (~30% cost) |
+| `balanced` (default) | Triage + per-page review of NEEDS-WORK and BLOCKER slides |
+| `max` | Per-page review of every slide (~2.5×) |
+| `beast` | `max` + a second round after re-triage for remaining minor wraps (~5×) |

@@ -182,6 +182,9 @@ pub enum ControlCommand {
         /// advertised [`RemoteCapability::RichChatProgress`].
         #[serde(default)]
         rich_stream: bool,
+        /// Only sent after a desktop advertises ChatImageJpeg. No path or URL.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image_jpeg_base64: Option<String>,
     },
     /// Stop one active message that this paired device started in a selected
     /// desktop-owned conversation. The opaque message id binds cancellation to
@@ -323,10 +326,19 @@ impl ControlCommand {
                 idempotency_key,
                 stream: _,
                 rich_stream: _,
+                image_jpeg_base64,
             } => {
                 validate_identifier("project_id", project_id)?;
                 validate_identifier("session_id", session_id)?;
                 validate_bounded_text("message", message, MAX_CHAT_MESSAGE_BYTES, true)?;
+                if let Some(image) = image_jpeg_base64 {
+                    use base64::{engine::general_purpose::STANDARD, Engine as _};
+                    validate_bounded_text("image_jpeg_base64", image, 80 * 1024, true)?;
+                    let bytes = STANDARD.decode(image).map_err(|_| ControlValidationError::InvalidChatImage)?;
+                    if bytes.len() < 16 || !bytes.starts_with(&[0xff, 0xd8, 0xff]) || !bytes.ends_with(&[0xff, 0xd9]) {
+                        return Err(ControlValidationError::InvalidChatImage);
+                    }
+                }
                 validate_identifier("idempotency_key", idempotency_key)
             }
             Self::StopChatMessage {
@@ -485,6 +497,8 @@ pub enum RemoteCapability {
     /// can unblock a turn that is waiting on an `AskUserQuestion` tool call
     /// instead of watching it wait until the turn is cancelled.
     AnswerChatQuestion,
+    /// One inline JPEG, at most 60 KiB decoded, inside the encrypted chat request.
+    ChatImageJpeg,
 }
 
 /// Backward-compatible, non-content-bearing execution stage for paired-device
@@ -813,6 +827,8 @@ pub enum ControlError {
 /// [`ControlError::InvalidRequest`] or [`ControlError::Unauthorized`].
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ControlValidationError {
+    #[error("expected an inline JPEG image")]
+    InvalidChatImage,
     #[error("unsupported remote protocol version {received}")]
     UnsupportedProtocol { received: ProtocolVersion },
     #[error("the paired device lacks required scope {required_scope:?}")]
@@ -881,6 +897,7 @@ mod tests {
                 idempotency_key: "mobile-message-1".to_string(),
                 stream: true,
                 rich_stream: true,
+                image_jpeg_base64: None,
             },
             100,
         );
@@ -905,6 +922,7 @@ mod tests {
             idempotency_key: "mobile-message-1".to_string(),
             stream: true,
             rich_stream: true,
+            image_jpeg_base64: None,
         };
         assert!(matches!(
             command.validate(),
@@ -1175,6 +1193,21 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn chat_images_are_bounded_and_require_the_chat_grant() {
+        let request = |image: &str| ControlRequest::new(serde_json::from_value(serde_json::json!({
+            "type": "send_chat_message", "project_id": "p", "session_id": "s",
+            "message": "look", "idempotency_key": "k", "image_jpeg_base64": image,
+        })).unwrap(), 1);
+        let scopes = DeviceScopes::from([DeviceScope::SendChatMessages]);
+        let valid = request("/9j/4AAQSkZJRgABAQEASABIAAD/2Q==");
+        assert!(valid.validate_for(&scopes).is_ok());
+        assert!(valid.validate_for(&DeviceScopes::default()).is_err());
+        for invalid in ["", "http://example.org", "AA==", &"A".repeat(80 * 1024 + 1)] {
+            assert!(request(invalid).validate_for(&scopes).is_err());
+        }
     }
 
     #[test]
