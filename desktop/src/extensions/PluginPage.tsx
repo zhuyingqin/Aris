@@ -16,6 +16,7 @@ import ChatPluginPanel from "./ChatPluginPanel";
 import PluginEditButton from "./PluginEditButton";
 import PluginPageFrame, { type PluginPageReport } from "./PluginPageFrame";
 import PluginWebFrame, { PluginWebControls, useWebPanel } from "./PluginWebFrame";
+import { isJournalPanel } from "./pluginPanelNotes";
 import PluginPanelIcon from "./PluginPanelIcon";
 import { SvgIcon } from "../SvgIcon";
 import { uiText, type PluginPageAction } from "./useChatPluginPanels";
@@ -80,6 +81,16 @@ export default function PluginPage({ panel, store, projectPath, language, onActi
   const web = useWebPanel(panel, projectPath);
   const edit = <PluginEditButton panel={panel} language={language} onPrompt={(text) => onAction({ type: "prompt", text, send: false })} />;
   if (sharesPageWithWeb(panel)) return <SplitPage key={`${panel.pluginName}:${panel.id}`} panel={panel} store={store} projectPath={projectPath} language={language} onAction={onAction} preview={preview} />;
+  // Studio 0.5.2 identifies the manifest-only panel by its legacy web URL.
+  // This is not a webview: never navigate there or give a package the session.
+  if (isJournalPanel(panel.pluginName, panel)) {
+    if (preview) return <p className="plugin-page-frame-status">{tr(language,
+      "预览时无法进行付费查询。", "Paid searches are unavailable in previews.", "Las consultas de pago no están disponibles en la vista previa.")}</p>;
+    return <div className="plugin-page plugin-page-own" aria-label={title}>
+      <JournalAdvisor key={projectPath} language={language} open={openExternalUrl}
+        search={input => invoke<Results>("journal_search", { input })} />
+    </div>;
+  }
   // The host's header stays above a page that draws itself, so the user can
   // always tell which package is on screen, and above an embedded site, so
   // they can always tell which address it is.
@@ -91,12 +102,7 @@ export default function PluginPage({ panel, store, projectPath, language, onActi
       <PluginWebControls url={panel.web} language={language} onReload={web.reload} web={web} />
       {edit}
     </header>
-    {/* The official page runs as trusted host UI, not a remote frame with an account bridge.
-        Drafts and any other package remain unprivileged web panels. */}
-    {!preview && panel.pluginName === "@local/journal-advisor" && panel.id === "journals" && panel.web === "https://ensuanx.com/journals.html"
-      ? <JournalAdvisor key={`${projectPath}:${web.reloadKey}`} language={language} open={openExternalUrl}
-          search={input => invoke<Results>("journal_search", { input })} />
-      : <PluginWebFrame panel={panel} language={language} web={web} />}
+    <PluginWebFrame panel={panel} language={language} web={web} />
   </div>;
   if (panel.page) return <div className="plugin-page plugin-page-own" aria-label={title}>
     <header className="plugin-page-head">

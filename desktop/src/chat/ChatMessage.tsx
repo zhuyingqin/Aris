@@ -1276,7 +1276,7 @@ function PluginApprovalCall({
           ) : (
             <dl className="chat-plugin-approval-capabilities">
               {skills.length > 0 && <><dt>{copy.skills}</dt><dd>{skills.join(", ")}</dd></>}
-              {uiPanels.length > 0 && <><dt>{copy.panels}</dt><dd>{panelCapabilityNotes(uiPanels, language).join(", ")}</dd></>}
+              {uiPanels.length > 0 && <><dt>{copy.panels}</dt><dd>{panelCapabilityNotes(uiPanels, language, card.name).join(", ")}</dd></>}
               {(card.capabilities.reviewRubrics?.length ?? 0) > 0 && (
                 <>
                   <dt>{copy.rubrics}</dt>

@@ -3,7 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 import {
   bridgeBackendPluginChanges, PLUGINS_CHANGED_EVENT, samePluginProject,
-  pluginsCheckMcp, pluginsDraftChanges, pluginsWorkspaceFileChanges, pluginsInstall, pluginsList, pluginsPreview, pluginsRemove, pluginsRollback, pluginsRollbackPreview, pluginsSetEnabled, pluginsSetGlobal, pluginsUpgrade,
+  pluginsCheckMcp, pluginsDownloadJournal, pluginsDraftChanges, pluginsWorkspaceFileChanges, pluginsInstall, pluginsList, pluginsPreview, pluginsRemove, pluginsRollback, pluginsRollbackPreview, pluginsSetEnabled, pluginsSetGlobal, pluginsUpgrade,
   type InstalledPlugin, type ListChange, type PackageFileChange, type PluginImportPreview, type PluginLifecycle, type PluginMcpStatus,
   type PluginPreview, type PluginRollbackPreview, type PluginState, type PluginUpgradePlan, type PluginVersion,
 } from "../api/plugins";
@@ -320,7 +320,7 @@ function PackageDetails({ item, copy, language, id }: { item: PluginPreview; cop
   return <dl className="plugin-details" id={id}>
     <div><dt>{copy.skills}</dt><dd>{skills.length ? <span className="plugin-tags">{skills.map((skill) => <code key={skill}>{skill}</code>)}</span> : copy.none}</dd></div>
     <div><dt>{copy.mcp}</dt><dd>{mcpServers.length ? <McpServers servers={mcpServers} copy={copy} language={language} capabilities={item.capabilities} /> : copy.none}</dd></div>
-    <div><dt>{copy.ui}</dt><dd>{uiPanels.length ? panelCapabilityNotes(uiPanels, language).join(tr(language, "、", ", ", ", ")) : copy.none}</dd></div>
+    <div><dt>{copy.ui}</dt><dd>{uiPanels.length ? panelCapabilityNotes(uiPanels, language, item.name).join(tr(language, "、", ", ", ", ")) : copy.none}</dd></div>
     {(item.capabilities.reviewRubrics?.length ?? 0) > 0 && <div><dt>{copy.rubrics}</dt><dd><ul className="plugin-rubrics">{item.capabilities.reviewRubrics!.map((rubric) => <li key={rubric.id}>
       <strong>{uiText(rubric.title, language)}</strong>{rubric.appliesWhen?.length ? <span className="plugin-rubric-when"> · {tr(language, "触发词", "Triggers", "Activadores")}: {rubric.appliesWhen.join(", ")}</span> : null}
       <ul>{rubric.criteria.map((criterion) => <li key={criterion.id}><code>{criterion.severity}</code> {criterion.check}</li>)}</ul>
@@ -680,6 +680,18 @@ export default function PluginPackages({ projectPath, language, onChanged }: {
   function openImport() { setImportOpen(true); setError(""); }
   function closeImport() { setImportOpen(false); setPreview(null); }
 
+  function downloadJournal() {
+    if (!projectPath || busy) return;
+    const request = epoch.current;
+    bound(async () => {
+      const result = await pluginsDownloadJournal(projectPath);
+      if (epoch.current !== request) return;
+      setSource(result.source);
+      setPreview(result);
+      setImportOpen(true);
+    });
+  }
+
   function inspect() {
     if (!projectPath) return;
     const request = epoch.current;
@@ -819,6 +831,20 @@ export default function PluginPackages({ projectPath, language, onChanged }: {
       <button type="button" className="ext-secondary-btn" disabled={busy} onClick={refresh}>{copy.retry}</button>
     </div>}
     {!projectPath ? <div className="plugin-empty"><span className="plugin-empty-mark" aria-hidden="true"><SvgIcon name="folder" size={20} /></span><p>{copy.noProject}</p></div> : <>
+      {"__TAURI_INTERNALS__" in window && !loading && !importOpen && !packages.some(item => item.name === "@local/journal-advisor") &&
+        <article className="plugin-card plugin-official-download">
+          <span className="plugin-card-mark" aria-hidden="true"><SvgIcon name="library" size={18} /></span>
+          <div>
+            <strong>{tr(language, "选刊助手", "Journal Advisor", "Buscador de revistas")} · SomniQ</strong>
+            <p>{tr(language,
+              "Go / Plus / Pro 会员专用。每次成功查询 0.01（1 积分），含零结果。下载插件不收费，不含期刊库。",
+              "Go / Plus / Pro only. Each successful search costs 0.01 (1 credit), even with no results. Free plugin download, no catalog included.",
+              "Solo Go / Plus / Pro. Cada búsqueda correcta cuesta 0.01 (1 crédito), incluso sin resultados. Descarga gratuita sin catálogo.")}</p>
+          </div>
+          <button type="button" className="ext-secondary-btn" disabled={busy} onClick={downloadJournal}>
+            <SvgIcon name="download" size={14} />{tr(language, "下载并预览", "Download and preview", "Descargar y revisar")}
+          </button>
+        </article>}
       {importOpen && <div className="plugin-import" role="group" aria-label={copy.importTitle}>
         <div className="plugin-import-head">
           <span className="plugin-import-mark" aria-hidden="true"><SvgIcon name="folder" size={16} /></span>

@@ -7,7 +7,7 @@ import { useStore } from "../store";
 
 vi.mock("../api/plugins", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/plugins")>()),
-  pluginsList: vi.fn(), pluginsPreview: vi.fn(), pluginsInstall: vi.fn(),
+  pluginsList: vi.fn(), pluginsDownloadJournal: vi.fn(), pluginsPreview: vi.fn(), pluginsInstall: vi.fn(),
   pluginsSetEnabled: vi.fn(), pluginsSetGlobal: vi.fn(), pluginsRemove: vi.fn(), pluginsUpgrade: vi.fn(), pluginsCheckMcp: vi.fn(),
   pluginsDraftChanges: vi.fn(), pluginsRollbackPreview: vi.fn(), pluginsRollback: vi.fn(), pluginsWorkspaceFileChanges: vi.fn(),
   bridgeBackendPluginChanges: vi.fn(),
@@ -68,6 +68,28 @@ const sameDeclarations = (): api.CapabilityDiff => ({
 afterEach(cleanup);
 
 describe("Plugin packages", () => {
+  it("downloads the official package only on request and stops at review", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    try {
+      const journal = { ...preview, name: "@local/journal-advisor", version: "0.9.0" };
+      vi.mocked(api.pluginsDownloadJournal).mockResolvedValue(journal);
+      vi.mocked(api.pluginsInstall).mockResolvedValue({ ...installed, name: journal.name });
+      render(<PluginPackages projectPath={projectPath} language="cn" onChanged={onChanged} />);
+      const button = await screen.findByRole("button", { name: "下载并预览" });
+      expect(screen.getByText(/每次成功查询 0.01/)).toBeTruthy();
+      expect(api.pluginsDownloadJournal).not.toHaveBeenCalled();
+      fireEvent.click(button);
+      expect(await screen.findByRole("article", { name: journal.name })).toBeTruthy();
+      expect(api.pluginsDownloadJournal).toHaveBeenCalledWith(projectPath);
+      expect(api.pluginsInstall).not.toHaveBeenCalled();
+      expect(api.pluginsSetEnabled).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("安装并保持停用"));
+      expect(api.pluginsInstall).toHaveBeenCalledWith(projectPath, journal.source, journal.digest);
+      await waitFor(() => expect(onChanged).toHaveBeenCalled());
+      expect(api.pluginsSetEnabled).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("previews the source and installs exactly the reviewed snapshot before enabling", async () => {
     render(<PluginPackages projectPath={projectPath} language="cn" onChanged={onChanged} />);
     await waitFor(() => expect(screen.getByText("导入本地插件包").closest("button")?.disabled).toBe(false));

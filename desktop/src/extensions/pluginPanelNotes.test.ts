@@ -2,6 +2,17 @@ import { describe, expect, it } from "vitest";
 import { panelCapabilityNotes } from "./pluginPanelNotes";
 
 describe("panelCapabilityNotes", () => {
+  it("explains paid desktop queries only for the legacy journal panel", () => {
+    const panel = { title: "Advisor", id: "journals", slot: "nav.page", web: "https://ensuanx.com/journals.html" };
+    for (const widgets of [0, []]) {
+      const [note] = panelCapabilityNotes([{ ...panel, widgets }], "en", "@local/journal-advisor");
+      expect(note).toContain("0.01");
+      expect(note).not.toContain(panel.web);
+    }
+    expect(panelCapabilityNotes([{ ...panel, widgets: 1 }], "en", "@local/journal-advisor")[0]).toContain(panel.web);
+    expect(panelCapabilityNotes([{ ...panel, widgets: [] }], "en", "@local/other")[0]).toContain(panel.web);
+  });
+
   it("says a page can use the network and send what it sees elsewhere", () => {
     const [note] = panelCapabilityNotes([{ title: "Board", page: true }], "en");
     expect(note).toBe("Board (own page: runs the package's page code; it can use the network and send this panel's data and the package's tool output elsewhere; code it loads from the network is not part of this review)");

@@ -12,11 +12,10 @@ type Props = {
   language: "cn" | "en" | "es";
   search: (input: Search) => Promise<Results>;
   open?: (url: string) => void;
-  loginUrl?: string;
 };
 
-// Shared with the website. No request on mount, typing, filtering or expanding a match.
-export default function JournalAdvisor({ language, search, open, loginUrl }: Props) {
+// Desktop host only. No request on mount, typing, filtering or expanding a match.
+export default function JournalAdvisor({ language, search, open }: Props) {
   const t = (cn: string, en: string, es: string) => language === "cn" ? cn : language === "es" ? es : en;
   const [data, setData] = useState<Results | null>(null);
   const [busy, setBusy] = useState(false);
@@ -70,7 +69,7 @@ export default function JournalAdvisor({ language, search, open, loginUrl }: Pro
       </div>
       <small>{t("每次成功查询收取 0.01（1 积分），含零结果。只发送检索词及筛选条件，最多显示 8 本，不支持导出。", "0.01 (1 credit) per successful request, including zero matches. Only terms and filters are sent. Up to 8 matches, no export.", "0.01 (1 crédito) por consulta correcta, incluso sin resultados. Solo se envían términos y filtros. Hasta 8 revistas, sin exportación.")}</small>
     </form>
-    {message && <p className="ja-error" role="alert">{errors[message]} {message === "login" && loginUrl && <a href={loginUrl}>{t("登录", "Sign in", "Iniciar sesión")} →</a>}</p>}
+    {message && <p className="ja-error" role="alert">{errors[message]}</p>}
     {data && <div aria-live="polite">
       <div className="ja-summary"><strong>{data.results.length ? t(`匹配期刊 · ${data.results.length}`, `Matches · ${data.results.length}`, `Resultados · ${data.results.length}`) : t("没有匹配的期刊。", "No matches.", "Sin resultados.")}</strong> {data.more && t("仅显示最相关的结果", "Top results only", "Solo las más relevantes")} <span>{data.edition}</span></div>
       {data.results.map(row => <article key={row.issn}>

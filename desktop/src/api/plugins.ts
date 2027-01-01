@@ -151,6 +151,9 @@ export interface PluginImportPreview extends PluginPreview {
 
 export const pluginsList = (projectPath: string) =>
   invoke<InstalledPlugin[]>("plugins_list", { projectPath });
+/** Downloads only the reviewed manifest package. It never installs or approves it. */
+export const pluginsDownloadJournal = (projectPath: string) =>
+  invoke<PluginImportPreview>("plugins_download_journal", { projectPath });
 export const pluginsPreview = (projectPath: string, source: string) =>
   invoke<PluginImportPreview>("plugins_preview", { projectPath, source });
 /** Connect to the package's approved MCP servers now and report their health. */

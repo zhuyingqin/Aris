@@ -195,9 +195,13 @@ it("uses the trusted host form only for the exact Journal Advisor page, never fo
   const props = { panel, projectPath: "F:/project", language: "en" as const, onAction: vi.fn() };
   const { container, rerender } = render(<PluginPage {...props} />);
   expect(screen.getByRole("searchbox")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open in browser" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
+  expect(container.querySelector('[href*="journals.html"]')).toBeNull();
   expect(container.querySelector("iframe")).toBeNull();
   rerender(<PluginPage {...props} preview={{ draft: { source: "preview", digest: "draft" } }} />);
   expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(container.querySelector("iframe")).toBeNull();
   rerender(<PluginPage {...props} panel={{ ...panel, web: panel.web + "?other" }} />);
   expect(screen.queryByRole("searchbox")).toBeNull();
 });

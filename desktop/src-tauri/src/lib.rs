@@ -41,6 +41,7 @@ mod official_plugins;
 mod oracle_web;
 mod platform;
 mod plugins;
+mod plugin_download;
 mod plugin_render;
 mod plugin_render_capture;
 mod playwright_pdf;
@@ -720,6 +721,7 @@ pub fn run() {
         .manage(ChatCompanionHandoffState::default())
         .manage(compute::ComputeState::default())
         .manage(projects::ProjectState::default())
+        .manage(plugin_download::DownloadPreview::default())
         .manage(remote::RemoteAgentState::default())
         .manage(codeserver::CodeServerState::default())
         .manage(codebridge::CodeBridgeState::default())
@@ -1067,6 +1069,7 @@ pub fn run() {
             cluster::cluster_approval_respond,
             plugins::plugins_list,
             plugins::plugins_preview,
+            plugin_download::plugins_download_journal,
             plugins::plugins_install,
             plugins::plugins_set_enabled,
             plugins::plugins_set_global,

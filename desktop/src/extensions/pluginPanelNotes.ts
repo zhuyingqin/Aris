@@ -6,6 +6,9 @@ import type { Language } from "../store";
 import { uiText } from "./useChatPluginPanels";
 
 export interface PanelCapability {
+  id?: string;
+  slot?: string;
+  widgets?: number | readonly unknown[];
   title: UiText;
   /** An approval card says whether there is a page; an installed panel names its file. */
   page?: boolean | string;
@@ -15,11 +18,19 @@ export interface PanelCapability {
   tools?: UiPanelTool[];
 }
 
+// The released 0.9.0 package uses a legacy web address as its panel ID.
+// An unrelated package or a split view is still an ordinary untrusted web panel.
+export function isJournalPanel(name: string | undefined, panel: PanelCapability): boolean {
+  const count = typeof panel.widgets === "number" ? panel.widgets : panel.widgets?.length;
+  return name === "@local/journal-advisor" && panel.id === "journals" && panel.slot === "nav.page"
+    && panel.web === "https://ensuanx.com/journals.html" && !panel.page && count === 0;
+}
+
 /** Each panel's title with what it runs, embeds or may ask for. A page may
  *  use the network like any web page: the card says it can send what it sees
  *  (its panel's data, its tools' output) elsewhere, and that code it loads
  *  from the network is not part of what the user reviews. */
-export function panelCapabilityNotes(panels: PanelCapability[], language: Language): string[] {
+export function panelCapabilityNotes(panels: PanelCapability[], language: Language, packageName?: string): string[] {
   return panels.map((panel) => {
     let note = uiText(panel.title, language);
     if (panel.page) {
@@ -28,7 +39,12 @@ export function panelCapabilityNotes(panels: PanelCapability[], language: Langua
         " (own page: runs the package's page code; it can use the network and send this panel's data and the package's tool output elsewhere; code it loads from the network is not part of this review)",
         " (página propia: ejecuta el código de página del paquete; puede usar la red y enviar a otro lugar los datos de este panel y la salida de las herramientas del paquete; el código que cargue de la red no forma parte de esta revisión)");
     }
-    if (panel.web) {
+    if (isJournalPanel(packageName, panel)) {
+      note += tr(language,
+        "（桌面插件，仅向服务器发送检索词与筛选条件。Go、Plus、Pro 每次成功查询 0.01，含零结果）",
+        " (desktop plugin: sends only search terms and filters. Go, Plus or Pro, 0.01 per successful search including zero matches)",
+        " (plugin de escritorio: solo envía términos y filtros. Go, Plus o Pro, 0.01 por consulta correcta, incluso sin resultados)");
+    } else if (panel.web) {
       note += tr(language, `（嵌入网页：${panel.web}）`, ` (embeds the web page ${panel.web})`, ` (incrusta la página web ${panel.web})`);
     }
     if (panel.proposeTasks) {
